@@ -322,6 +322,99 @@ final class LibraryFlowTests: XCTestCase {
         trashed.element(boundBy: 0).tap()
         XCTAssertTrue(waitForRollCount(before - 1), "Restoring from the Trash didn't bring it back")
     }
+
+    // MARK: Crop (like Photos)
+
+    private static let fullCrop = "0.000,0.000,1.000,1.000"
+
+    /// The crop the editor has stored (a -uitest probe: "x,y,w,h").
+    private func cropState() -> String {
+        let probe = app.staticTexts.matching(identifier: "crop.state").firstMatch
+        return probe.exists ? probe.label : "no probe"
+    }
+
+    private func waitForCropState(timeout: TimeInterval = 5, _ matches: (String) -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            let state = cropState()
+            if state != "no probe", matches(state) { return true }
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        let state = cropState()
+        return state != "no probe" && matches(state)
+    }
+
+    private func openCrop() {
+        app.buttons["viewer.edit"].tap()
+        let crop = app.buttons["editor.tool.crop"]
+        XCTAssertTrue(crop.waitForExistence(timeout: 8), "editor didn't open")
+        Thread.sleep(forTimeInterval: 1.5)   // the photo finishes loading
+        crop.tap()
+        XCTAssertTrue(app.buttons["crop.rotate"].waitForExistence(timeout: 4), "the Crop panel didn't show")
+        Thread.sleep(forTimeInterval: 1.2)   // the opening animation
+    }
+
+    /// Dragging a corner crops (Photos-style handles over the dimmed photo); Reset, shown
+    /// only once something differs from the original, brings back the whole photo.
+    func testCropCornerDragAndReset() {
+        openViewer()
+        openCrop()
+        XCTAssertTrue(waitForCropState { $0 == Self.fullCrop }, "a fresh photo isn't uncropped: \(cropState())")
+        XCTAssertFalse(app.buttons["crop.reset"].exists, "Reset shows before anything changed")
+
+        let handle = app.descendants(matching: .any).matching(identifier: "crop.handle.topLeft").firstMatch
+        let start: XCUICoordinate
+        if handle.waitForExistence(timeout: 4) {
+            start = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        } else {
+            // The seeded photo is 4:3, so the box spans the canvas's width less its margins,
+            // centred: its top-left corner from the canvas's frame.
+            let canvas = app.descendants(matching: .any).matching(identifier: "editor.canvas").firstMatch
+            XCTAssertTrue(canvas.exists, "no canvas and no crop handles")
+            let f = canvas.frame
+            let w = f.width - 52
+            start = canvas.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: 26, dy: f.height / 2 - w * 0.75 / 2))
+        }
+        start.press(forDuration: 0.15, thenDragTo: start.withOffset(CGVector(dx: 70, dy: 60)))
+        XCTAssertTrue(waitForCropState { $0 != Self.fullCrop }, "dragging the corner didn't crop: \(cropState())")
+        let reset = app.buttons["crop.reset"]
+        XCTAssertTrue(reset.waitForExistence(timeout: 3), "no Reset after cropping")
+        Thread.sleep(forTimeInterval: 1.2)   // the box springs back to fill the canvas
+        XCTAssertEqual(app.state, .runningForeground)
+        reset.tap()
+        XCTAssertTrue(waitForCropState { $0 == Self.fullCrop }, "Reset didn't bring back the whole photo: \(cropState())")
+        // Rotate and flip animate and come back; leaving Crop keeps the editor working.
+        app.buttons["crop.rotate"].tap()
+        Thread.sleep(forTimeInterval: 1.2)
+        app.buttons["crop.flip"].tap()
+        Thread.sleep(forTimeInterval: 1.2)
+        XCTAssertTrue(app.buttons["crop.reset"].waitForExistence(timeout: 3), "a quarter turn didn't count as a change")
+        app.buttons["crop.reset"].tap()
+        Thread.sleep(forTimeInterval: 1.2)
+        app.buttons["editor.tool.looks"].tap()
+        XCTAssertTrue(app.buttons["editor.save"].waitForExistence(timeout: 3))
+        XCTAssertEqual(app.state, .runningForeground)
+    }
+
+    /// iOS 17 Photos' zoom-to-crop: zoomed in, a Crop button crops the photo to what's on
+    /// screen, stored as its grade (Edit → Crop shows it, with Reset).
+    func testZoomedInPhotoCropsToWhatsOnScreen() {
+        openViewer()
+        let photo = app.descendants(matching: .any).matching(identifier: "viewer.photo").firstMatch
+        XCTAssertTrue(photo.waitForExistence(timeout: 6), "the photo page isn't zoomable")
+        XCTAssertFalse(app.buttons["viewer.zoomCrop"].exists, "Crop shows at fit")
+        photo.pinch(withScale: 3, velocity: 2)
+        let crop = app.buttons["viewer.zoomCrop"]
+        XCTAssertTrue(crop.waitForExistence(timeout: 4), "no Crop button when zoomed in (\(zoomProbe()))")
+        crop.tap()
+        XCTAssertTrue(app.staticTexts["Cropped · Edit → Crop → Reset to undo"].waitForExistence(timeout: 4),
+                      "zoom-crop didn't confirm")
+        Thread.sleep(forTimeInterval: 1.5)   // the re-render
+        openCrop()
+        XCTAssertTrue(waitForCropState { $0 != Self.fullCrop }, "the zoom-crop wasn't stored: \(cropState())")
+        XCTAssertTrue(app.buttons["crop.reset"].waitForExistence(timeout: 3), "no Reset for the zoom-crop")
+    }
 }
 
 /// Grants the app full Photos access the way a person would, so the Photos integration unit

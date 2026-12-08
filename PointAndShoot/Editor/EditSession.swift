@@ -2,6 +2,7 @@ import CoreImage
 import ImageIO
 import Observation
 import UIKit
+import Vision
 
 enum EditError: LocalizedError {
     case couldNotLoad, couldNotRender
@@ -30,11 +31,18 @@ final class EditSession {
             // nil; rendered as nil, the preview came out ~2 stops darker than the save.)
             let settled = recipe.withFilmDevelopExposure(for: shot)
             if settled != recipe { recipe = settled }
-            if recipe != oldValue { recipeRevision &+= 1 }
+            if recipe != oldValue {
+                recipeRevision &+= 1
+                // The crop tool draws the photo before crop and straighten and places it
+                // itself, so its bitmap survives every crop gesture.
+                if Self.cropBase(recipe) != Self.cropBase(oldValue) { cropBaseRevision &+= 1 }
+            }
         }
     }
     /// Bumped on every change to the grade: the canvas re-renders its zoom bitmap then.
     @ObservationIgnored private(set) var recipeRevision = 0
+    /// Bumped when what the crop tool draws changes (anything but crop and straighten).
+    @ObservationIgnored private(set) var cropBaseRevision = 0
     /// The recipe as it was when opened (or last saved) — for "discard changes?".
     private(set) var savedRecipe = EditRecipe()
     /// Quick screen-size image shown instantly while the real source decodes.
@@ -202,12 +210,49 @@ final class EditSession {
 
     // MARK: Rendering
 
-    /// Source with geometry but no crop — what the crop tool draws on.
-    func uncroppedPreview() -> CIImage? {
+    /// The grade without its crop and straighten, so neither changes the image.
+    private static func cropBase(_ r: EditRecipe) -> EditRecipe {
+        var b = r
+        b.crop = CropGeometry.full
+        b.straighten = 0
+        return b
+    }
+
+    /// What the crop tool draws: the graded photo turned and flipped, before straighten and
+    /// crop (the canvas rotates, scales and moves it itself, so gestures never re-render).
+    func cropBasePreview() -> CIImage? {
+        // Not the placeholder: it's the saved preview, already cropped.
         guard let base = sourcePreview() else { return nil }
-        var r = recipe
-        r.crop = CGRect(x: 0, y: 0, width: 1, height: 1)
-        return EditPipeline.apply(r, to: base, developedFromRAW: developsFromRAW, applyCrop: false)
+        return EditPipeline.apply(Self.cropBase(recipe), to: base, developedFromRAW: developsFromRAW, applyCrop: false)
+    }
+
+    /// The angle (degrees, clockwise, like `straighten`) that levels the horizon Vision finds
+    /// in the photo as turned and flipped now, or nil when there's none to find.
+    func detectHorizon() async -> Double? {
+        guard let base = previewBase else { return nil }
+        var r = EditRecipe()
+        r.quarterTurns = recipe.quarterTurns
+        r.flipped = recipe.flipped
+        let oriented = EditPipeline.orient(base, recipe: r)
+        return await Task.detached(priority: .utility) { () -> Double? in
+            let e = oriented.extent
+            let s = min(1, 768 / max(e.width, e.height, 1))
+            let small = oriented.transformed(by: CGAffineTransform(scaleX: s, y: s))
+            guard let cg = EditPipeline.context.createCGImage(small, from: small.extent) else { return nil }
+            let request = VNDetectHorizonRequest()
+            do {
+                try VNImageRequestHandler(cgImage: cg, orientation: .up).perform([request])
+            } catch {
+                Diag.error(.editor, "horizon detection failed", error)
+                return nil
+            }
+            guard let horizon = request.results?.first else { return nil }
+            // Vision's angle is counter-clockwise in its y-up space: a horizon rising to the
+            // right. Leveling it turns the photo clockwise by as much.
+            let degrees = Double(horizon.angle) * 180 / .pi
+            guard degrees.isFinite, abs(degrees) <= 45 else { return nil }
+            return degrees
+        }.value
     }
 
     /// The photo with nothing done to it, for press-and-hold compare: no look, every slider

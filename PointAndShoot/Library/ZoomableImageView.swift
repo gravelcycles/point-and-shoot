@@ -20,6 +20,8 @@ struct ZoomableImageView: UIViewRepresentable {
     /// it or lifts from it (`true`). Synchronous, straight from UIKit's touch handling, so the viewer knows
     /// before its swipe-down drag ends that this was a pinch, not a pull.
     var onTouches: (_ multiTouch: Bool) -> Void = { _ in }
+    /// The viewer's hold on the page on screen, for zoom-to-crop.
+    var cropHandle: ZoomCropHandle? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -42,6 +44,7 @@ struct ZoomableImageView: UIViewRepresentable {
         // pager's other pages are off screen.
         view.accessibilityIdentifier = isCurrent ? "viewer.photo" : "viewer.photo.offscreen"
         if !isCurrent { view.resetZoom(animated: false) }
+        if isCurrent { cropHandle?.view = view }
     }
 
     final class Coordinator: NSObject {
@@ -139,6 +142,52 @@ final class ZoomingScrollView: UIScrollView, UIScrollViewDelegate {
         contentInset = UIEdgeInsets(top: y, left: x, bottom: y, right: x)
     }
 
+    /// The part of the photo on screen, normalized (0…1, top-left origin) in the image shown.
+    func visibleRegion() -> CGRect? {
+        let size = imageView.bounds.size
+        guard size.width > 0, size.height > 0 else { return nil }
+        let r = convert(bounds, to: imageView).intersection(imageView.bounds)
+        guard !r.isNull, r.width > 1, r.height > 1 else { return nil }
+        return CGRect(x: r.minX / size.width, y: r.minY / size.height,
+                      width: r.width / size.width, height: r.height / size.height)
+    }
+
+    /// iOS 17 Photos' zoom-to-crop: shows exactly what's on screen as the photo, flying from
+    /// where it is to fit (like Photos), and returns that region with the cropped image so
+    /// the viewer can store the crop and keep showing it until the re-render arrives.
+    func cropToVisible() -> (region: CGRect, image: UIImage)? {
+        guard let region = visibleRegion(), let image = imageView.image, let cg = image.cgImage else { return nil }
+        let px = CGRect(x: region.minX * CGFloat(cg.width), y: region.minY * CGFloat(cg.height),
+                        width: region.width * CGFloat(cg.width), height: region.height * CGFloat(cg.height))
+            .integral.intersection(CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
+        guard px.width >= 1, px.height >= 1, let piece = cg.cropping(to: px) else { return nil }
+        let cropped = UIImage(cgImage: piece, scale: image.scale, orientation: image.imageOrientation)
+        // Where that piece is on screen now (relative to what's visible).
+        let size = imageView.bounds.size
+        let inImage = CGRect(x: region.minX * size.width, y: region.minY * size.height,
+                             width: region.width * size.width, height: region.height * size.height)
+        let onScreen = convert(inImage, from: imageView).offsetBy(dx: -bounds.minX, dy: -bounds.minY)
+        // The cropped photo at fit.
+        imageView.image = cropped
+        imageAspect = cropped.size.height > 0 ? cropped.size.width / cropped.size.height : 0
+        laidOutSize = .zero
+        setNeedsLayout()
+        layoutIfNeeded()
+        guard !UIAccessibility.isReduceMotionEnabled else { return (region, cropped) }
+        let fly = UIImageView(image: cropped)
+        fly.contentMode = .scaleToFill
+        fly.frame = onScreen.offsetBy(dx: bounds.minX, dy: bounds.minY)
+        addSubview(fly)
+        imageView.alpha = 0
+        UIView.animate(springDuration: 0.42, bounce: 0.08) {
+            fly.frame = self.imageView.frame
+        } completion: { _ in
+            self.imageView.alpha = 1
+            fly.removeFromSuperview()
+        }
+        return (region, cropped)
+    }
+
     func resetZoom(animated: Bool) {
         guard zoomScale != 1 else { return }
         setZoomScale(1, animated: animated)
@@ -177,6 +226,12 @@ final class ZoomingScrollView: UIScrollView, UIScrollViewDelegate {
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
         coordinator?.report(scale)
     }
+}
+
+/// The viewer's reference to the zoomable page on screen (set by that page), so its Crop
+/// button can crop to what's visible.
+final class ZoomCropHandle {
+    weak var view: ZoomingScrollView?
 }
 
 /// Watches touches without ever recognizing anything (it stays `.possible` until the

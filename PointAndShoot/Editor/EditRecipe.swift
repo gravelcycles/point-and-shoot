@@ -825,34 +825,44 @@ struct Look: Identifiable {
     }
 }
 
+/// The crop tool's aspect presets, as Photos offers them (plus 2.39 scope for
+/// cinematographers). Only the editor holds the choice; nothing stores it.
 enum CropAspect: String, CaseIterable, Identifiable {
-    case free, original, square, fourFive, threeTwo, sixteenNine, scope
+    case free, original, square, sixteenNine, tenEight, sevenFive, fourThree, fiveThree, threeTwo, scope
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .free: "Free"
+        case .free: "Freeform"
         case .original: "Original"
-        case .square: "1:1"
-        case .fourFive: "4:5"
-        case .threeTwo: "3:2"
+        case .square: "Square"
         case .sixteenNine: "16:9"
+        case .tenEight: "10:8"
+        case .sevenFive: "7:5"
+        case .fourThree: "4:3"
+        case .fiveThree: "5:3"
+        case .threeTwo: "3:2"
         case .scope: "2.39"
         }
     }
-    /// width / height, oriented to match the image (landscape image → landscape crop).
-    func ratio(imageAspect: CGFloat) -> CGFloat? {
-        let base: CGFloat?
+    /// Has a portrait and a landscape way round.
+    var hasOrientation: Bool { self != .free && self != .square }
+    /// width / height of the box, nil for Freeform. `imageAspect` is the photo's own
+    /// (Original); `portrait` turns the ratio upright.
+    func ratio(imageAspect: CGFloat, portrait: Bool) -> CGFloat? {
+        let landscape: CGFloat
         switch self {
         case .free: return nil
-        case .original: return imageAspect
-        case .square: base = 1
-        case .fourFive: base = 5.0 / 4.0
-        case .threeTwo: base = 3.0 / 2.0
-        case .sixteenNine: base = 16.0 / 9.0
-        case .scope: base = 2.39
+        case .original: landscape = max(imageAspect, 1 / max(imageAspect, 0.0001))
+        case .square: return 1
+        case .sixteenNine: landscape = 16.0 / 9.0
+        case .tenEight: landscape = 10.0 / 8.0
+        case .sevenFive: landscape = 7.0 / 5.0
+        case .fourThree: landscape = 4.0 / 3.0
+        case .fiveThree: landscape = 5.0 / 3.0
+        case .threeTwo: landscape = 3.0 / 2.0
+        case .scope: landscape = 2.39
         }
-        guard let base else { return nil }
-        return imageAspect >= 1 ? base : 1 / base
+        return portrait ? 1 / landscape : landscape
     }
 }
 

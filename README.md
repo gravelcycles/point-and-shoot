@@ -148,6 +148,9 @@ Chromagraph. Nothing reaches your camera roll until you tap Export, or turn on A
   filmstrip of every shot underneath. Swipe down to get back to shooting.
   - **Zoom like Photos**: pinch (zoom and move at the same time), double-tap to zoom in on
     a spot or back out. Zoomed in, it re-renders from the RAW at full resolution.
+  - **Crop to what you've zoomed in on** (like iOS 17 Photos): zoomed in, a **Crop** button
+    appears at the top right; tap it and the photo becomes exactly what's on screen. It's
+    an ordinary edit: Edit → Crop → Reset brings the whole photo back.
   - **Keep** (bookmark) saves a photo from the 30-day clean-up. **Trash** asks first, then
     offers Undo. **⋯** has Copy/Paste Grade and Archive RAW. **Export** (tan) saves the
     finished photo to Photos; **Share** sends it anywhere.
@@ -184,6 +187,13 @@ Chromagraph. Nothing reaches your camera roll until you tap Export, or turn on A
     **Shadows** re-expose whole regions of the scene (up to ±3 stops) and **Contrast** goes
     to ×2 around a **Pivot**; **Grain** up to 4× with its own **Grain Size**.
   - **ⓘ** on every tab says what each control does and how they work together.
+  - **Crop** works like Photos: the crop box always fills the screen, with the rest of
+    the photo dimmed around it. Drag any corner or edge to crop (or outward to take more
+    back); drag inside the box to move the photo under it, pinch to zoom it. Let go and
+    the box springs back to fill the screen, the photo zooming with it. Aspect presets
+    (Freeform, Original, Square, 16:9, 10:8, 7:5, 4:3, 5:3, 3:2, 2.39, either way round),
+    rotate, flip, a straighten dial (it clicks at 0°), **Auto** when it finds a tilted
+    horizon, and **Reset** once anything has changed. Crops never throw anything away.
   - **Pinch to zoom** while you edit; hold ◧ to compare with the original.
   - **✓** saves the grade (the RAW is never touched; Reset to Original is always there).
     **⋯** has Copy/Paste Grade, Set as Default Grade (new shots start from it), Reset and
@@ -252,7 +262,8 @@ PointAndShoot/
                   PhotoCaptureProcessor, PhotoPlanner, LensZoom, ZeroDeveloper, CaptureSettings
   UI/             CameraView, ControlStrip + DialPanel, ScrubDial, Overlays, SettingsView
   Editor/         EditorView, EditSession, EditPipeline (Core Image graph), EditRecipe,
-                  CropOverlay, MetalImageView, FilmModel + FilmPipeline (the Print look)
+                  CropGeometry + CropController + CropOverlay (the crop tool),
+                  MetalImageView, FilmModel + FilmPipeline (the Print look)
 scripts/          deploy-iphone.sh; print-look.py (preview, fit and export the Print look)
   Library/        ShotStore (the in-app library: shots, trash, develop queue, retention),
                   ShotRenderer, ShotExporter, ShotArchive (import/zip), PhotoViewer,
