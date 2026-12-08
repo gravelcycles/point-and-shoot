@@ -214,6 +214,7 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(Look.named("bleach")?.name, "Bleach Grit")
         XCTAssertEqual(Look.named("classicslide")?.set, .stocks)
         XCTAssertEqual(Look.named("bleachbypass")?.set, .movie)
+        XCTAssertEqual(LookSet.stocks.looks.map(\.id), ["portrait400", "evergreen", "classicslide", "lush", "golden200"])
         // Every film look's stock exists (a typo would fall back to Print without a word).
         for look in Look.all {
             guard let stock = look.recipe.film?.stock else { continue }

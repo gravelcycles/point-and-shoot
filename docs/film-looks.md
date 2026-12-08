@@ -166,6 +166,7 @@ has `floor` 0, and split toning is gone or a trace.
 | Evergreen (`evergreen`) | Fuji 400 | Emerald greens, pink skin, magenta highlights over green shadows (crossover [+.05, +.05]) |
 | Slide (`classicslide`) | Kodachrome | Dark key, hard contrast, dense crimson reds and gold against muted olive greens and deep skies |
 | Lush (`lush`) | Velvia | Lush greens, violet-leaning deep skies, warm hues pushed to red, hard white clip |
+| Golden 200 (`golden200`, 2026-12-08, §1⅞) | Gold 200 / UltraMax, Frontier-scanned | Golden skin, hot yellows, saturated reds and pinks, yellow-green grass, pale cyan skies, olive shadows, creamy highlights |
 | Three-Strip (`threestrip`) | Technicolor dye transfer | High key, pure dense primaries (key black), rosy skin, warm light |
 | Blockbuster (`blockbuster`) | Teal and orange, done by a colourist | Skin hue locked, greens and skies turned teal, purples muted, neutral blacks |
 | Night 800 (`night800`) | CineStill 800T | Cyan shadows under amber light, red halation, low key, grain |
@@ -221,6 +222,58 @@ aerial):
 
 **Not checked:** a real night scene for Night 800 (only daylight and sun flare), and
 anything on the device.
+
+## 1⅞. Golden 200: a look from scans alone (2026-12-08)
+
+The owner shared one roll of 35 mm colour negative, lab-scanned (17 JPEGs at 1565×1037,
+no EXIF, a sunny autumn day), and asked for a look that duplicates it: "i can't get
+you the raws this is all we have".
+
+**What film it is.** Golden skin and hot yellows, saturated reds and pinks, yellow-green
+grass, pale cyan-leaning skies, olive-yellow blacks (~40/255, blue lowest) and creamy whites
+(~245/255) that never clip. This reads as Kodak Gold 200 or UltraMax 400 on a
+Frontier-style scanner. Not Portra (too saturated, too yellow) and not Fuji (no magenta
+highlights or green-cyan cast).
+
+**How it was fitted: `scripts/roll-match.py`.** There's no RAW behind a scan, so
+`print-look.py fit` can't pair anything. Instead it matches the roll's *statistics*,
+measured on the scans, to the look rendered on the owner's own DNGs of similar scenes. It
+used 8 sunny-day ProRAW/Bayer files from `Chromagraph RAW …` (train window, the tree,
+city streets), developed with `raw-develop.swift` because rawpy can't
+read ProRAW.
+- Fitted (Powell): tone (grey, slope, shoulder, white, floor), printer lights, crossover
+  and interlayer, against the luminance percentiles, the neutral axis (a/b of near-greys
+  in five lightness bands) and median / p90 chroma.
+- By eye, from the per-hue table and the scans: hue twists (skin +8° toward gold, yellows
+  +20% and brighter, foliage a little toward yellow, skies −15° toward cyan and paler, reds
+  and pinks +15%), dye saturation 0.1, and a trace of cream in the highlights.
+- Loss to the roll: 0.018, against 0.148 for Portrait 400, the nearest existing look.
+  - Shadows and mid-tones carry the roll's yellow-olive cast (b +0.014…+0.017 against
+    +0.016…+0.020).
+  - Highlights are a little brighter than the scans'. Partly scene content: our sunny set
+    has big skies and white walls.
+
+| Roll signature (Oklab) | Scans | Golden 200 |
+|---|---|---|
+| L at 2 / 10 / 50 / 90 / 98 % | 0.27 / 0.32 / 0.55 / 0.83 / 0.94 | 0.25 / 0.33 / 0.53 / 0.90 / 0.95 |
+| Chroma median / p90 | 0.029 / 0.074 | 0.030 / 0.072 |
+| Neutral b, shadows → highlights | +0.016 +0.020 +0.008 +0.008 +0.005 | +0.014 +0.017 +0.015 +0.005 −0.002 (before the highlight trace) |
+
+**Caveats.**
+- Statistics depend on what's in the frames, so the per-hue numbers (skin hue 57° in
+  the scans) were read, not fitted.
+- The scans include the lab's choices (Frontier auto-exposure and colour), so this
+  matches the roll as scanned, not the negative.
+- The light leak on an early frame isn't modelled.
+- Spacing: on the 12-DNG set used here the existing looks' nearest neighbours already
+  run 0.023–0.049 (median 0.044), not the official set's 0.06+. Golden 200's nearest is
+  Portrait 400 at 0.044, but the two differ in key, chroma (0.045 vs 0.027) and shadow
+  cast (b +0.027 vs +0.007). Re-run `spread` on the official images when a Linux box with
+  them is at hand.
+
+**Ask the owner on the device:** side by side with the roll, are skin and yellows golden
+enough without faces going orange? Are the blacks olive enough, or too faded? (The scans'
+blacks sit at ~40/255; the look keeps them denser, floor 0.007, per §2's "not faded".)
 
 ## 2. The owner's taste (from their own words)
 
