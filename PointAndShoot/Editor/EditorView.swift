@@ -118,7 +118,9 @@ struct EditorView: View {
     @State private var tool: EditorTool = .looks
     @State private var subTab: [EditorTool: String] = [:]
     @State private var showOriginal = false
-    @State private var cropAspect: CropAspect = .free
+    /// The crop tool (Photos-style): its live geometry, gestures and animations.
+    @State private var cropper = CropController()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var undoStack: [EditRecipe] = []
     @State private var selectionTick = 0
     @State private var confirmDiscard = false
@@ -283,6 +285,22 @@ struct EditorView: View {
         .preferredColorScheme(.dark)
         .statusBarHidden()
         .task { await session.load(maxPixels: 2400) }
+        .onAppear(perform: connectCropper)
+        // The grade's crop changed from outside the crop tool (undo, a reset, a paste).
+        .onChange(of: session.recipe.cropState) { _, state in
+            if tool == .crop { cropper.sync(state, baseAspect: session.orientedAspect) }
+        }
+        .onChange(of: session.isLoading) { _, loading in
+            if !loading && tool == .crop { enterCrop() }
+        }
+        .onChange(of: reduceMotion) { _, reduce in cropper.reduceMotion = reduce }
+        // Auto straighten: Vision looks for a horizon in the photo as turned and flipped.
+        .task(id: horizonKey) {
+            guard tool == .crop, !session.isLoading else { return }
+            cropper.setHorizon(nil)
+            let angle = await session.detectHorizon()
+            if !Task.isCancelled { cropper.setHorizon(angle) }
+        }
         .sensoryFeedback(.selection, trigger: selectionTick)
         // The Film tool leaves the bar when the look stops being a film look.
         .onChange(of: tools) { _, available in
@@ -424,6 +442,7 @@ struct EditorView: View {
 
     /// Saves the grade in the app's library (the RAW is untouched; reset any time).
     private func saveAndClose() async {
+        if tool == .crop { cropper.commitNow() }
         guard session.hasChanges else { dismiss(); return }
         if await session.save() { finish("Saved") }
     }
@@ -437,8 +456,17 @@ struct EditorView: View {
     // MARK: Canvas
 
     private var displayImage: CIImage? {
-        showOriginal ? session.untouchedPreview()
-            : (tool == .crop ? session.uncroppedPreview() : session.editedPreview())
+        // Crop draws the photo before straighten and crop, and places it itself.
+        if tool == .crop { return session.cropBasePreview() }
+        return showOriginal ? session.untouchedPreview() : session.editedPreview()
+    }
+
+    /// The canvas's content key: the edit (and compare/loading) normally; in Crop only what
+    /// its base image shows, so crop gestures and straighten never drop the bitmap. Negative,
+    /// so the two never collide.
+    private var canvasKey: Int {
+        if tool == .crop { return -(session.cropBaseRevision &* 8 + (session.isLoading ? 4 : 0)) - 1 }
+        return session.recipeRevision &* 8 + (showOriginal ? 1 : 0) + (session.isLoading ? 4 : 0)
     }
 
     private var canvas: some View {
@@ -446,7 +474,7 @@ struct EditorView: View {
             let image = displayImage
             ZStack {
                 MetalImageView(image: image,
-                               contentKey: session.recipeRevision &* 8 + (showOriginal ? 1 : 0) + (tool == .crop ? 2 : 0) + (session.isLoading ? 4 : 0),
+                               contentKey: canvasKey,
                                zoomable: tool != .crop && !session.isLoading,
                                oneFingerPan: true,
                                pixelSize: session.pixelSize,
@@ -455,13 +483,11 @@ struct EditorView: View {
                                onHold: tool == .crop ? nil : { held in
                                    if held { Haptics.selectionChanged() }
                                    showOriginal = held
-                               })
+                               },
+                               placement: tool == .crop ? cropper.canvas : nil)
 
-                if tool == .crop, !showOriginal, let image {
-                    CropOverlay(crop: $session.recipe.crop,
-                                imageRect: aspectFitRect(image.extent.size, in: geo.size),
-                                aspect: cropAspect.ratio(imageAspect: session.orientedAspect),
-                                onBegin: pushUndo)
+                if tool == .crop, !session.isLoading {
+                    CropInteraction(controller: cropper)
                 }
 
                 if session.isLoading || session.isSaving {
@@ -778,81 +804,14 @@ struct EditorView: View {
     }
 
     private var cropPanel: some View {
-        VStack(spacing: 10) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(CropAspect.allCases) { a in
-                        Button {
-                            pushUndo()
-                            cropAspect = a
-                            withAnimation(.snappy) {
-                                session.recipe.crop = CropOverlay.centered(aspect: a.ratio(imageAspect: session.orientedAspect),
-                                                                           imageAspect: session.orientedAspect)
-                            }
-                        } label: {
-                            Text(a.label)
-                                .font(.system(size: 12, weight: .semibold))
-                                .padding(.horizontal, 11).padding(.vertical, 6)
-                                .foregroundStyle(cropAspect == a ? Color.black : Color.white)
-                                .background(cropAspect == a ? Color.white : Color.white.opacity(0.1), in: Capsule())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    Divider().frame(height: 20).overlay(Color.white.opacity(0.3))
-                    iconChip("rotate.right") {
-                        pushUndo()
-                        session.recipe.quarterTurns += 1
-                        session.recipe.crop = CropOverlay.centered(aspect: cropAspect.ratio(imageAspect: session.orientedAspect),
-                                                                   imageAspect: session.orientedAspect)
-                    }
-                    iconChip("arrow.left.and.right.righttriangle.left.righttriangle.right") {
-                        pushUndo()
-                        session.recipe.flipped.toggle()
-                    }
-                    iconChip("arrow.counterclockwise") {
-                        pushUndo()
-                        cropAspect = .free
-                        withAnimation(.snappy) {
-                            session.recipe.crop = CGRect(x: 0, y: 0, width: 1, height: 1)
-                            session.recipe.straighten = 0
-                            session.recipe.quarterTurns = 0
-                            session.recipe.flipped = false
-                        }
-                    }
-                }
-                .padding(.horizontal, 16)
-            }
-            let angles = Array(stride(from: -45.0, through: 45.0, by: 0.5))
-            HStack(spacing: 8) {
-                Text(String(format: "%+.1f°", session.recipe.straighten))
-                    .font(.system(size: 12, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-                    .frame(width: 54)
-                ScrubDial(count: angles.count,
-                          index: Stops.nearestIndex(session.recipe.straighten, in: angles),
-                          label: { i in Int(angles[i] * 2) % 20 == 0 ? "\(Int(angles[i]))" : nil },
-                          onChange: { session.recipe.straighten = angles[$0] })
-            }
-            .padding(.horizontal, 12)
-        }
-        .padding(.top, 12)
-    }
-
-    private func iconChip(_ symbol: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 14, weight: .semibold))
-                .frame(width: 34, height: 30)
-                .background(Color.white.opacity(0.1), in: Capsule())
-        }
-        .buttonStyle(.plain)
+        CropPanel(controller: cropper)
     }
 
     private var toolTabs: some View {
         HStack(spacing: 0) {
             ForEach(tools) { t in
                 Button {
-                    withAnimation(.snappy(duration: 0.25)) { tool = t }
+                    select(t)
                 } label: {
                     VStack(spacing: 4) {
                         Image(systemName: t.symbol).font(.system(size: 18, weight: .medium))
@@ -866,6 +825,7 @@ struct EditorView: View {
                 .accessibilityIdentifier("editor.tool.\(t.rawValue)")
             }
             Button {
+                if tool == .crop { cropper.commitNow() }
                 Task { if await session.saveCopy() { finish("Saved to Photos") } }
             } label: {
                 ZStack {
@@ -888,6 +848,42 @@ struct EditorView: View {
         .padding(.top, 8)
         .padding(.bottom, 4)
         .background(Color.black)
+    }
+
+    // MARK: Crop
+
+    /// Leaving Crop plays its animation first (the box's piece of photo fills the canvas).
+    private func select(_ t: EditorTool) {
+        guard t != tool else { return }
+        if tool == .crop {
+            cropper.leave { withAnimation(.snappy(duration: 0.25)) { tool = t } }
+        } else {
+            withAnimation(.snappy(duration: 0.25)) { tool = t }
+            if t == .crop { enterCrop() }
+        }
+    }
+
+    /// What the horizon search depends on: the photo's turn and flip, in Crop only.
+    private var horizonKey: String {
+        guard tool == .crop, !session.isLoading else { return "off" }
+        let r = session.recipe
+        return "\(r.cropState.turns)-\(r.flipped)"
+    }
+
+    private func enterCrop() {
+        guard !session.isLoading else { return }   // again once it has loaded
+        cropper.reduceMotion = reduceMotion
+        cropper.enter(session.recipe.cropState, baseAspect: session.orientedAspect)
+    }
+
+    private func connectCropper() {
+        cropper.reduceMotion = reduceMotion
+        cropper.onBeginChange = { pushUndo() }
+        cropper.onCommit = { state in
+            var r = session.recipe
+            r.cropState = state
+            if r != session.recipe { session.recipe = r }
+        }
     }
 
     // MARK: Helpers

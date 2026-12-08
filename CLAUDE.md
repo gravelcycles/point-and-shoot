@@ -217,7 +217,11 @@ PointAndShoot/                    app target (synchronized folder: new files aut
   Editor/FilmModel.swift          Print look math: film curves, LUT builders (Foundation only, testable anywhere)
   Editor/FilmStock+Stocks.swift   GENERATED film stocks: Print + every look (from scripts/*.json)
   Editor/FilmPipeline.swift       Print look in Core Image: halation, neg cube, grain, print cube
-  Editor/CropOverlay.swift, MetalImageView.swift  (MetalImageView: Metal canvas + pinch/pan zoom)
+  Editor/CropGeometry.swift       pure crop math (fit to canvas, view ↔ frame ↔ photo, clamp, aspect
+                                  resize, pinch, turns/flips, straighten, zoom-crop) — unit-tested
+  Editor/CropController.swift     the Photos-style crop tool: live geometry, gestures, springs
+  Editor/CropOverlay.swift        crop touch surface + chrome (UIKit layers), CropPanel
+  Editor/MetalImageView.swift     Metal canvas + pinch/pan zoom; draws the crop tool's placement
   UI/ZoomMath.swift               pure zoom math (anchor, settle, rubber band, double-tap) — unit-tested
 PointAndShootTests/               unit + integration tests, hosted in the app (@testable import): settings,
                                   recipe back-compat, capture planner, roll logic, film pipeline, Photos library
@@ -939,6 +943,13 @@ CLOUD_BUILD.md                    browser-only TestFlight setup for the owner
     swipe-down dismisses; zoomed in, drags pan and never dismiss. A full-size copy (long
     side ≤ 4096), rendered from the RAW with its grade, loads once zoomed past 1.3× and is
     dropped when the page leaves.
+  - **Zoom-to-crop** (iOS 17 Photos' Crop button when zoomed): past 1.2× a Crop pill fades
+    in at the top right (`viewer.zoomCrop`). Tapping it crops the grade to exactly what's on
+    screen (`ZoomingScrollView.visibleRegion`, composed with any crop the grade has:
+    `CropGeometry.composed`; crops live in the turned/flipped/straightened frame the viewer
+    shows, so they simply nest), saved through `ShotStore.setRecipe` (re-renders; Edit →
+    Crop → Reset takes it back). The visible piece flies back to fit at once, and the page
+    keeps showing that piece, not "Developing…", until the re-render loads (`PinnedCrop`).
   - Grid by day; Select → export, share, Keep, Apply Look… (a sheet; any look onto every selected
     photo, as the editor's Looks tool would: `EditRecipe.withLook`), copy/paste grade,
     Archive RAW, trash; Trash view.
@@ -1085,11 +1096,58 @@ CLOUD_BUILD.md                    browser-only TestFlight setup for the owner
   - Zoom: pinch + two-finger pan (UIKit recognizers on `MetalImageView`), double-tap fit ↔
     2.5×; one finger pans when zoomed. Zoom is a transform in the renderer, so Core Image renders
     only the visible region; zoomed in, `EditSession` switches to a sharper source
-    (`loadDetail`, long side ≤ 4096, RAW at the matching scale). Off in Crop.
+    (`loadDetail`, long side ≤ 4096, RAW at the matching scale). Off in Crop (it has its own).
     Zoom and pan frames draw a bitmap of the edit (rendered once it stops changing for
     0.25 s, keyed by `EditSession.recipeRevision`), never the RAW develop + film graph per
     frame, which lagged on device. Slider drags still render the graph live.
   - A discard guard for unsaved changes.
+  - **Crop like Photos** (the owner: "poke around and see how iphone does cropping (i.e.
+    animations after you crop, how to uncrop, zoom crop, etc. let's try to replicate it";
+    `CropController`, `CropInteractionView`, `CropPanel`, math in `CropGeometry`):
+    - The box always fills the canvas (centred, as large as it fits inside 26/24 pt
+      margins); the rest of the photo shows dimmed around it (55% black at rest, 25% while a
+      finger is down), a thin white border and thick L corners. Entering, the cropped photo
+      opens out to the whole photo with the box where the crop was; leaving (another tool,
+      ✓), the box's piece grows to fill the canvas and the dim fades, ending exactly where
+      the cropped photo is drawn.
+    - Drag any corner or the whole of any edge (≥ 48 pt touch zones): only the box moves;
+      a rule-of-thirds grid shows while touching; minimum 60 pt; stops at the photo's edge
+      (a light haptic) and the canvas's; aspect lock (a corner follows the finger's larger
+      move, an edge resizes the other way about the centre line). Drag outward to uncrop.
+    - Release: after a 0.45 s beat the box and the photo spring together (response 0.42,
+      damping 0.86) so the box is centred and full-size again, the same piece of photo under
+      it throughout (the animation interpolates the frame and the crop, and the box is
+      derived from both).
+    - One finger inside the box moves the photo under it; a pinch zooms it about the
+      fingers (in = tighter crop, out = looser, down to the whole photo). Both rubber-band
+      past the photo (or past the whole photo / 4% of it) and spring back on release.
+    - Straighten (±45°, ½° detents, a heavier tick at 0°, an 8×8 grid while dialling): the
+      photo turns about the box's centre and grows by the pipeline's auto-fill while the
+      box stays still (`CropGeometry.straightened` moves the crop's centre to the same piece
+      of photo, then keeps it inside the frame). Any crop inside the unit square is valid,
+      because the auto-fill always covers the whole frame.
+    - Aspect presets (Photos' list plus 2.39, with a portrait/landscape toggle; `CropAspect`
+      is editor state only, never stored): the box animates to the largest centred rect of
+      that aspect inside the current crop, then the fill. Rotate (a quarter turn
+      counter-clockwise, like Photos) and Flip animate on the old image, the box turning (or
+      flipping like a card) with it, and swap to the new image when the canvas gets it
+      (`CropGeometry.equivalentPlacement`; `CanvasPlacement.contentChanged`). A flip negates
+      straighten so the whole picture mirrors. Reset (shown only when something differs)
+      animates everything back. **Auto** (yellow) shows when Vision's `VNDetectHorizonRequest`
+      on the camera's preview (turned and flipped) finds a horizon > 0.5° off; tap animates
+      the straighten. Its sign (Vision's angle → clockwise straighten) is reasoned, not yet
+      seen on a device.
+    - Smoothness: the canvas draws `EditSession.cropBasePreview()` (the grade without crop
+      and straighten) and turns, scales and moves it itself (`CanvasPlacement`, a
+      `CropPlacement` per frame, no SwiftUI updates); its content key is
+      `cropBaseRevision`, which crop and straighten never bump, so gestures and springs
+      always draw the bitmap. The grade is written (`onCommit`) when a gesture ends, one
+      undo step per edit. Reduce Motion: no springs. The rendered grade is computed on the
+      straightened frame as before (a vignette or grain in the crop tool's preview is the
+      unstraightened one's, turned; the saved photo is unchanged).
+    - UI tests: `crop.box`, `crop.handle.<topLeft|top|…>` (UIAccessibilityElements on the
+      overlay), `crop.reset`, `crop.auto`, `crop.rotate`, `crop.flip`, `crop.orientation`,
+      `crop.aspect.<rawValue>`, and the probe `crop.state` (the stored crop).
 - **iOS 18 Lock Screen camera + Control Center control:**
   - The extension writes to Photos when allowed. Otherwise it parks files in
     `sessionContentURL`, which the app imports on launch.
@@ -1240,6 +1298,17 @@ to be wrong.
    opens on Phromagraph; a Print photo still says Print in the viewer and editor. ⚠️ On a
    non-Pro iPhone (if one's at hand): the format pill reads "RAW", the panel and
    Preferences show "Bayer RAW" with the reason, no toast on each shot, zoom locked at 1×.
+10. ⚠️ **Crop like Photos (2026-12-08).** Edit → Crop on a cropped photo: it opens out to the
+   whole photo, dimmed, with the box where the crop was. Drag a corner and an edge in, let
+   go: after a beat the box springs back to fill the screen with the photo zooming under
+   it, the same piece of photo under the box throughout (is it smooth on the 12 Pro?).
+   Drag an edge back out to uncrop. Drag inside to move the photo, pinch in and out (it
+   rubber-bands at the photo's edge). Straighten: the photo turns about the box's centre,
+   never an empty corner, a click at 0°. Try 16:9 and its portrait toggle, Rotate and Flip
+   (they should turn/flip smoothly, no jump at the end), Reset, and Auto on a tilted
+   horizon (⚠️ check it turns the right way). Leave Crop and save: the viewer shows the
+   crop. In the viewer, zoom in past 1.2×, tap Crop: the photo becomes what was on screen.
+   Watch the Diagnostics log for `canvas bitmap` timings when entering Crop.
 
 1. **Launch & preview**
    - The camera permission prompt appears.

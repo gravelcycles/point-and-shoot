@@ -33,6 +33,10 @@ struct MetalImageView: UIViewRepresentable {
     /// Press and hold on the photo (true while held, false on lift): the editor shows the
     /// untouched original meanwhile. nil = off (Crop).
     var onHold: ((Bool) -> Void)? = nil
+    /// The crop tool places the photo itself (turned, scaled, moved; `CropController`):
+    /// when set, its placement replaces the fit-and-zoom, and frames follow it without
+    /// SwiftUI updates.
+    var placement: CanvasPlacement? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -56,9 +60,15 @@ struct MetalImageView: UIViewRepresentable {
     func updateUIView(_ view: MTKView, context: Context) {
         let c = context.coordinator
         let changed = c.image !== image || c.contentKey != contentKey
+        let keyChanged = c.contentKey != contentKey
         c.image = image
         c.contentKey = contentKey
+        c.placement = placement
+        placement?.view = view
         if changed { c.scheduleRaster() }
+        // The crop tool swaps its placement in the same frame as the new image (a turn or a
+        // flip that animated on the old one).
+        if keyChanged { placement?.contentChanged?(contentKey) }
         c.zoomable = zoomable
         c.oneFingerPan = oneFingerPan
         c.pixelSize = pixelSize
@@ -76,6 +86,7 @@ struct MetalImageView: UIViewRepresentable {
         var contentKey = 0
         var zoomable = false
         var oneFingerPan = false
+        var placement: CanvasPlacement?
 
         /// The edit rendered once to a bitmap, for zoom and pan frames. It lives in a Metal
         /// texture on the GPU: as a CGImage it was read back to the CPU after rendering, and
@@ -308,6 +319,10 @@ struct MetalImageView: UIViewRepresentable {
                 raster = nil
                 rasterKey = nil
             }
+            // The crop tool's base image only changes with its key (it has no sharper source):
+            // a re-render of the editor that hands over an equal image keeps the bitmap, and
+            // never starts another full-photo render under a crop animation.
+            if placement != nil, raster != nil, rasterKey == contentKey { return }
             let sourceUpgrade = rasterKey == contentKey      // same edit, sharper source
             rasterJob?.cancel()
             rasterGeneration += 1
@@ -337,6 +352,7 @@ struct MetalImageView: UIViewRepresentable {
                         self.raster = bitmap
                         self.rasterKey = key
                         self.view?.setNeedsDisplay()
+                        self.placement?.rasterReady?()
                         Diag.log(.editor, "canvas bitmap \(Int(e.width))×\(Int(e.height)) in \(ms) ms")
                     }
                 }
@@ -345,7 +361,9 @@ struct MetalImageView: UIViewRepresentable {
             // Soon when the sharper source arrives while zoomed in (same edit); otherwise
             // only after the edit pauses, zoomed in or not, so a slider drag doesn't queue
             // a full-photo render per step (it lagged badly zoomed in, on device).
-            let soon = sourceUpgrade && (zoom.isZoomed || activeGestures > 0)
+            // The crop tool's image doesn't change during a drag (the crop is a placement),
+            // so its bitmap is wanted at once: its gestures and animations draw from it.
+            let soon = sourceUpgrade && (zoom.isZoomed || activeGestures > 0) || placement != nil
             DispatchQueue.main.asyncAfter(deadline: .now() + (soon ? 0.02 : 0.3), execute: job)
         }
 
@@ -379,6 +397,26 @@ struct MetalImageView: UIViewRepresentable {
             return image
         }
 
+        /// Core Image pixels of an image with extent `e` → drawable pixels, for a crop-tool
+        /// placement (view points, y down) on a drawable `drawableHeight` pixels tall.
+        static func transform(placing e: CGRect, with p: CropPlacement, pointsToPixels px: CGFloat,
+                              drawableHeight: CGFloat) -> CGAffineTransform {
+            let aspect = e.width / e.height
+            // Never singular (a flip passes through zero width).
+            let minScale = max(abs(p.sy), 1) * 0.004
+            let sx = abs(p.sx) < minScale ? (p.sx < 0 ? -minScale : minScale) : p.sx
+            // Pixels (y up) → base-normalized (0…1, y down).
+            let toNormalized = CGAffineTransform(a: 1 / e.width, b: 0, c: 0, d: -1 / e.height,
+                                                 tx: -e.minX / e.width, ty: 1 + e.minY / e.height)
+            let toView = CGAffineTransform(translationX: -0.5, y: -0.5)
+                .concatenating(CGAffineTransform(scaleX: aspect * sx, y: p.sy))
+                .concatenating(CGAffineTransform(rotationAngle: CGFloat(p.angle)))
+                .concatenating(CGAffineTransform(translationX: p.center.x, y: p.center.y))
+            // Points (y down) → drawable pixels (y up).
+            let toDrawable = CGAffineTransform(a: px, b: 0, c: 0, d: -px, tx: 0, ty: drawableHeight)
+            return toNormalized.concatenating(toView).concatenating(toDrawable)
+        }
+
         // MARK: Drawing
 
         func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
@@ -392,7 +430,13 @@ struct MetalImageView: UIViewRepresentable {
             let bounds = CGRect(origin: .zero, size: size)
             var output = CIImage(color: .black).cropped(to: bounds)
             let fromBitmap = raster != nil && rasterKey == contentKey
-            if let image = shownImage, image.extent.width > 0, image.extent.height > 0, !image.extent.isInfinite {
+            if let image = shownImage, image.extent.width > 0, image.extent.height > 0, !image.extent.isInfinite,
+               let p = placement?.placement {
+                let px = view.bounds.width > 0 ? size.width / view.bounds.width : 1
+                output = image.transformed(by: Self.transform(placing: image.extent, with: p, pointsToPixels: px,
+                                                              drawableHeight: size.height))
+                    .cropped(to: bounds).composited(over: output)
+            } else if let image = shownImage, image.extent.width > 0, image.extent.height > 0, !image.extent.isInfinite {
                 let e = image.extent
                 // Points → drawable pixels.
                 let px = view.bounds.width > 0 ? size.width / view.bounds.width : 1
@@ -419,6 +463,23 @@ struct MetalImageView: UIViewRepresentable {
             commandBuffer.present(drawable)
             commandBuffer.commit()
         }
+    }
+}
+
+/// The crop tool's hold on the editor canvas: where to draw the photo (nil = the canvas's own
+/// fit and zoom), and hooks for when a new image or its bitmap arrives. Main thread only.
+final class CanvasPlacement {
+    private(set) var placement: CropPlacement?
+    weak var view: UIView?
+    /// The canvas's content key changed (a new image is about to draw).
+    var contentChanged: ((Int) -> Void)?
+    /// The bitmap of the current image is ready (gestures and animations draw from it).
+    var rasterReady: (() -> Void)?
+
+    func set(_ p: CropPlacement?) {
+        guard p != placement else { return }
+        placement = p
+        view?.setNeedsDisplay()
     }
 }
 

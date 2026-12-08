@@ -47,6 +47,17 @@ struct PhotoViewer: View {
     @State private var screenFrame: CGRect = .zero
     @State private var gridCellFrame: CGRect = .zero
     @State private var flight: Flight?
+    /// Zoomed in past 1.2×: Photos' Crop button (crop to what's on screen) shows.
+    @State private var canZoomCrop = false
+    @State private var zoomCropHandle = ZoomCropHandle()
+    /// A zoom-crop's piece of photo, shown until the shot's re-render arrives.
+    @State private var pinned: PinnedCrop?
+
+    struct PinnedCrop {
+        let shot: UUID
+        let revision: Int
+        let image: UIImage
+    }
 
     /// The closing photo on its way into its grid cell (like Photos).
     struct Flight {
@@ -159,6 +170,7 @@ struct PhotoViewer: View {
             Text("Saves the original RAW file. A zip also includes the photo's grade, and Import Archive in Preferences brings it back.")
         }
         .overlay(alignment: .topLeading) { RollCountProbe(store: store).padding(.top, 2) }
+        .overlay(alignment: .topTrailing) { zoomCropButton }
         .overlay(alignment: .topTrailing) {
             if TestHooks.isUITest {
                 let state = "zoomed=\(pageZoomed ? 1 : 0) pinched=\(pinchedDuringDrag ? 1 : 0) dragY=\(Int(dragY)) last=\(zoomProbe)"
@@ -189,6 +201,8 @@ struct PhotoViewer: View {
         }
         .onChange(of: selectedID) { _, id in
             pageZoomed = false
+            canZoomCrop = false
+            if pinned != nil, pinned?.shot.uuidString != id { pinned = nil }
             pinchedDuringDrag = false
             if let id, let i = store.shots.firstIndex(where: { $0.id.uuidString == id }) { lastIndex = i }
         }
@@ -227,12 +241,16 @@ struct PhotoViewer: View {
                     let id = shot.id.uuidString
                     ShotPage(shot: shot, store: store, isCurrent: id == selectedID,
                              developing: store.developing.contains(shot.id),
+                             pinned: pinned?.shot == shot.id ? pinned : nil,
+                             cropHandle: zoomCropHandle,
                              onTap: toggleChrome,
                              onZoom: { scale in
                                  if TestHooks.isUITest { zoomProbe = String(format: "%.2f@%d", scale, id == selectedID ? 1 : 0) }
                                  guard id == selectedID else { return }
                                  let zoomed = scale > 1.01
                                  if zoomed != pageZoomed { pageZoomed = zoomed }
+                                 let crop = scale > 1.2
+                                 if crop != canZoomCrop { withAnimation(.easeOut(duration: 0.2)) { canZoomCrop = crop } }
                                  if zoomed { pinchedDuringDrag = true }
                              },
                              onTouches: { multiTouch in
@@ -331,6 +349,50 @@ struct PhotoViewer: View {
             } completion: {
                 if flight?.shot == shot.id { flight = nil }
             }
+        }
+    }
+
+    /// iOS 17 Photos' Crop button over a zoomed-in photo: crop to exactly what's on screen.
+    @ViewBuilder
+    private var zoomCropButton: some View {
+        if canZoomCrop, dragY == 0, !showGrid, let shot = selectedShot, !store.developing.contains(shot.id) {
+            Button { zoomCrop() } label: {
+                Label("Crop", systemImage: "crop")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .frame(height: 34)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .environment(\.colorScheme, .dark)
+                    .frame(minHeight: 44)
+            }
+            .buttonStyle(PressScaleStyle(scale: 0.94))
+            .padding(.trailing, 14)
+            // Under the top bar and its info line when they show.
+            .padding(.top, chromeHidden ? 8 : 108)
+            .transition(.opacity)
+            .accessibilityIdentifier("viewer.zoomCrop")
+            .accessibilityLabel("Crop to what's on screen")
+        }
+    }
+
+    /// Crops the grade to the visible region (composed with any crop it has), saved like any
+    /// edit; Edit → Crop → Reset takes it back. The photo flies back to fit as the new crop.
+    private func zoomCrop() {
+        guard let shot = selectedShot, !awaitingFirstSettle(shot),
+              let view = zoomCropHandle.view, let shown = view.cropToVisible() else { return }
+        var recipe = store.recipe(for: shot.id)
+        let before = recipe.crop
+        recipe.crop = CropGeometry.composed(before, region: shown.region)
+        pinned = PinnedCrop(shot: shot.id, revision: shot.revision, image: shown.image)
+        withAnimation(.easeOut(duration: 0.2)) { canZoomCrop = false }
+        Haptics.impact(.light)
+        if store.setRecipe(recipe, for: shot.id) {
+            Diag.log(.viewer, "zoom crop \(shot.id.uuidString.prefix(8)): \(before) → \(recipe.crop)")
+            show(Banner(text: "Cropped · Edit → Crop → Reset to undo"), seconds: 2.4)
+        } else {
+            pinned = nil
+            show(Banner(text: "Couldn't save the crop. Is the phone's storage full?"), seconds: 4)
         }
     }
 
@@ -757,11 +819,17 @@ private struct ShotPage: View {
     /// Its look is still being developed: show the camera's preview blurred under
     /// "Developing…" rather than as if it were the finished shot.
     var developing = false
+    /// A zoom-crop just made on this shot: shown (sharp, not "Developing…") until the
+    /// re-render of the new crop has loaded.
+    var pinned: PhotoViewer.PinnedCrop? = nil
+    var cropHandle: ZoomCropHandle? = nil
     var onTap: () -> Void = {}
     var onZoom: (CGFloat) -> Void = { _ in }
     var onTouches: (Bool) -> Void = { _ in }
 
     @State private var image: UIImage?
+    /// The shot revision `image` was loaded for.
+    @State private var imageRevision: Int?
     /// A full-resolution render from the RAW for zooming in, made the first time the page is
     /// zoomed.
     @State private var detail: UIImage?
@@ -772,9 +840,10 @@ private struct ShotPage: View {
 
     var body: some View {
         GeometryReader { geo in
+            let pinnedImage = pinned.flatMap { p in (imageRevision ?? p.revision) <= p.revision ? p.image : nil }
             ZStack {
-                if let image = image ?? store.cachedImage(shot, .preview) {
-                    if developing {
+                if let image = pinnedImage ?? image ?? store.cachedImage(shot, .preview) {
+                    if developing && pinnedImage == nil {
                         Image(uiImage: image)
                             .resizable()
                             .scaledToFit()
@@ -791,7 +860,7 @@ private struct ShotPage: View {
                         .transition(.opacity)
                     } else {
                         ZoomableImageView(
-                            image: detailKey == shot.revision ? (detail ?? image) : image,
+                            image: pinnedImage ?? (detailKey == shot.revision ? (detail ?? image) : image),
                             pixelSize: CGSize(width: shot.pixelWidth ?? 4032, height: shot.pixelHeight ?? 3024),
                             isCurrent: isCurrent,
                             onTap: onTap,
@@ -799,7 +868,8 @@ private struct ShotPage: View {
                                 onZoom(scale)
                                 if scale > 1.3 { loadDetail() }
                             },
-                            onTouches: onTouches)
+                            onTouches: onTouches,
+                            cropHandle: cropHandle)
                         .frame(width: geo.size.width, height: geo.size.height)
                     }
                 } else {
@@ -812,7 +882,11 @@ private struct ShotPage: View {
             .animation(.easeOut(duration: 0.25), value: developing)
             .frame(width: geo.size.width, height: geo.size.height)
             .task(id: "\(shot.id)-\(shot.revision)") {
-                if let loaded = await store.image(shot, .preview) { image = loaded }
+                let revision = shot.revision
+                if let loaded = await store.image(shot, .preview) {
+                    image = loaded
+                    imageRevision = revision
+                }
             }
             .onChange(of: isCurrent) { _, current in
                 if !current { dropDetail() }
