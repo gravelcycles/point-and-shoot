@@ -322,24 +322,24 @@
   "golden200": {
    "name": "Golden 200",
    "set": "stocks",
-   "about": "Consumer daylight negative, lab-scanned (matched to the owner's roll, scans only: scripts/roll-match.py): golden skin and hot yellows, saturated reds and pinks, lush yellow-green grass, pale cyan skies, olive shadows and creamy, rolled-off highlights.",
-   "grey": 0.206,
-   "slope": 1.46,
-   "shoulder": 1.34,
-   "white": 0.923,
-   "floor": 0.007,
+   "about": "Consumer daylight negative, lab-scanned (matched to the owner's roll, scans only: scripts/roll-match.py): golden skin and hot yellows, colour that lives in the mid-tones and drains to cream in the highlights, pale cyan skies, black-but-open olive shadows and a compressed, never-clipped top end.",
+   "grey": 0.195,
+   "slope": 1.37,
+   "shoulder": 1.18,
+   "white": 0.874,
+   "floor": 0.01,
    "printer": [
-    -0.053,
-    -0.015,
+    -0.059,
+    -0.018,
     0.087
    ],
    "crossover": [
-    -0.014,
-    0.149
+    -0.01,
+    0.181
    ],
-   "interlayer": 0.74,
+   "interlayer": 1.05,
    "crosstalk": 0.5,
-   "dye_saturation": 0.1,
+   "dye_saturation": 0.12,
    "hue_twists": [
     [
      5,
@@ -395,7 +395,7 @@
     0.0
    ],
    "grain": 0.007,
-   "huePreserve": 0.6
+   "huePreserve": 0.1
   },
   "threestrip": {
    "name": "Three-Strip",

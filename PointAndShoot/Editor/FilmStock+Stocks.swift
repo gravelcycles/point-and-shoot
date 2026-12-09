@@ -422,7 +422,7 @@ extension FilmStock {
             dyeSaturation: 0.3)
     }()
 
-    /// Golden 200: Consumer daylight negative, lab-scanned (matched to the owner's roll, scans only: scripts/roll-match.py): golden skin and hot yellows, saturated reds and pinks, lush yellow-green grass, pale cyan skies, olive shadows and creamy, rolled-off highlights.
+    /// Golden 200: Consumer daylight negative, lab-scanned (matched to the owner's roll, scans only: scripts/roll-match.py): golden skin and hot yellows, colour that lives in the mid-tones and drains to cream in the highlights, pale cyan skies, black-but-open olive shadows and a compressed, never-clipped top end.
     static let golden200Stock: FilmStock = {
         let printCurve = FilmCurve(
             x: [
@@ -436,36 +436,36 @@ extension FilmStock {
                 0.8, 0.80961, 0.81687, 0.8232, 0.83,
             ],
             y: [
-                0.06085, 0.06107, 0.06136, 0.06171, 0.06216, 0.06272, 0.06343, 0.06432,
-                0.06544, 0.06685, 0.06862, 0.07084, 0.07363, 0.07713, 0.0815, 0.08696,
-                0.09375, 0.10218, 0.1126, 0.12542, 0.1411, 0.16016, 0.18312, 0.21056,
-                0.243, 0.28091, 0.32467, 0.37451, 0.43052, 0.49257, 0.56039, 0.63351,
-                0.71137, 0.79327, 0.87849, 0.96621, 1.05565, 1.14595, 1.23629, 1.3258,
-                1.41359, 1.4988, 1.58053, 1.65792, 1.7302, 1.7967, 1.85691, 1.91055,
-                1.95755, 1.99808, 2.03249, 2.06129, 2.08511, 2.10457, 2.12033, 2.13299,
-                2.14309, 2.1511, 2.15742, 2.1624, 2.17949,
+                0.06198, 0.06244, 0.06299, 0.06366, 0.06449, 0.0655, 0.06674, 0.06826,
+                0.07011, 0.07238, 0.07514, 0.07851, 0.08262, 0.08761, 0.09366, 0.10098,
+                0.10982, 0.12045, 0.13319, 0.14837, 0.16638, 0.18761, 0.21245, 0.24128,
+                0.27447, 0.31231, 0.35501, 0.40269, 0.45535, 0.51286, 0.57498, 0.64135,
+                0.71151, 0.78492, 0.86097, 0.93899, 1.01829, 1.09814, 1.17776, 1.25637,
+                1.33319, 1.40743, 1.47832, 1.54516, 1.60733, 1.66434, 1.71585, 1.76171,
+                1.80195, 1.83676, 1.86648, 1.89155, 1.91246, 1.92974, 1.94391, 1.95543,
+                1.96476, 1.97227, 1.97829, 1.9831, 2.00071,
             ])
         return FilmStock(
             id: "golden200",
             exposure: 0.0,
             sensitivity: [
-                1.5456, -0.50172, -0.04388,
-                -0.1944, 1.23828, -0.04388,
-                -0.1944, -0.50172, 1.69612,
+                1.77416, -0.7119, -0.06227,
+                -0.27583, 1.3381, -0.06227,
+                -0.27583, -0.7119, 1.98773,
             ],
             negative: [sharedNegative, sharedNegative, sharedNegative],
             print: [printCurve, printCurve, printCurve],
-            printer: [-0.053, -0.015, 0.087],
-            crossover: [-0.014, 0.0, 0.149],
+            printer: [-0.059, -0.018, 0.087],
+            crossover: [-0.01, 0.0, 0.181],
             crosstalk: [
                 0.92735, 0.08975, -0.01709,
                 0.07752, 0.8876, 0.03488,
                 0.03488, 0.07752, 0.8876,
             ],
             display: [
-                0.923, 0, 0,
-                0, 0.923, 0,
-                0, 0, 0.923,
+                0.874, 0, 0,
+                0, 0.874, 0,
+                0, 0, 0.874,
             ],
             halation: [0.08, 0.02, 0.0],
             halationSpread: .init(
@@ -475,7 +475,7 @@ extension FilmStock {
             grainDensity: 0.007,
             grainChroma: 0.15,
             grainSize: 0.13,
-            huePreserve: 0.6,
+            huePreserve: 0.1,
             monoTone: [1.0, 1.0, 1.0],
             shadowTint: [0.0, 0.0, 0.0],
             highlightTint: [0.00775, -0.00025, -0.02025],
@@ -487,7 +487,7 @@ extension FilmStock {
                 .init(hue: 210.0, width: 40.0, rotation: -15.0, saturation: -0.15, stops: 0.1),
                 .init(hue: 330.0, width: 40.0, rotation: 0.0, saturation: 0.15, stops: 0.0),
             ],
-            dyeSaturation: 0.1)
+            dyeSaturation: 0.12)
     }()
 
     /// Three-Strip: Dye-transfer Technicolor: high key, pure dense primaries (a black key under reds, blues and magentas), rosy skin, warm light, solid blacks.

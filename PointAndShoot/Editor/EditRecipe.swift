@@ -757,7 +757,7 @@ struct Look: Identifiable {
              set: .stocks, apply: film("lush") { $0.vignette = 14; $0.structure = 8 }),
         // Matched to the owner's roll of consumer 200 film, lab-scanned (2026-12-08): no RAWs,
         // so it was fitted to the scans' own statistics (scripts/roll-match.py).
-        Look(id: "golden200", name: "Golden 200", detail: "Consumer daylight negative, lab-scanned: golden skin and hot yellows, saturated reds and pinks, lush yellow-green grass, pale cyan skies, olive shadows and creamy highlights.",
+        Look(id: "golden200", name: "Golden 200", detail: "Consumer daylight negative, lab-scanned: golden skin and hot yellows, colour that lives in the mid-tones and fades to cream in the highlights, pale cyan skies, open olive shadows and a top end that never clips.",
              set: .stocks, apply: film("golden200") { $0.vignette = 10 }),
         Look(id: "threestrip", name: "Three-Strip", detail: "Dye-transfer Technicolor: high key, pure dense primaries, rosy skin, warm light and solid blacks.",
              set: .movie, apply: film("threestrip") { $0.vignette = 10 }),

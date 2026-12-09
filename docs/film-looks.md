@@ -166,7 +166,7 @@ has `floor` 0, and split toning is gone or a trace.
 | Evergreen (`evergreen`) | Fuji 400 | Emerald greens, pink skin, magenta highlights over green shadows (crossover [+.05, +.05]) |
 | Slide (`classicslide`) | Kodachrome | Dark key, hard contrast, dense crimson reds and gold against muted olive greens and deep skies |
 | Lush (`lush`) | Velvia | Lush greens, violet-leaning deep skies, warm hues pushed to red, hard white clip |
-| Golden 200 (`golden200`, 2026-12-08, §1⅞) | Gold 200 / UltraMax, Frontier-scanned | Golden skin, hot yellows, saturated reds and pinks, yellow-green grass, pale cyan skies, olive shadows, creamy highlights |
+| Golden 200 (`golden200`, 2026-12-08, v2 12-09, §1⅞) | Gold 200 / UltraMax, Frontier-scanned | Golden skin, hot yellows, colour in the mid-tones draining to cream highlights, pale cyan skies, open olive blacks, a top end that never clips |
 | Three-Strip (`threestrip`) | Technicolor dye transfer | High key, pure dense primaries (key black), rosy skin, warm light |
 | Blockbuster (`blockbuster`) | Teal and orange, done by a colourist | Skin hue locked, greens and skies turned teal, purples muted, neutral blacks |
 | Night 800 (`night800`) | CineStill 800T | Cyan shadows under amber light, red halation, low key, grain |
@@ -247,17 +247,49 @@ read ProRAW.
 - By eye, from the per-hue table and the scans: hue twists (skin +8° toward gold, yellows
   +20% and brighter, foliage a little toward yellow, skies −15° toward cyan and paler, reds
   and pinks +15%), dye saturation 0.1, and a trace of cream in the highlights.
-- Loss to the roll: 0.018, against 0.148 for Portrait 400, the nearest existing look.
-  - Shadows and mid-tones carry the roll's yellow-olive cast (b +0.014…+0.017 against
-    +0.016…+0.020).
-  - Highlights are a little brighter than the scans'. Partly scene content: our sunny set
-    has big skies and white walls.
+- v1 (#76's first commit; installed on the owner's phone 2026-12-09): loss to the roll
+  0.018, against 0.148 for Portrait 400, the nearest existing look. Shadows and mid-tones
+  carried the roll's yellow-olive cast, but the highlights stayed too bright and too
+  colourful.
 
-| Roll signature (Oklab) | Scans | Golden 200 |
-|---|---|---|
-| L at 2 / 10 / 50 / 90 / 98 % | 0.27 / 0.32 / 0.55 / 0.83 / 0.94 | 0.25 / 0.33 / 0.53 / 0.90 / 0.95 |
-| Chroma median / p90 | 0.029 / 0.074 | 0.030 / 0.072 |
-| Neutral b, shadows → highlights | +0.016 +0.020 +0.008 +0.008 +0.005 | +0.014 +0.017 +0.015 +0.005 −0.002 (before the highlight trace) |
+**v2: the owner's two observations (2026-12-09).** "The blacks are pretty black but not
+dark dark… dark stuff doesn't disappear" and "the color palette… slightly duller". Both
+were measured on the scans against Apple's own render of the same kind of scenes
+(CIRAWFilter's default) and against v1:
+- **Saturation lives in the mid-tones.** The roll's median chroma peaks at L 0.5–0.6 (0.049)
+  and drains toward both ends: 0.015 at L 0.8–0.9 and 0.005 above. Apple's render keeps
+  bright colour (0.049 at L 0.8–0.9, skies), and so did v1 (0.034). So the roll isn't duller
+  overall; it is *more* saturated than the phone in the mid-tones. Its highlights go to
+  cream.
+- **Black but open, and a compressed top.** The roll's darkest 0.5% sit at L 0.25 (~32/255;
+  Apple 0.09), only 0.07% of pixels clip (Apple 1.6%), and only 3.4% are above L 0.9 (v1
+  10.7%). That's a soft negative under a scanner curve that keeps contrast in the shadows
+  and lower mids and squeezes the top.
+- **Sources:**
+  - Kodak's Gold 200 curves, as digitised in spektrafilm's `kodak_gold_200` profile
+    (https://github.com/andreavolpato/agx-emulsion, CC BY-SA 4.0: read for analysis, no
+    data copied). The negative is flat (straight-line gamma R 0.56 / G 0.51 / B 0.58),
+    records ~10 stops from 5% to 95% of its density, and its straight line is ~6 stops
+    (Vision3 5219, our base: 8). The green layer's lower gamma is a magenta–green crossover
+    the fit already leans toward.
+  - Saturation falling off with density at both ends: Art Adams, "The film look: what is
+    it, and why are there two of them?" (ProVideo Coalition).
+  - The S-curve and black point come from the scan, not the negative: Buchler, "Scanning
+    Color Negative Film" (abpy.github.io); Flanc on Frontier vs Noritsu.
+- **The fit:** `roll-match.py`'s signature plus chroma per lightness band, the share of
+  pixels per band and the black level, with `huePreserve` and `dye_saturation` freed. It
+  turned hue protection off (it was carrying scene colour into the highlights), raised
+  interlayer saturation (0.74 → 1.05) for the mid-tones, lowered the white (0.923 → 0.874)
+  and softened the shoulder (1.34 → 1.18). By eye on top: grey 0.174 → 0.195 (the fit had
+  traded key for the compressed top) and `huePreserve` 0.1, insurance against yellow faces
+  in bright sun.
+
+| Roll signature (Oklab) | Scans | v1 | v2 |
+|---|---|---|---|
+| L at 2 / 10 / 50 / 90 / 98 % | 0.27 / 0.32 / 0.55 / 0.83 / 0.94 | 0.26 / 0.34 / 0.54 / 0.90 / 0.95 | 0.28 / 0.35 / 0.53 / 0.87 / 0.93 |
+| Darkest 0.5% (L) | 0.25 | 0.21 | 0.24 |
+| Pixels above L 0.9 | 3.4% | 10.7% | 4.6% |
+| Median chroma at L 0.5–0.6 / 0.8–0.9 / > 0.9 | 0.048 / 0.014 / 0.005 | 0.043 / 0.034 / 0.018 | 0.047 / 0.020 / 0.008 |
 
 **Caveats.**
 - Statistics depend on what's in the frames, so the per-hue numbers (skin hue 57° in
@@ -266,14 +298,16 @@ read ProRAW.
   matches the roll as scanned, not the negative.
 - The light leak on an early frame isn't modelled.
 - Spacing: on the 12-DNG set used here the existing looks' nearest neighbours already
-  run 0.023–0.049 (median 0.044), not the official set's 0.06+. Golden 200's nearest is
-  Portrait 400 at 0.044, but the two differ in key, chroma (0.045 vs 0.027) and shadow
-  cast (b +0.027 vs +0.007). Re-run `spread` on the official images when a Linux box with
-  them is at hand.
+  run 0.023–0.053 (median 0.047), not the official set's 0.06+. Golden 200's nearest is
+  Portrait 400 at 0.053 (v1: 0.044); they differ in key, chroma (0.044 vs 0.027) and
+  shadow cast (b +0.026 vs +0.007). Re-run `spread` on the official images when a Linux box
+  with them is at hand.
+- Shadow texture (local contrast at L 0.4–0.6) is still below the scans' (~0.03 vs ~0.05),
+  partly the Frontier's sharpening. Structure is a recipe extra if it's missed.
 
-**Ask the owner on the device:** side by side with the roll, are skin and yellows golden
-enough without faces going orange? Are the blacks olive enough, or too faded? (The scans'
-blacks sit at ~40/255; the look keeps them denser, floor 0.007, per §2's "not faded".)
+**Ask the owner on the device:** v1 photos keep v1 (pinned tuning); picking the look again
+brings v2. Side by side with the roll: are faces golden in full sun without going yellow?
+Do the shadows stay open? Is the key bright enough?
 
 ## 2. The owner's taste (from their own words)
 
