@@ -217,10 +217,13 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(LookSet.stocks.looks.map(\.id), ["portrait400", "portrait400plus", "evergreen", "classicslide", "lush", "vivid100", "metro400", "mint400", "glow800"])
         XCTAssertEqual(LookSet.golden.looks.map(\.id), ["golden200", "goldenneutral", "goldenover", "goldenpush", "golden400"])
         // Every film look's stock exists (a typo would fall back to Print without a word).
+        // A look shares its stock's id, except variants that reuse a stock with different
+        // sliders on purpose (photos name their look by `EditRecipe.look`, never the stock).
+        let sharedStock = ["portrait400plus": "portrait400"]
         for look in Look.all {
             guard let stock = look.recipe.film?.stock else { continue }
             XCTAssertNotNil(FilmStock.all[stock], "\(look.id) uses stock \(stock), which doesn't exist")
-            XCTAssertEqual(stock, look.id, "\(look.id)'s stock should share its id")
+            XCTAssertEqual(stock, sharedStock[look.id] ?? look.id, "\(look.id)'s stock should share its id")
         }
         s.lookSet = LookSet.movie.rawValue
         let decoded = try XCTUnwrap(CameraSettings.decodeSaved(try JSONEncoder().encode(s)))
