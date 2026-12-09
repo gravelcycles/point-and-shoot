@@ -41,8 +41,10 @@ Responsive capture and zero shutter lag are turned on wherever the hardware supp
         **Punch** (a vivid negative pushed hard) and **Noir** (pushed black and white).
       - **Film Stocks:** **Portrait 400** (soft into real blacks, luminous skin, olive
         greens), **Evergreen** (Fuji-style emerald greens, pink-leaning skin), **Slide**
-        (dense crimson and gold against muted greens and deep skies) and **Lush** (lush
-        greens, deep violet-leaning skies).
+        (dense crimson and gold against muted greens and deep skies), **Lush** (lush
+        greens, deep violet-leaning skies) and **Golden 200** (a consumer daylight
+        negative matched to a lab-scanned roll: golden skin, hot yellows, pale cyan skies,
+        olive shadows).
       - **Movie:** **Three-Strip** (dye-transfer Technicolor: pure dense primaries, rosy
         skin), **Blockbuster** (teal and orange with skin locked, clean blacks), **Night
         800** (tungsten after dark: cyan shadows, amber light, red glow) and **Bleach
