@@ -20,6 +20,23 @@ struct PhotoDecision: Equatable {
     /// 12 MP-class dimensions instead of the sensor's maximum.
     var standardDimensions = true
     var fallbackNote: String?
+    /// Frames to stack (Bayer RAW, one exposure, merged into one DNG); 0 = a single frame.
+    var stackFrames = 0
+}
+
+/// How many frames a stacked photo can merge.
+enum RawStackFrames {
+    static let choices = [4, 8, 16]
+    static func clamp(_ n: Int) -> Int { min(max(n, 2), 16) }
+
+    /// Splits `frames` into brackets of at most `max` (the photo output's bracket limit),
+    /// as even as possible: 8 at 3 → 3, 3, 2 (a bracket of one only for an odd count at 2).
+    static func brackets(frames: Int, max limit: Int) -> [Int] {
+        guard limit >= 2, frames >= 2 else { return [] }
+        let count = (frames + limit - 1) / limit
+        let base = frames / count, extra = frames % count
+        return (0..<count).map { $0 < extra ? base + 1 : base }
+    }
 }
 
 enum PhotoPlanner {
@@ -31,18 +48,36 @@ enum PhotoPlanner {
         var flash = true
         /// The device's videoZoomFactor is above 1 (pinch zoom or a cropped lens).
         var zoomed = false
+        /// Frames one bracketed capture can hold (0: no bracketing on this lens/format).
+        var bracketMax = 0
     }
 
     static func decide(_ s: CameraSettings, burst: Bool, caps: Capabilities) -> PhotoDecision {
         var d = PhotoDecision()
         d.heif = caps.hevc
+        // Stacked RAW: identical Bayer frames in brackets. Bayer needs 1×; brackets refuse
+        // flash; bursts never use RAW. Otherwise the usual rules below, with a note why.
+        if s.rawStack && !burst {
+            let flashWanted = caps.flash && s.flash != .off
+            if caps.bayerRAW && !caps.zoomed && caps.bracketMax >= 2 && !flashWanted {
+                d.raw = .bayer
+                d.stackFrames = RawStackFrames.clamp(s.rawStackFrames)
+                d.prioritization = .speed
+                d.standardDimensions = true
+                d.flash = false
+                return d
+            }
+            let why = flashWanted ? "Flash is on" : caps.zoomed ? "Zoomed in (stacking needs 1×)"
+                : !caps.bayerRAW ? "No Bayer RAW on this lens" : "This lens can't bracket"
+            d.fallbackNote = "\(why): one frame, not stacked"
+        }
         if burst {
             d.raw = .none
         } else if s.shootsProRAW && caps.proRAW {
             d.raw = .proRAW
         } else if caps.bayerRAW && !caps.zoomed {
             d.raw = .bayer
-            if s.shootsProRAW { d.fallbackNote = "No ProRAW on this lens, so this shot is Bayer RAW" }
+            if s.shootsProRAW { d.fallbackNote = d.fallbackNote ?? "No ProRAW on this lens, so this shot is Bayer RAW" }
         } else if caps.proRAW {
             d.raw = .proRAW
             d.fallbackNote = caps.zoomed ? "Zoomed in: Bayer RAW needs 1×, so this shot is ProRAW"

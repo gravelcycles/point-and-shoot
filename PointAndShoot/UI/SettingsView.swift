@@ -341,10 +341,19 @@ struct SettingsView: View {
                 .accessibilityIdentifier("settings.wbEyedropper")
             Toggle("Plain live view", isOn: camera.binding(\.plainLiveView))
                 .accessibilityIdentifier("settings.plainLiveView")
+            Toggle("Stacked RAW", isOn: camera.binding(\.rawStack))
+                .accessibilityIdentifier("settings.rawStack")
+            if s.rawStack {
+                Picker("Frames", selection: camera.binding(\.rawStackFrames)) {
+                    ForEach(RawStackFrames.choices, id: \.self) { Text("\($0)").tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("settings.rawStackFrames")
+            }
         } header: {
             Text("Experimental")
         } footer: {
-            Text("Exposure warnings: ▲ by EV when highlights blow out, ▼ when the picture is mostly dark; hold EV to flash those areas. The viewer says when a photo's RAW clipped. The eyedropper on the WB dial sets white balance from a grey or white you tap. Plain live view shows a flatter picture, closer to how the RAW develops.")
+            Text("Exposure warnings: ▲ by EV when highlights blow out, ▼ when the picture is mostly dark; hold EV to flash those areas. The viewer says when a photo's RAW clipped. The eyedropper on the WB dial sets white balance from a grey or white you tap. Plain live view shows a flatter picture, closer to how the RAW develops. Stacked RAW takes a quick burst of Bayer RAW frames and merges them into one cleaner RAW (8 frames ≈ 1½ stops less noise); hold still, 1× only, no flash.")
         }
     }
 

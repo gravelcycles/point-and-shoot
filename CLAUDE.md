@@ -174,6 +174,11 @@ PointAndShoot/                    app target (synchronized folder: new files aut
   Camera/PhotoCaptureProcessor.swift  AVCapturePhotoCaptureDelegate; GPS EXIF; save; bake Look (BakeQueue)
   Camera/PhotoPlanner.swift       pure capture decisions (RAW kind, prioritization, flash, 12 MP) — unit-tested
   Camera/ViewfinderMatch.swift    pure viewfinder exposure correction from the meter (film looks) — unit-tested
+  Camera/BayerStack.swift         Stacked RAW: align + robust merge of Bayer frames (pure CPU) — unit-tested
+  Camera/DNGPatcher.swift         puts a new Bayer mosaic into the camera's own DNG (keeps all metadata) — unit-tested
+  Camera/StackCaptureProcessor.swift  fires the brackets, merges frames as they arrive, saves one shot
+  App/ObjCExceptionCatcher.{h,m}  `PSCatchException`: AVFoundation's ObjC exceptions → a fallback, not a crash
+                                  (the app's only Objective-C; `Config/PointAndShoot-Bridging-Header.h`)
   Camera/ZeroDeveloper.swift      "Zero" processing: neutral CIRAWFilter develop of Bayer DNG
   Camera/LensZoom.swift           lens labels relative to the main lens (0.5 / 1× / 2 / 3) — unit-tested
   Camera/LocationTagger.swift     CoreLocation GPS + compass; EXIF/ISO6709 builders
@@ -923,7 +928,39 @@ CLOUD_BUILD.md                    browser-only TestFlight setup for the owner
   own switch (the owner, 2026-12-09: "pls remember options to turn on off these features.
   use experimental section for now"). Every new feature goes there with a `CameraSettings`
   bool until the owner graduates it. Today: Exposure warnings, White balance eyedropper,
-  Plain live view.
+  Plain live view, Stacked RAW.
+- **Stacked RAW** (`CameraSettings.rawStack`, `rawStackFrames` 4/8/16, default 8; off by
+  default). The owner asked for "multiple shots … ms apart … a la burst mode". What it does:
+  - `PhotoPlanner.decide`: stack only for Bayer RAW at 1×, no flash, on a lens whose photo
+    output brackets (`maxBracketedCapturePhotoCount` ≥ 2); otherwise the usual shot with a
+    note saying why. ProRAW is already Apple's multi-frame merge and can't bracket.
+  - Capture (`CameraController.captureStack`): N frames at the exposure the camera has at
+    the shutter, as manual-exposure brackets (`RawStackFrames.brackets`: 8 at a limit of 3 →
+    3+3+2) fired back to back from `didFinishCaptureFor`. Lens stabilization on where
+    brackets support it. Bracket creation and each `capturePhoto` go through
+    `PSCatchException`: a refused first bracket falls back to one ordinary frame.
+  - Merge (`BayerStack`, written from Hasinoff et al. 2016, the HDR+ paper; no code taken
+    from hdr-plus-swift, which is GPL): tile alignment on the 2×2-binned mosaic, 4-level
+    pyramid, even-pixel offsets (CFA phase kept, no resampling); merge in 32 px sin² tiles,
+    each frame's tile weighted 1 → 0 between 1.5× and 3× the noise expected at its
+    brightness (`k·√(signal + c)`, k = the frame's median tile). The reference always
+    counts fully, so moving things show once, from the first frame. ~0.25 s per 12 MP frame
+    on an M-series Mac with -O (expect ~0.5–1 s on a 12 Pro), merged while the next frames
+    arrive; each waiting frame is a 24 MB copy, so one stack at a time (`stackBusy`).
+  - Output (`DNGPatcher`): the first frame's DNG with the merged mosaic appended
+    uncompressed (16-bit), its raw IFD pointed at it (compression 1), black/white levels
+    ×2–4 to keep the average's precision (`usableScale`), and NoiseProfile divided by the
+    effective frame count. Everything else (matrices, opcodes, EXIF, GPS, preview) is
+    Apple's. The old compressed data stays unreferenced in the file (~+24 MB a shot).
+  - Falls back to the first frame, with a toast, if the buffer and the DNG disagree on size,
+    the buffer isn't a plain mosaic, or fewer than two frames arrive. `Shot.stackFrames`
+    records it; the viewer's badge reads "RAW ×8".
+  - The log has everything: the bracket limit per lens at each reconfigure, the split,
+    every frame's gap in ms, each merge's time, median shift and weight, and the write.
+  - ⚠️ Never run on a device. Unknowns: whether Bayer brackets work at all on the 12 Pro,
+    whether the pixel buffer's units match the DNG's (the processor rescales a buffer that
+    peaks above the white level), whether Apple's DNG uses tiles, and whether
+    `CIRAWFilter` likes the patched file (developing it is the real test).
 - **White balance eyedropper** (`WhiteBalancePick.swift`, `CameraSettings.wbEyedropper`;
   the one piece of the Lumen experiment worth keeping). The WB dial's eyedropper arms
   `CameraController.pickingWhiteBalance`; the next viewfinder tap (`CameraView.handleTap`,
@@ -1364,6 +1401,13 @@ to be wrong.
    eyedropper, tap a white wall or grey card: the picture turns neutral within a second
    (the log shows each `white balance pick pass`). Shoot: the RAW opens neutral in the
    editor. Switch lens: the pick carries over. Blown or very dark spots are refused.
+13. ⚠️ **Stacked RAW (2026-12-09).** Preferences → Camera → Experimental → Stacked RAW, 8
+   frames. At 1×, in a dim room, hold still and shoot: "Hold still: 8 frames", then the shot
+   develops like any other and the viewer badge says RAW ×8. Compare with a plain Bayer RAW
+   of the same scene zoomed in: less noise, no ghosts on anything that moved, same colour
+   and brightness. Send Diagnostics: `brackets on …` (the limit), `stack frame N after …
+   ms`, `stack merged frame …` (time, shift, weight) and `stack: wrote …`. Try 16 frames
+   and handheld vs braced; zoom in or turn on flash: a single frame with a note.
 
 1. **Launch & preview**
    - The camera permission prompt appears.

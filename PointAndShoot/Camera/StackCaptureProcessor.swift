@@ -1,0 +1,275 @@
+import AVFoundation
+import CoreVideo
+import UIKit
+
+/// Captures a burst of identical Bayer RAW frames (a few manual-exposure brackets, fired one
+/// after another) and merges them into one DNG (`BayerStack`, `DNGPatcher`): the first
+/// frame's DNG keeps all its metadata and gets the merged mosaic.
+///
+/// Each frame's sensor buffer is copied off the camera at once (its buffers belong to a
+/// pool) and merged on a serial queue while the next frames arrive, so memory stays about
+/// one accumulator plus the frames waiting. If anything doesn't line up (the buffer and the
+/// DNG disagree on size, or fewer than two frames arrive) the first frame is kept as an
+/// ordinary Bayer RAW and the log says why.
+final class StackCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
+    private let plan: PhotoPlan
+    private let frames: Int
+    private var pending: [AVCapturePhotoSettings]
+    /// Fires the next bracket (on the session queue).
+    private let fire: (AVCapturePhotoSettings, StackCaptureProcessor) -> Void
+    private let willCapture: () -> Void
+    private let thumbnail: (UIImage) -> Void
+    /// All frames are in: the photographer can move.
+    private let framesDone: (_ received: Int) -> Void
+    private let completion: (_ message: String?, _ shotID: UUID?) -> Void
+
+    private let mergeQueue = DispatchQueue(label: "stack.merge", qos: .userInitiated)
+    private var stack: BayerStack?
+    private var referenceDNG: Data?
+    private var previewJPEG: Data?
+    private var exposureCheck: RawExposureCheck?
+    private var received = 0
+    private var failures = 0
+    private var firstFrameAt: CFAbsoluteTime = 0
+    private var lastFrameAt: CFAbsoluteTime = 0
+    private var bufferSize: (w: Int, h: Int)?
+    private var levels: (black: Double, white: Double) = (0, 16_383)
+    /// The buffer is in finer units than the DNG (a shift), if they disagree.
+    private var unitShift: Float = 1
+    private var stackUnusable: String?
+    private var started = CFAbsoluteTimeGetCurrent()
+
+    /// Called once the shot is stored (or failed), so the controller lets go of it.
+    var onRelease: ((StackCaptureProcessor) -> Void)?
+
+    init(plan: PhotoPlan, frames: Int, requests: [AVCapturePhotoSettings],
+         fire: @escaping (AVCapturePhotoSettings, StackCaptureProcessor) -> Void,
+         willCapture: @escaping () -> Void,
+         thumbnail: @escaping (UIImage) -> Void,
+         framesDone: @escaping (Int) -> Void,
+         completion: @escaping (_ message: String?, _ shotID: UUID?) -> Void) {
+        self.plan = plan
+        self.frames = frames
+        self.pending = requests
+        self.fire = fire
+        self.willCapture = willCapture
+        self.thumbnail = thumbnail
+        self.framesDone = framesDone
+        self.completion = completion
+    }
+
+    /// Fires the first bracket; the rest follow as each one finishes.
+    func start() {
+        started = CFAbsoluteTimeGetCurrent()
+        fireNext()
+    }
+
+    private func fireNext() {
+        guard !pending.isEmpty else { return }
+        fire(pending.removeFirst(), self)
+    }
+
+    /// A later bracket was refused when fired: finish with the frames already in.
+    func bracketRefused() {
+        pending.removeAll()
+        wrapUp()
+    }
+
+    // MARK: - Delegate
+
+    func photoOutput(_ output: AVCapturePhotoOutput, willCapturePhotoFor resolvedSettings: AVCaptureResolvedPhotoSettings) {
+        if received == 0 && failures == 0 { DispatchQueue.main.async { self.willCapture() } }
+    }
+
+    func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
+        if let error {
+            failures += 1
+            Diag.error(.capture, "stack frame failed", error)
+            return
+        }
+        guard photo.isRawPhoto, let buffer = photo.pixelBuffer else {
+            failures += 1
+            Diag.error(.capture, "stack frame had no RAW buffer")
+            return
+        }
+        let now = CFAbsoluteTimeGetCurrent()
+        if received == 0 {
+            firstFrameAt = now
+            firstFrame(photo, buffer: buffer)
+        } else {
+            Diag.log(.capture, String(format: "stack frame %d after %.0f ms", received + 1, (now - lastFrameAt) * 1000))
+            if stackUnusable == nil, let (samples, stride) = copySamples(buffer) {
+                let shift = unitShift
+                mergeQueue.async { [weak self] in
+                    guard let self, let stack = self.stack else { return }
+                    let t = CFAbsoluteTimeGetCurrent()
+                    let input = shift == 1 ? samples : samples.map { UInt16(Float($0) / shift) }
+                    let report = input.withUnsafeBufferPointer { stack.add($0, rowStride: stride) }
+                    Diag.log(.capture, String(format: "stack merged frame %d in %.0f ms: median shift %.0f px, weight %.2f",
+                                              stack.frameCount, (CFAbsoluteTimeGetCurrent() - t) * 1000,
+                                              report?.medianShift ?? -1, report?.meanWeight ?? -1))
+                }
+            }
+        }
+        lastFrameAt = now
+        received += 1
+    }
+
+    func photoOutput(_ output: AVCapturePhotoOutput, didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings, error: Error?) {
+        if let error { Diag.error(.capture, "stack bracket failed", error) }
+        if !pending.isEmpty && error == nil {
+            fireNext()
+            return
+        }
+        pending.removeAll()
+        wrapUp()
+    }
+
+    private var wrappedUp = false
+
+    /// The last bracket is in (or one failed): the camera is free; merge and save.
+    private func wrapUp() {
+        guard !wrappedUp else { return }
+        wrappedUp = true
+        Diag.log(.capture, String(format: "stack: %d of %d frames in %.2f s (%d failed)",
+                                  received, frames, lastFrameAt - firstFrameAt, failures))
+        let got = received
+        DispatchQueue.main.async { self.framesDone(got) }
+        mergeQueue.async { self.finish() }
+    }
+
+    // MARK: - Frames
+
+    private func firstFrame(_ photo: AVCapturePhoto, buffer: CVPixelBuffer) {
+        let customizer = plan.location.map { GPSCustomizer($0) }
+        let data = customizer.map { photo.fileDataRepresentation(with: $0) } ?? photo.fileDataRepresentation()
+        referenceDNG = data
+        if let cg = photo.previewCGImageRepresentation() {
+            let raw = (photo.metadata[kCGImagePropertyOrientation as String] as? UInt32) ?? 1
+            let o = CGImagePropertyOrientation(rawValue: raw) ?? .up
+            previewJPEG = ShotRenderer.jpegData(of: cg, orientation: o)
+            let image = UIImage(cgImage: cg, scale: 1, orientation: UIImage.Orientation(o))
+            DispatchQueue.main.async { self.thumbnail(image) }
+        }
+        if plan.checkExposure {
+            exposureCheck = RawExposureCheck.measure(photo, fileData: data)
+            if let exposureCheck { Diag.log(.capture, exposureCheck.logLine) }
+        }
+        if let data, let l = RawExposureCheck.dngLevels(data) { levels = l }
+
+        let format = CVPixelBufferGetPixelFormatType(buffer)
+        guard AVCapturePhotoOutput.isBayerRAWPixelFormat(format), CVPixelBufferGetPlaneCount(buffer) == 0 else {
+            stackUnusable = "buffer \(RawExposureCheck.fourCC(format)) isn't a Bayer mosaic"
+            return
+        }
+        let w = CVPixelBufferGetWidth(buffer), h = CVPixelBufferGetHeight(buffer)
+        bufferSize = (w, h)
+        if let data {
+            do {
+                let raw = try DNGPatcher.rawImage(in: data)
+                if raw.width != w || raw.height != h {
+                    stackUnusable = "buffer \(w)×\(h) vs DNG \(raw.width)×\(raw.height)"
+                } else {
+                    Diag.log(.capture, "stack reference: \(w)×\(h) \(RawExposureCheck.fourCC(format)), DNG \(raw.bitsPerSample)-bit, "
+                             + "compression \(raw.compression), \(raw.tiled ? "tiles \(raw.tileWidth)×\(raw.tileHeight)" : "strips"), "
+                             + "black \(Int(levels.black)), white \(Int(levels.white))")
+                }
+            } catch {
+                stackUnusable = "DNG not readable: \(error)"
+            }
+        } else {
+            stackUnusable = "no DNG"
+        }
+        guard stackUnusable == nil, let (samples, stride) = copySamples(buffer) else { return }
+        // A buffer brighter than the DNG's white level is in finer units (say 14-bit samples
+        // under a 12-bit white level): bring it to the DNG's.
+        let brightest = Double(samples.max() ?? 0)
+        if brightest > levels.white * 1.05 {
+            var shift: Float = 1
+            while Double(shift) < 16 && brightest / Double(shift) > levels.white * 1.05 { shift *= 2 }
+            unitShift = shift
+            Diag.log(.capture, "stack: buffer peaks at \(Int(brightest)) over white \(Int(levels.white)); dividing by \(Int(shift))")
+        }
+        let shift = unitShift
+        let black = Float(levels.black), white = Float(levels.white)
+        mergeQueue.async { [weak self] in
+            let input = shift == 1 ? samples : samples.map { UInt16(Float($0) / shift) }
+            self?.stack = input.withUnsafeBufferPointer {
+                BayerStack(reference: $0, width: w, height: h, rowStride: stride, black: black, white: white)
+            }
+            if self?.stack == nil { self?.stackUnusable = "reference not stackable" }
+        }
+    }
+
+    /// The buffer's samples, copied (row stride in samples).
+    private func copySamples(_ buffer: CVPixelBuffer) -> ([UInt16], Int)? {
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(buffer) else { return nil }
+        let h = CVPixelBufferGetHeight(buffer)
+        let rowBytes = CVPixelBufferGetBytesPerRow(buffer)
+        guard rowBytes % 2 == 0 else { return nil }
+        let count = rowBytes / 2 * h
+        let samples = [UInt16](UnsafeBufferPointer(start: base.assumingMemoryBound(to: UInt16.self), count: count))
+        return (samples, rowBytes / 2)
+    }
+
+    // MARK: - Finish (merge queue)
+
+    private func finish() {
+        guard let reference = referenceDNG else {
+            DispatchQueue.main.async {
+                self.completion("Capture failed: no frames", nil)
+                self.onRelease?(self)
+            }
+            return
+        }
+        var original = reference
+        var stacked = 1
+        var note: String?
+        if let stack, stackUnusable == nil, stack.frameCount >= 2 {
+            let t = CFAbsoluteTimeGetCurrent()
+            let scale = DNGPatcher.usableScale(in: reference, white: levels.white)
+            let samples = stack.result16(scale: Float(scale))
+            do {
+                original = try DNGPatcher.replacingRaw(in: reference, samples: samples, width: stack.width,
+                                                       height: stack.height, scale: scale,
+                                                       noiseDivisor: Self.effectiveFrames(stack.reports))
+                stacked = stack.frameCount
+                Diag.log(.capture, String(format: "stack: wrote %d frames (×%d precision, %.1f effective) in %.0f ms; %d KB → %d KB; total %.1f s",
+                                          stacked, scale, Self.effectiveFrames(stack.reports),
+                                          (CFAbsoluteTimeGetCurrent() - t) * 1000, reference.count / 1024, original.count / 1024,
+                                          CFAbsoluteTimeGetCurrent() - started))
+            } catch {
+                Diag.error(.capture, "stack: couldn't write the merged DNG (\(error)); keeping the first frame")
+                note = "Couldn't stack: kept one frame"
+            }
+        } else {
+            let why = stackUnusable ?? (received < 2 ? "only \(received) frame" : "no stack")
+            Diag.log(.capture, "stack: kept the first frame (\(why))")
+            note = "Couldn't stack: kept one frame"
+        }
+        self.stack = nil
+        let preview = previewJPEG
+        let look = plan.look ?? EditRecipe()
+        let check = exposureCheck
+        let frames = stacked
+        Task { @MainActor in
+            do {
+                let shot = try await ShotStore.shared.add(original: original, fileExtension: "dng", kind: .bayerRAW,
+                                                          capturePreview: preview, recipe: look,
+                                                          exposureCheck: check, stackFrames: frames > 1 ? frames : nil)
+                self.completion(note, shot.id)
+            } catch {
+                Diag.error(.save, "couldn't store the stacked shot", error)
+                self.completion("Couldn't save: \(error.localizedDescription)", nil)
+            }
+            self.onRelease?(self)
+        }
+    }
+
+    /// How many frames' worth of noise the merge averaged: 1 + the mean weight of each.
+    static func effectiveFrames(_ reports: [BayerStack.FrameReport]) -> Double {
+        1 + reports.reduce(0) { $0 + $1.meanWeight }
+    }
+}

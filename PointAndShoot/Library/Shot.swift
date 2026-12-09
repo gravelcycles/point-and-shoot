@@ -58,6 +58,8 @@ struct Shot: Codable, Identifiable, Hashable {
     /// frame clipped at the sensor, and the picture's middle in stops below clipping.
     var rawClipped: Double?
     var rawStopsUnder: Double?
+    /// Bayer frames merged into this RAW (Stacked RAW, `BayerStack`); nil = one frame.
+    var stackFrames: Int?
 
     init(id: UUID = UUID(), captured: Date = Date(), kind: Kind, original: String) {
         self.id = id
@@ -96,7 +98,7 @@ struct Shot: Codable, Identifiable, Hashable {
     private enum CodingKeys: String, CodingKey {
         case id, captured, kind, original, keep, trashedAt, exportedAt, revision, added, restoredAt
         case pixelWidth, pixelHeight, lens, focalLength35, exposureTime, fNumber, iso, kelvin, latitude, longitude
-        case rawClipped, rawStopsUnder
+        case rawClipped, rawStopsUnder, stackFrames
     }
 
     init(from decoder: Decoder) throws {
@@ -123,6 +125,7 @@ struct Shot: Codable, Identifiable, Hashable {
         longitude = try c.decodeIfPresent(Double.self, forKey: .longitude)
         rawClipped = try c.decodeIfPresent(Double.self, forKey: .rawClipped)
         rawStopsUnder = try c.decodeIfPresent(Double.self, forKey: .rawStopsUnder)
+        stackFrames = try c.decodeIfPresent(Int.self, forKey: .stackFrames)
     }
 
     /// The viewer's exposure note from the RAW check, when it found something.
