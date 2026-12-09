@@ -45,7 +45,12 @@ enum RecipeBaker {
             // The processed photo is the same capture: same exposure in its EXIF.
             Diag.log(.bake, "RAW develop: " + EditPipeline.developReport(raw, recipe: recipe,
                                                                           properties: CIImage(contentsOf: url)?.properties))
-            output = raw.outputImage.map { EditPipeline.apply(recipe, to: $0, developedFromRAW: true) }
+            // Apple Tone's gain map, from a second, fresh filter of the same RAW.
+            var appleTone: CIImage?
+            if recipe.usesAppleToneMap, let mapRAW = await rawFilter(rawData, asset: asset) {
+                appleTone = AppleToneMap.build(mapRAW)?.gainImage()
+            }
+            output = raw.outputImage.map { EditPipeline.apply(recipe, to: $0, developedFromRAW: true, appleTone: appleTone) }
                 ?? EditPipeline.apply(recipe, to: base, developedFromRAW: false)
         } else {
             output = EditPipeline.apply(recipe, to: base, developedFromRAW: false)
