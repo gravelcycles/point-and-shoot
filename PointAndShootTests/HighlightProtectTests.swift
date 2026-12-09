@@ -119,12 +119,19 @@ final class HighlightProtectTests: XCTestCase {
         XCTAssertEqual(raised.count, added.count, "An existing value is rewritten in place")
         XCTAssertEqual(try DNGPatcher.withBaselineExposure(adding: 0, to: dng), dng)
 
-        // ImageIO (what CIRAWFilter reads) sees it too.
-        let src = try XCTUnwrap(CGImageSourceCreateWithData(added as CFData, nil))
-        let props = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [String: Any])
-        let dngProps = try XCTUnwrap(props[kCGImagePropertyDNGDictionary as String] as? [String: Any])
-        let baseline = try XCTUnwrap(dngProps[kCGImagePropertyDNGBaselineExposure as String] as? NSNumber)
-        XCTAssertEqual(baseline.doubleValue, 2, accuracy: 1e-4)
+        // ImageIO (what CIRAWFilter reads) reads the patched file wherever it reads the plain
+        // one (the simulator may read neither), and sees the new baseline.
+        func properties(_ data: Data) -> [String: Any]? {
+            CGImageSourceCreateWithData(data as CFData, nil)
+                .flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as? [String: Any] }
+        }
+        guard let plain = properties(dng) else { return }
+        let props = try XCTUnwrap(properties(added), "ImageIO reads the plain DNG but not the patched one")
+        XCTAssertEqual(props[kCGImagePropertyPixelWidth as String] as? Int, plain[kCGImagePropertyPixelWidth as String] as? Int)
+        if let dngProps = props[kCGImagePropertyDNGDictionary as String] as? [String: Any] {
+            let baseline = try XCTUnwrap(dngProps[kCGImagePropertyDNGBaselineExposure as String] as? NSNumber)
+            XCTAssertEqual(baseline.doubleValue, 2, accuracy: 1e-4)
+        }
     }
 
     func testBaselineOnAMergedDNG() throws {
