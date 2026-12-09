@@ -158,7 +158,8 @@ enum ShotArchive {
                                                recipe: parsed.recipe ?? EditRecipe(), captured: record.captured, id: record.id,
                                                stackFrames: record.stackFrames,
                                                group: record.groupID.map { (id: $0, zoom: record.groupZoom ?? 1) },
-                                               compareOf: record.compareOf)
+                                               compareOf: record.compareOf,
+                                               stackUnderexposure: record.stackUnderexposure)
                 if record.keep { store.setKeep(true, for: [shot.id]) }
                 result.imported += 1
             } catch {

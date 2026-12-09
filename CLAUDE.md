@@ -177,6 +177,7 @@ PointAndShoot/                    app target (synchronized folder: new files aut
   Camera/BayerStack.swift         Stacked RAW: align + robust merge of Bayer frames (pure CPU) — unit-tested
   Camera/DNGPatcher.swift         puts a new Bayer mosaic into the camera's own DNG (keeps all metadata) — unit-tested
   Camera/StackCaptureProcessor.swift  fires the brackets, merges frames as they arrive, saves one shot
+  Camera/HighlightProtect.swift   Stacked RAW's Protect highlights: stops, frames, shutter/ISO split — unit-tested
   Camera/AllLensesCapture.swift   All lenses at once: format order (pure, unit-tested) + the processor
   App/ObjCExceptionCatcher.{h,m}  `PSCatchException`: AVFoundation's ObjC exceptions → a fallback, not a crash
                                   (the app's only Objective-C; `Config/PointAndShoot-Bridging-Header.h`)
@@ -993,6 +994,46 @@ CLOUD_BUILD.md                    browser-only TestFlight setup for the owner
     - ⚠️ Unknown until the device: whether Bayer brackets still run, and the bracket limit,
       with ProRAW on in the output (that also applies to stacking in ProRAW mode, which the
       planner already allowed), and how long the ProRAW lags the frames.
+  - **Protect highlights** (`HighlightProtect.swift`, `CameraSettings.rawStackProtect`:
+    `HighlightProtect.auto` = −1 by default, 0 off, 1–3 stops; an Int so any saved value
+    decodes). The owner: "any way to have the stack help us out with over or underexposed
+    elements", "will this help with things that are very dark and very bright in the same
+    photo". Google HDR+'s approach: underexpose every frame, and let the merge pay the
+    noise back.
+    - k: Auto reads the live view's blown share (`LiveExposureStats.clipped`, the pre-look
+      video frame; measured whenever Auto is on, `measuresLiveForStack`, not only with
+      exposure warnings): < 0.1% → 0, < 2% → 1, < 8% → 2, else 3 (`autoThresholds`,
+      untuned; the video's tone mapping hides highlights the RAW clips). Logged at each
+      press: `protect highlights: Auto → k stops (live view x% blown)`. k = 0 is the stack
+      exactly as before.
+    - Frames (`HighlightProtect.frames`, through `PhotoPlanner.decide(…, protect:)`): at
+      least 8 for k = 1, 16 for k ≥ 2, never over 16; still split by the bracket limit.
+    - Exposure (`HighlightProtect.split`): the metered shutter shortened first, then the ISO
+      lowered once the shutter hits the format's minimum; `achieved` (≤ k at the limits) is
+      what's recorded and paid back. Logged: `stack: protect highlights k stops: metered … →
+      shot … (−x EV)`.
+    - DNG: `DNGPatcher.withBaselineExposure` raises BaselineExposure by the achieved stops
+      (in place if the tag exists, else IFD0 is copied to the end with the tag added), on
+      the merged DNG or the first-frame fallback, so every develop (CIRAWFilter applies it;
+      `developReport` prints "DNG baseline") is back at normal brightness. If the patch
+      fails the shot is saved dark, with a toast. The quick preview is brightened by k.
+    - `Shot.stackUnderexposure` records it; the badge reads "RAW ×16 · −2 EV".
+      `Shot.sceneEV100` (= `ev100` − k: the EXIF holds the shorter shutter) feeds
+      `filmRAWExposure`, so the film develop isn't nudged 0.122 EV/stop brighter.
+    - Film looks keep the headroom: `withFilmDevelopExposure(for:)` sets
+      `EditRecipe.rawHeadroom` on a protected stack, and `recoversHighlights` includes it,
+      so `rawExposureSplit` keeps `recoveryHeadroom` (3 stops) out of the SDR develop
+      whatever the sliders say. The first develop (`ShotRenderer.prepare`) also settles a
+      starting Highlight Recovery where the grade has none
+      (`HighlightProtect.startingRecovery`: k=1 → 30, 2 → 50, 3 → 70).
+    - Original (non-film) looks get the baseline but no headroom: CIRAWFilter's own render
+      rolls off highlights with its tone curve, and whether the protected sky survives that
+      SDR render is unknown until the device. The classic Apple Tone (`printsAppleRender`, older
+      edits) still reads the EXIF EV100 in `appleToneExposure`, so a protected stack under it
+      develops ~0.12 EV/stop darker (known, small); the Apple Tone strength doesn't.
+    - Diagnostics: `RAW exposure: … (stack frame 1)` and `RAW exposure: … (merged stack, N
+      frames)`: the clipping the protected frames recorded. The shot's viewer note uses the
+      merged check, its "dark" measure less k.
   - The log has everything: the bracket limit per lens at each reconfigure, the split,
     every frame's gap in ms, each merge's time, median shift and weight, and the write.
   - ⚠️ Never run on a device. Unknowns: whether Bayer brackets work at all on the 12 Pro,
@@ -1514,6 +1555,17 @@ to be wrong.
      and RAW formats with ProRAW on output), `stack: … ProRAW on output …`, `stack compare:
      ProRAW queued …`, `stack compare: ProRAW captured N ms after the stack's first frame`
      and `saved ProRAW … to compare with stack …`.
+   - ⚠️ **Protect highlights** (Auto by default): in a dark room with a bright window, at 1×,
+     shoot with Auto, then with Off, then with 2 and 3. The toast says "Hold still: 16
+     frames, −2 EV"; the viewer badge "RAW ×16 · −2 EV". The protected shots should be as
+     bright as the Off one, with the window's detail (frames, sky, clouds) instead of
+     white, and no extra noise in the room. Check a film look (Highlight Recovery starts at
+     30/50/70) and Original. Send Diagnostics: `protect highlights: Auto → k stops (live
+     view x% blown)`, `stack: protect highlights k stops: metered … → shot …`, both `RAW
+     exposure: …` lines (stack frame 1 and merged stack) for Auto and Off, `stack: protect
+     highlights −x EV; DNG baseline now …`, and the `RAW develop …` line (`DNG baseline`).
+     If Auto picks too little or too much, the blown % tells us how to set
+     `HighlightProtect.autoThresholds`.
 14. ⚠️ **All lenses at once (2026-12-09).** Preferences → Camera → Experimental → All lenses
    at once. The lens picker shows ALL; the viewfinder is the 1× view; a pinch says why it
    doesn't zoom. Shoot: three shots appear (0.5, 1×, 2), the viewer says "0.5× of all" etc.,

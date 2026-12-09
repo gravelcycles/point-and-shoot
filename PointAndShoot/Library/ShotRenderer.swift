@@ -96,6 +96,14 @@ enum ShotRenderer {
             r.rawNoiseReduction = r.film != nil ? max(nr, EditRecipe.filmMinimumNoiseReduction) : nr
             r.rawLocalTone = Double(defaults.localTone * 100)
             r.rawBoost = Double(defaults.boost * 100)
+            // A Protect-highlights stack under a film look starts with some Highlight Recovery
+            // (where the grade has none), so its protected sky prints with clouds.
+            if r.film != nil, r.highlightRecovery == nil,
+               let start = HighlightProtect.startingRecovery(stops: shot.stackUnderexposure ?? 0) {
+                r.highlightRecovery = start
+                Diag.log(.bake, String(format: "protected stack %@ (−%.2f EV): Highlight Recovery starts at %.0f",
+                                       String(shot.id.uuidString.prefix(8)), shot.stackUnderexposure ?? 0, start))
+            }
             r.rawInitialized = true
         }
         return r

@@ -249,6 +249,8 @@ final class ControlHitTargetTests: XCTestCase {
         while !compare.isHittable && swipes < 4 { app.swipeUp(); swipes += 1 }
         XCTAssertTrue(compare.waitForExistence(timeout: 3), "No 'Also shoot ProRAW to compare' switch")
         XCTAssertEqual(compare.value as? String, "1", "The comparison is on by default")
+        XCTAssertTrue(app.segmentedControls["settings.rawStackProtect"].exists
+                      || app.otherElements["settings.rawStackProtect"].exists, "No Protect highlights choice")
         let allLenses = app.switches["settings.allLenses"]
         swipes = 0
         while !allLenses.isHittable && swipes < 6 { app.swipeUp(); swipes += 1 }

@@ -349,6 +349,15 @@ struct SettingsView: View {
                 }
                 .pickerStyle(.segmented)
                 .accessibilityIdentifier("settings.rawStackFrames")
+                // A segmented picker hides its label: name it above (stops under, or Auto).
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Protect highlights")
+                    Picker("Protect highlights", selection: camera.binding(\.rawStackProtect)) {
+                        ForEach(HighlightProtect.choices, id: \.self) { Text(HighlightProtect.label($0)).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("settings.rawStackProtect")
+                }
                 // Only where there's a ProRAW to compare with (an iPhone Pro).
                 if s.proRAWAvailable {
                     Toggle("Also shoot ProRAW to compare", isOn: camera.binding(\.rawStackCompare))
@@ -360,7 +369,7 @@ struct SettingsView: View {
         } header: {
             Text("Experimental")
         } footer: {
-            Text("Exposure warnings: ▲ by EV when highlights blow out, ▼ when the picture is mostly dark; hold EV to flash those areas. The viewer says when a photo's RAW clipped. The eyedropper on the WB dial sets white balance from a grey or white you tap. Plain live view shows a flatter picture, closer to how the RAW develops. Stacked RAW takes a quick burst of Bayer RAW frames and merges them into one cleaner RAW (8 frames ≈ 1½ stops less noise); hold still, 1× only, no flash. Also shoot ProRAW to compare saves an ordinary ProRAW of the same moment right after the frames, as its own photo next to the stack (it says ProRAW (compare) in the viewer), so you can set our merge against Apple's. All lenses at once saves a photo from every back lens (0.5, 1×, 2…) with each press; they may come as HEIF rather than RAW.")
+            Text("Exposure warnings: ▲ by EV when highlights blow out, ▼ when the picture is mostly dark; hold EV to flash those areas. The viewer says when a photo's RAW clipped. The eyedropper on the WB dial sets white balance from a grey or white you tap. Plain live view shows a flatter picture, closer to how the RAW develops. Stacked RAW takes a quick burst of Bayer RAW frames and merges them into one cleaner RAW (8 frames ≈ 1½ stops less noise); hold still, 1× only, no flash. Also shoot ProRAW to compare saves an ordinary ProRAW of the same moment right after the frames, as its own photo next to the stack (it says ProRAW (compare) in the viewer), so you can set our merge against Apple's. Protect highlights shoots every frame darker (Auto: 0–3 stops, by how much of the view is blown out; or a fixed 1–3) with more frames, so windows and skies don't clip, then brings the photo back to normal brightness; the merge pays back the noise. All lenses at once saves a photo from every back lens (0.5, 1×, 2…) with each press; they may come as HEIF rather than RAW.")
         }
     }
 

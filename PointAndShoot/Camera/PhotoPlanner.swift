@@ -27,6 +27,8 @@ struct PhotoDecision: Equatable {
     /// After the stack's frames, one ordinary ProRAW of the same moment, saved as its own
     /// shot to compare (`CameraSettings.stackComparesProRAW`; its settings: `comparison`).
     var compareProRAW = false
+    /// Stops every stack frame is underexposed by (Protect highlights, `HighlightProtect`).
+    var protectStops = 0
 }
 
 /// How many frames a stacked photo can merge.
@@ -57,7 +59,9 @@ enum PhotoPlanner {
         var bracketMax = 0
     }
 
-    static func decide(_ s: CameraSettings, burst: Bool, caps: Capabilities) -> PhotoDecision {
+    /// `protect`: the stops Protect highlights asks for (`HighlightProtect.stops`); a stack
+    /// takes them, with more frames to pay the noise back (`HighlightProtect.frames`).
+    static func decide(_ s: CameraSettings, burst: Bool, caps: Capabilities, protect: Int = 0) -> PhotoDecision {
         var d = PhotoDecision()
         d.heif = caps.hevc
         // Stacked RAW: identical Bayer frames in brackets. Bayer needs 1×; brackets refuse
@@ -66,7 +70,8 @@ enum PhotoPlanner {
             let flashWanted = caps.flash && s.flash != .off
             if caps.bayerRAW && !caps.zoomed && caps.bracketMax >= 2 && !flashWanted {
                 d.raw = .bayer
-                d.stackFrames = RawStackFrames.clamp(s.rawStackFrames)
+                d.protectStops = min(max(protect, 0), HighlightProtect.maxStops)
+                d.stackFrames = HighlightProtect.frames(chosen: s.rawStackFrames, stops: d.protectStops)
                 d.prioritization = .speed
                 d.standardDimensions = true
                 d.flash = false

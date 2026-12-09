@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreImage
 import CoreVideo
 import UIKit
 
@@ -148,16 +149,18 @@ final class StackCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
         let customizer = plan.location.map { GPSCustomizer($0) }
         let data = customizer.map { photo.fileDataRepresentation(with: $0) } ?? photo.fileDataRepresentation()
         referenceDNG = data
-        if let cg = photo.previewCGImageRepresentation() {
+        if var cg = photo.previewCGImageRepresentation() {
             let raw = (photo.metadata[kCGImagePropertyOrientation as String] as? UInt32) ?? 1
             let o = CGImagePropertyOrientation(rawValue: raw) ?? .up
+            // Protect highlights: the frames are k stops dark; the stand-in shouldn't be.
+            if plan.underexposure > 0, let bright = Self.brightened(cg, stops: plan.underexposure) { cg = bright }
             previewJPEG = ShotRenderer.jpegData(of: cg, orientation: o)
             let image = UIImage(cgImage: cg, scale: 1, orientation: UIImage.Orientation(o))
             DispatchQueue.main.async { self.thumbnail(image) }
         }
         if plan.checkExposure {
             exposureCheck = RawExposureCheck.measure(photo, fileData: data)
-            if let exposureCheck { Diag.log(.capture, exposureCheck.logLine) }
+            if let exposureCheck { Diag.log(.capture, exposureCheck.logLine + " (stack frame 1)") }
         }
         if let data, let l = RawExposureCheck.dngLevels(data) { levels = l }
 
@@ -231,10 +234,25 @@ final class StackCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
         var original = reference
         var stacked = 1
         var note: String?
+        var check = exposureCheck
         if let stack, stackUnusable == nil, stack.frameCount >= 2 {
             let t = CFAbsoluteTimeGetCurrent()
             let scale = DNGPatcher.usableScale(in: reference, white: levels.white)
             let samples = stack.result16(scale: Float(scale))
+            // What the merged RAW recorded, to set against frame 1's (and a plain shot's).
+            if plan.checkExposure {
+                let s = Double(scale)
+                let merged: RawExposureCheck? = samples.withUnsafeBytes { buf in
+                    buf.baseAddress.flatMap {
+                        RawExposureCheck.measureBayer($0, width: stack.width, height: stack.height, rowBytes: stack.width * 2,
+                                                      black: levels.black * s, white: levels.white * s)
+                    }
+                }
+                if let merged {
+                    Diag.log(.capture, merged.logLine + String(format: " (merged stack, %d frames)", stack.frameCount))
+                    check = merged
+                }
+            }
             do {
                 original = try DNGPatcher.replacingRaw(in: reference, samples: samples, width: stack.width,
                                                        height: stack.height, scale: scale,
@@ -254,15 +272,31 @@ final class StackCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
             note = "Couldn't stack: kept one frame"
         }
         self.stack = nil
+        // Protect highlights: the frames went k stops under; the baseline brings the photo
+        // back in every develop. Without it the photo would just be dark, so say so.
+        var underexposure: Double?
+        if plan.underexposure > 0 {
+            do {
+                original = try DNGPatcher.withBaselineExposure(adding: plan.underexposure, to: original)
+                underexposure = plan.underexposure
+                Diag.log(.capture, String(format: "stack: protect highlights −%.2f EV; DNG baseline now %+.2f",
+                                          plan.underexposure, (try? DNGPatcher.baselineExposure(in: original)) ?? .nan))
+            } catch {
+                Diag.error(.capture, "stack: couldn't raise the DNG's baseline exposure (\(error)); the photo is \(plan.underexposure) EV dark")
+                note = note ?? "Couldn't brighten the protected stack: it's dark"
+            }
+            // The viewer's "dark" note is about mistakes, not a deliberate underexposure.
+            check?.medianStopsUnder -= underexposure ?? 0
+        }
         let preview = previewJPEG
         let look = plan.look ?? EditRecipe()
-        let check = exposureCheck
         let frames = stacked
         Task { @MainActor in
             do {
                 let shot = try await ShotStore.shared.add(original: original, fileExtension: "dng", kind: .bayerRAW,
                                                           capturePreview: preview, recipe: look, id: self.plan.shotID,
-                                                          exposureCheck: check, stackFrames: frames > 1 ? frames : nil)
+                                                          exposureCheck: check, stackFrames: frames > 1 ? frames : nil,
+                                                          stackUnderexposure: underexposure)
                 self.completion(note, shot.id)
             } catch {
                 Diag.error(.save, "couldn't store the stacked shot", error)
@@ -270,6 +304,12 @@ final class StackCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
             }
             self.onRelease?(self)
         }
+    }
+
+    /// The quick preview `stops` brighter (a protected stack's frames are dark).
+    static func brightened(_ cg: CGImage, stops: Double) -> CGImage? {
+        let image = CIImage(cgImage: cg).applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: stops])
+        return EditPipeline.context.createCGImage(image, from: image.extent)
     }
 
     /// How many frames' worth of noise the merge averaged: 1 + the mean weight of each.
