@@ -16,6 +16,14 @@ struct PhotoPlan {
     var checkExposure = true
     /// Stacked RAW: frames to capture and merge (0 = one frame).
     var stackFrames = 0
+    /// Stacked RAW's comparison ProRAW: one ordinary ProRAW after the stack's frames.
+    var compareProRAW = false
+    /// The shot's id, chosen up front (a stack's, so its comparison can name it).
+    var shotID = UUID()
+    /// This shot is the ProRAW taken to compare with that stacked shot (`Shot.compareOf`).
+    var compareOf: UUID?
+    /// When the shutter was pressed (nil: when the shot is stored).
+    var captured: Date?
 }
 
 /// Writes GPS (and compass heading) into the photo file's own EXIF.
@@ -44,6 +52,8 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
     private var exposureCheck: RawExposureCheck?
     private var sentThumbnail = false
     private var captureError: Error?
+    /// Each photo as it arrives (Stacked RAW's comparison logs its capture time).
+    var onPhoto: ((AVCapturePhoto) -> Void)?
 
     init(plan: PhotoPlan,
          willCapture: @escaping () -> Void,
@@ -64,6 +74,7 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
             captureError = error
             return
         }
+        onPhoto?(photo)
         let data = plan.location.map { photo.fileDataRepresentation(with: GPSCustomizer($0)) }
             ?? photo.fileDataRepresentation()
         if photo.isRawPhoto {
@@ -112,7 +123,8 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
             do {
                 let shot = try await ShotStore.shared.add(original: original, fileExtension: ext, kind: kind,
                                                           capturePreview: preview, recipe: look,
-                                                          exposureCheck: check)
+                                                          captured: plan.captured ?? Date(), id: plan.shotID,
+                                                          exposureCheck: check, compareOf: plan.compareOf)
                 self.completion(note, shot.id)
             } catch {
                 Diag.error(.save, "couldn't store the shot", error)

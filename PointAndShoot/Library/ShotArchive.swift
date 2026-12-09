@@ -155,7 +155,10 @@ enum ShotArchive {
                 let ext = (record.original as NSString).pathExtension
                 let shot = try await store.add(original: parsed.original, fileExtension: ext.isEmpty ? "dng" : ext,
                                                kind: record.kind, capturePreview: parsed.preview,
-                                               recipe: parsed.recipe ?? EditRecipe(), captured: record.captured, id: record.id)
+                                               recipe: parsed.recipe ?? EditRecipe(), captured: record.captured, id: record.id,
+                                               stackFrames: record.stackFrames,
+                                               group: record.groupID.map { (id: $0, zoom: record.groupZoom ?? 1) },
+                                               compareOf: record.compareOf)
                 if record.keep { store.setKeep(true, for: [shot.id]) }
                 result.imported += 1
             } catch {

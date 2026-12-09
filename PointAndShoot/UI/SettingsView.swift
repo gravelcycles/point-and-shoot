@@ -349,13 +349,18 @@ struct SettingsView: View {
                 }
                 .pickerStyle(.segmented)
                 .accessibilityIdentifier("settings.rawStackFrames")
+                // Only where there's a ProRAW to compare with (an iPhone Pro).
+                if s.proRAWAvailable {
+                    Toggle("Also shoot ProRAW to compare", isOn: camera.binding(\.rawStackCompare))
+                        .accessibilityIdentifier("settings.rawStackCompare")
+                }
             }
             Toggle("All lenses at once", isOn: camera.binding(\.allLenses))
                 .accessibilityIdentifier("settings.allLenses")
         } header: {
             Text("Experimental")
         } footer: {
-            Text("Exposure warnings: ▲ by EV when highlights blow out, ▼ when the picture is mostly dark; hold EV to flash those areas. The viewer says when a photo's RAW clipped. The eyedropper on the WB dial sets white balance from a grey or white you tap. Plain live view shows a flatter picture, closer to how the RAW develops. Stacked RAW takes a quick burst of Bayer RAW frames and merges them into one cleaner RAW (8 frames ≈ 1½ stops less noise); hold still, 1× only, no flash. All lenses at once saves a photo from every back lens (0.5, 1×, 2…) with each press; they may come as HEIF rather than RAW.")
+            Text("Exposure warnings: ▲ by EV when highlights blow out, ▼ when the picture is mostly dark; hold EV to flash those areas. The viewer says when a photo's RAW clipped. The eyedropper on the WB dial sets white balance from a grey or white you tap. Plain live view shows a flatter picture, closer to how the RAW develops. Stacked RAW takes a quick burst of Bayer RAW frames and merges them into one cleaner RAW (8 frames ≈ 1½ stops less noise); hold still, 1× only, no flash. Also shoot ProRAW to compare saves an ordinary ProRAW of the same moment right after the frames, as its own photo next to the stack (it says ProRAW (compare) in the viewer), so you can set our merge against Apple's. All lenses at once saves a photo from every back lens (0.5, 1×, 2…) with each press; they may come as HEIF rather than RAW.")
         }
     }
 

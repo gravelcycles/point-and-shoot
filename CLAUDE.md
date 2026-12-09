@@ -304,9 +304,14 @@ CLOUD_BUILD.md                    browser-only TestFlight setup for the owner
 - **RAW only.** Every photo is a RAW the app develops itself (`PhotoPlanner.decide`):
   - **ProRAW is the default ("Cleaner").** `CameraSettings.prefersProRAW` = `rawMode !=
     .bayer` (`.off` from older settings counts as ProRAW), and `shootsProRAW` =
-    `prefersProRAW` && `proRAWAvailable`. `CameraController.proRAWActive` must equal it:
-    when it didn't, every "ProRAW" shot silently came out Bayer. A change reconfigures the
-    session.
+    `prefersProRAW` && `proRAWAvailable`. `CameraController.proRAWActive`
+    (= `CameraSettings.proRAWOnOutput`) must be true whenever it is: when it wasn't, every
+    "ProRAW" shot silently came out Bayer. A change reconfigures the session.
+    - It's also true, beyond `shootsProRAW`, only for Stacked RAW's ProRAW comparison
+      (`stackComparesProRAW`). That direction is safe: enabling ProRAW only adds formats to
+      the output, and `PhotoPlanner` names the RAW of every request, so Bayer-mode shots
+      (and the stack's frames) stay Bayer (`StackCompareTests`). Zoom stays locked. Never
+      pick the RAW from what the output happens to offer.
   - **No ProRAW on the phone** (non-Pro iPhones): `proRAWAvailable` is learned from the main
     camera's `isAppleProRAWSupported` after each reconfigure and saved
     (`learnProRAWSupport`). False → Bayer RAW for every shot with no fallback toast, zoom
@@ -958,6 +963,36 @@ CLOUD_BUILD.md                    browser-only TestFlight setup for the owner
   - Falls back to the first frame, with a toast, if the buffer and the DNG disagree on size,
     the buffer isn't a plain mosaic, or fewer than two frames arrive. `Shot.stackFrames`
     records it; the viewer's badge reads "RAW ×8".
+  - **Also shoot ProRAW to compare** (`CameraSettings.rawStackCompare`, default on while
+    Stacked RAW is experimental; shown only where `proRAWAvailable`). The owner: "for the
+    stack, can we also shoot a normal proraw so we can compare". Each stacked press also
+    saves an ordinary ProRAW of the same moment, against Apple's own multi-frame merge.
+    - ProRAW is on in the photo output while it's on (`proRAWOnOutput`, see "RAW only"),
+      so no press reconfigures. The planner still picks Bayer for the frames
+      (`PhotoDecision.compareProRAW` marks the companion; `PhotoPlanner.comparison` is its
+      request: `.quality`, the chosen resolution, no flash, the camera's own exposure).
+    - `CameraController.captureStack` queues it right behind the last bracket
+      (`StackCaptureProcessor`'s `fire` says which is last), so the frames stay back to
+      back. Refused there (`PSCatchException`) or the stack ended early → fired once the
+      frames are in (a fresh copy of the settings); refused again → a toast. It counts in
+      `capturesInFlight`, so the session waits for it.
+    - Brackets refused with ProRAW on: at plan time (`maxBracketedCapturePhotoCount` < 2)
+      or when building/firing the first bracket, the press saves the ProRAW alone with a
+      toast ("…saved the ProRAW only"), never a crash or a lost shot.
+    - Library: its own shot with `Shot.compareOf` = the stack's id (chosen up front,
+      `PhotoPlan.shotID`), `captured` at its firing, so it sorts just before the stack
+      (stored once merged). The viewer's badge reads "PRORAW (COMPARE)" (`Shot.badge`).
+      The camera thumbnail and `lastSavedShotID` stay the stack's; Auto Export exports
+      both. Archives carry `compareOf` and `stackFrames`. The name avoids the grouped
+      shots' `groupID`.
+    - Log: `brackets on …` now adds "ProRAW on output" and the RAW formats; `stack: …
+      ProRAW on output yes, compare yes`; `stack compare: ProRAW queued behind the last
+      bracket`; `stack compare: ProRAW captured N ms after the stack's first frame (M ms
+      after its last)` (`StackCompareClock`, `AVCapturePhoto.timestamp`); `saved ProRAW …
+      to compare with stack …`.
+    - ⚠️ Unknown until the device: whether Bayer brackets still run, and the bracket limit,
+      with ProRAW on in the output (that also applies to stacking in ProRAW mode, which the
+      planner already allowed), and how long the ProRAW lags the frames.
   - The log has everything: the bracket limit per lens at each reconfigure, the split,
     every frame's gap in ms, each merge's time, median shift and weight, and the write.
   - ⚠️ Never run on a device. Unknowns: whether Bayer brackets work at all on the 12 Pro,
@@ -1470,6 +1505,15 @@ to be wrong.
    and brightness. Send Diagnostics: `brackets on …` (the limit), `stack frame N after …
    ms`, `stack merged frame …` (time, shift, weight) and `stack: wrote …`. Try 16 frames
    and handheld vs braced; zoom in or turn on flash: a single frame with a note.
+   - **ProRAW to compare** (on by default under Stacked RAW): the toast says "Hold still: 8
+     frames + ProRAW". In the viewer the stack is the newest photo ("RAW ×8") and one swipe
+     back is its "PRORAW (COMPARE)"; the camera thumbnail opens the stack. Compare them
+     zoomed in: noise, detail, ghosts, colour, brightness. Try it in Bayer mode and in
+     ProRAW mode. If the press saves only a ProRAW with "…saved the ProRAW only", brackets
+     don't run with ProRAW on: send the log. Send Diagnostics: `brackets on …` (the limit
+     and RAW formats with ProRAW on output), `stack: … ProRAW on output …`, `stack compare:
+     ProRAW queued …`, `stack compare: ProRAW captured N ms after the stack's first frame`
+     and `saved ProRAW … to compare with stack …`.
 14. ⚠️ **All lenses at once (2026-12-09).** Preferences → Camera → Experimental → All lenses
    at once. The lens picker shows ALL; the viewfinder is the 1× view; a pinch says why it
    doesn't zoom. Shoot: three shots appear (0.5, 1×, 2), the viewer says "0.5× of all" etc.,
