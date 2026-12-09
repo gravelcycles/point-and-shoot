@@ -394,8 +394,11 @@ final class CameraController: NSObject {
             let switchOvers = virtual.virtualDeviceSwitchOverVideoZoomFactors.map { CGFloat(truncating: $0) }
             let hasUltraWide = virtual.constituentDevices.contains { $0.deviceType == .builtInUltraWideCamera }
             let main = result.first { $0.position == .back && $0.zoom == 1 && $0.device.deviceType == .builtInWideAngleCamera }
-            virtualLens = Lens(device: virtual, zoom: AllLenses.mainZoom(hasUltraWide: hasUltraWide, switchOvers: switchOvers),
-                               focalLength: main?.focalLength ?? 26, relativeZoom: 1)
+            // Run at the widest view, so the wider lenses' photos aren't cropped to the main
+            // camera's frame (`AllLenses.viewZoom`).
+            let widest = result.filter { $0.position == .back && $0.zoom == 1 }.map(\.relativeZoom).min() ?? 1
+            virtualLens = Lens(device: virtual, zoom: hasUltraWide ? AllLenses.viewZoom : AllLenses.mainZoom(hasUltraWide: false, switchOvers: switchOvers),
+                               focalLength: main?.focalLength ?? 26, relativeZoom: hasUltraWide ? widest : 1)
             Diag.log(.session, "all lenses: \(virtual.localizedName) = \(virtual.constituentDevices.map(\.localizedName).joined(separator: " + ")), "
                      + "switch-overs \(switchOvers.map { LensZoom.label($0) }.joined(separator: ", "))")
         } else {

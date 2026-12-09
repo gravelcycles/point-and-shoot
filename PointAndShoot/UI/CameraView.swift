@@ -161,6 +161,11 @@ struct CameraView: View {
                 },
                 onPan: handlePan)
 
+            if camera.allLensesActive {
+                // Where the 1× and 2× photos land in the 0.5 view the viewfinder shows.
+                AllLensesGuides(guides: AllLenses.guides(relativeZooms: camera.lenses
+                    .filter { $0.position == .back && $0.zoom == 1 }.map(\.relativeZoom)))
+            }
             if s.showGrid { GridOverlay() }
             if let ratio = s.frameLines.ratio { FrameLinesOverlay(ratio: ratio, landscape: motion.isLandscape) }
             if s.showLevel { LevelOverlay(motion: motion) }
@@ -679,5 +684,33 @@ struct PermissionView: View {
         }
         .foregroundStyle(.white)
         .padding()
+    }
+}
+
+/// All lenses at once: thin outlines in the widest lens's view showing the frame each
+/// narrower lens will capture, labelled with its zoom (1×, 2).
+struct AllLensesGuides: View {
+    let guides: [(zoom: CGFloat, fraction: CGFloat)]
+
+    var body: some View {
+        GeometryReader { geo in
+            ForEach(guides, id: \.zoom) { g in
+                let w = geo.size.width * g.fraction, h = geo.size.height * g.fraction
+                ZStack(alignment: .topLeading) {
+                    Rectangle()
+                        .strokeBorder(Color.white.opacity(0.7), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                    Text(LensZoom.label(g.zoom) + "×")
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 4).padding(.vertical, 1)
+                        .background(Color.black.opacity(0.45), in: Capsule())
+                        .padding(4)
+                }
+                .frame(width: w, height: h)
+                .position(x: geo.size.width / 2, y: geo.size.height / 2)
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }

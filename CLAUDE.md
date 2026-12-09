@@ -1447,6 +1447,12 @@ to be wrong.
     delivery wasn't enabled, and the shot quietly fell back. All-lenses mode now turns ProRAW
     off on the photo output when that's what blocks it (photos come back HEIF/JPEG), and says
     so with a toast and an `all lenses: constituent delivery is off …` line if it's still off.
+    Constituent photos from lenses wider than the virtual device's zoom come back cropped to
+    it: at the main camera's view the 0.5 photo was only the 1× frame. All lenses now runs at
+    the widest view (`AllLenses.viewZoom` = 1, the ultra wide's frame): every lens shoots its
+    whole frame, the viewfinder shows the 0.5 picture, and dashed outlines labelled 1× and 2
+    mark where the narrower photos land (`AllLensesGuides`, `AllLenses.guides`). Exposure,
+    focus and white balance then follow the ultra wide.
 
 1. **Launch & preview**
    - The camera permission prompt appears.

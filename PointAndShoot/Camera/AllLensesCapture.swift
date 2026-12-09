@@ -35,6 +35,22 @@ enum AllLenses {
         hasUltraWide ? (switchOvers.first ?? 2) : 1
     }
 
+    /// The zoom All lenses runs the virtual device at: its widest (1.0 = the ultra wide's whole
+    /// frame). Constituent photos from cameras wider than the current zoom come back cropped to
+    /// it: at the main camera's view the 0.5 photo was only the 1× frame (the owner: ".5 only
+    /// shows what appeared in the 1 viewfinder"). At the widest, every lens shoots its own
+    /// full frame, and the viewfinder shows the whole 0.5 picture.
+    static let viewZoom: CGFloat = 1
+
+    /// Where each narrower lens's photo sits in the widest lens's frame, as a centred share of
+    /// its width and height (0.5 → 1×: 0.5, 2×: 0.25), for the viewfinder's guides. Widest
+    /// first, the widest itself left out.
+    static func guides(relativeZooms: [CGFloat]) -> [(zoom: CGFloat, fraction: CGFloat)] {
+        let zooms = Array(Set(relativeZooms.filter { $0 > 0 })).sorted()
+        guard let widest = zooms.first else { return [] }
+        return zooms.dropFirst().map { ($0, widest / $0) }
+    }
+
     /// Capture times for a group, widest first, a millisecond apart, so the library (which
     /// orders by time) keeps them together and in lens order.
     static func captureDates(base: Date, zooms: [CGFloat]) -> [CGFloat: Date] {

@@ -47,4 +47,16 @@ final class AllLensesTests: XCTestCase {
     func testOffByDefault() {
         XCTAssertFalse(CameraSettings().allLenses)
     }
+
+    /// The 0.5 photo was cropped to the 1× view at the main camera's zoom (the owner: ".5 only
+    /// shows what appeared in the 1 viewfinder"): All lenses runs at the widest view, and the
+    /// viewfinder outlines where the narrower lenses' photos land.
+    func testWidestViewAndGuides() {
+        XCTAssertEqual(AllLenses.viewZoom, 1)
+        let g = AllLenses.guides(relativeZooms: [2, 0.5, 1, 1])
+        XCTAssertEqual(g.map(\.zoom), [1, 2])
+        XCTAssertEqual(g.map(\.fraction), [0.5, 0.25])
+        XCTAssertTrue(AllLenses.guides(relativeZooms: [1]).isEmpty)
+        XCTAssertTrue(AllLenses.guides(relativeZooms: []).isEmpty)
+    }
 }
