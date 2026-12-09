@@ -42,7 +42,7 @@ final class EnergyLog {
         var line = level >= 0 ? String(format: "battery %.0f%%", level * 100) : "battery unknown"
         if level >= 0, let last, last.level >= 0 {
             let minutes = now.timeIntervalSince(last.date) / 60
-            let drop = (last.level - level) * 100
+            let drop = Double(last.level - level) * 100
             line += String(format: " (%+.0f%% in %.0f min", -drop, minutes)
             if minutes >= 1 { line += String(format: ", %.0f%%/h", drop / minutes * 60) }
             line += ")"
