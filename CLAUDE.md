@@ -916,7 +916,19 @@ CLOUD_BUILD.md                    browser-only TestFlight setup for the owner
 - **Experimental features** sit in Preferences → Camera → **Experimental**, each with its
   own switch (the owner, 2026-12-09: "pls remember options to turn on off these features.
   use experimental section for now"). Every new feature goes there with a `CameraSettings`
-  bool until the owner graduates it. Today: Exposure warnings, Plain live view.
+  bool until the owner graduates it. Today: Exposure warnings, White balance eyedropper,
+  Plain live view.
+- **White balance eyedropper** (`WhiteBalancePick.swift`, `CameraSettings.wbEyedropper`;
+  the one piece of the Lumen experiment worth keeping). The WB dial's eyedropper arms
+  `CameraController.pickingWhiteBalance`; the next viewfinder tap (`CameraView.handleTap`,
+  before focus) calls `pickWhiteBalance`: `PreviewRenderer.sampleClean` averages the live
+  frame (before the look, linear) in a square 6% of the short side, refuses blown (≥ 0.92)
+  or dark (luma < 0.012) patches, and corrects today's device gains by g/r and g/b
+  (smallest gain 1, clamped). It then re-samples after 0.6 s and refines up to twice while
+  the spot is > 2.5% off neutral. The result is stored as `WhiteBalanceMode.picked(kelvin:
+  tint:)` (temperature + tint, so it carries over to another lens); the dial moves it back
+  to plain Kelvin. Device gains are the RAW's As Shot white balance, so the develop follows.
+  Closing the WB dial disarms it. UI tests pretend the lens takes custom WB.
 - **Exposure warnings** (`ExposureCheck.swift`, `CameraSettings.exposureWarnings`, on by
   default). The owner: "better recognition of over/underexposed … but with less crowding on
   the screen". A local experiment (branch `claude/lumen-archive`, never merged) drew
@@ -1339,6 +1351,10 @@ to be wrong.
    dial doesn't open. Shoot the window: the thumbnail gets a red dot and the viewer says
    "N% clipped". In Diagnostics, each shot has `live exposure at the shutter` and `RAW
    exposure: …` lines: check `brightest` never exceeds `white`, and send a few to tune.
+12. **White balance eyedropper (2026-12-09).** Under tungsten or LED, open WB, tap the
+   eyedropper, tap a white wall or grey card: the picture turns neutral within a second
+   (the log shows each `white balance pick pass`). Shoot: the RAW opens neutral in the
+   editor. Switch lens: the pick carries over. Blown or very dark spots are refused.
 
 1. **Launch & preview**
    - The camera permission prompt appears.

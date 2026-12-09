@@ -122,6 +122,28 @@ final class PreviewRenderer {
         return orientedSize
     }
 
+    /// The mean linear RGB of the live frame (before any look) in a small square around a
+    /// point given as a share of the viewfinder (0…1, top-left origin). nil without a frame.
+    func sampleClean(at point: CGPoint, radius: CGFloat = 0.03, completion: @escaping (SIMD3<Double>?) -> Void) {
+        renderQueue.async {
+            guard let clean = self.lastClean, clean.extent.width > 0 else { return completion(nil) }
+            let e = clean.extent
+            let side = max(4, radius * 2 * min(e.width, e.height))
+            let center = CGPoint(x: e.minX + point.x * e.width, y: e.maxY - point.y * e.height)
+            let rect = CGRect(x: center.x - side / 2, y: center.y - side / 2, width: side, height: side)
+                .intersection(e)
+            guard !rect.isEmpty else { return completion(nil) }
+            let average = CIFilter.areaAverage()
+            average.inputImage = clean
+            average.extent = rect
+            guard let out = average.outputImage else { return completion(nil) }
+            var px = [Float](repeating: 0, count: 4)
+            self.context.render(out, toBitmap: &px, rowBytes: 16, bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
+                                format: .RGBAf, colorSpace: nil)
+            completion(SIMD3(Double(px[0]), Double(px[1]), Double(px[2])))
+        }
+    }
+
     // MARK: - Frames
 
     func enqueue(_ pixelBuffer: CVPixelBuffer) {

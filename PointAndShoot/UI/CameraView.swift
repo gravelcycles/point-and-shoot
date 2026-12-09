@@ -222,6 +222,10 @@ struct CameraView: View {
             }
             .frame(height: activeDial == .look ? 78 : 48)
             .animation(.snappy(duration: 0.25), value: activeDial)
+            // Closing the WB dial disarms its eyedropper, so a later tap focuses as usual.
+            .onChange(of: activeDial) { _, dial in
+                if dial != .wb { camera.pickingWhiteBalance = false }
+            }
 
             ControlStrip(camera: camera, active: $activeDial)
 
@@ -372,6 +376,18 @@ struct CameraView: View {
     }
 
     private func handleTap(_ p: CGPoint, size: CGSize, lock: Bool) {
+        // The WB eyedropper is armed: this tap picks white balance, not focus.
+        if camera.pickingWhiteBalance && !lock && size.width > 0 && size.height > 0 {
+            camera.pickWhiteBalance(at: CGPoint(x: p.x / size.width, y: p.y / size.height))
+            reticle = p
+            reticleLocked = false
+            reticleID += 1
+            let id = reticleID
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
+                if reticleID == id { withAnimation(.easeOut(duration: 0.3)) { reticle = nil } }
+            }
+            return
+        }
         if activeDial != nil && !lock {
             withAnimation(.snappy) { activeDial = nil }
         }

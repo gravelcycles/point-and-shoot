@@ -65,6 +65,8 @@ final class CameraController: NSObject {
     private(set) var lensPosition: Float = 1
     private(set) var whiteBalance: WhiteBalanceMode = .auto
     private(set) var measuredKelvin: Float = 5500
+    /// The WB dial's eyedropper is armed: the next viewfinder tap picks white balance.
+    var pickingWhiteBalance = false
     private(set) var aeafLocked = false
 
     // Capabilities of the current lens / format
@@ -144,6 +146,9 @@ final class CameraController: NSObject {
     func start() {
         if TestHooks.isUITest {
             authorization = .authorized
+            // No camera: pretend the lens takes custom white balance, so the WB dial (and
+            // its eyedropper) can be tested.
+            supportsCustomWB = true
             return
         }
         switch AVCaptureDevice.authorizationStatus(for: .video) {
@@ -891,15 +896,79 @@ final class CameraController: NSObject {
             switch mode {
             case .auto:
                 if d.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) { d.whiteBalanceMode = .continuousAutoWhiteBalance }
-            case .kelvin(let k):
+            case .kelvin, .picked:
                 guard d.isLockingWhiteBalanceWithCustomDeviceGainsSupported else { return }
-                let tt = AVCaptureDevice.WhiteBalanceTemperatureAndTintValues(temperature: k, tint: 0)
+                var tint: Float = 0
+                if case .picked(_, let t) = mode { tint = t }
+                let tt = AVCaptureDevice.WhiteBalanceTemperatureAndTintValues(temperature: mode.kelvin ?? 5500, tint: tint)
                 var g = d.deviceWhiteBalanceGains(for: tt)
                 let maxGain = d.maxWhiteBalanceGain
                 g.redGain = max(1, min(g.redGain, maxGain))
                 g.greenGain = max(1, min(g.greenGain, maxGain))
                 g.blueGain = max(1, min(g.blueGain, maxGain))
                 d.setWhiteBalanceModeLocked(with: g, completionHandler: nil)
+            }
+        }
+    }
+
+    /// The eyedropper: makes what's under `point` (a share of the viewfinder, 0…1 from the
+    /// top left) neutral by correcting today's gains (`WhiteBalancePick`), then checks the
+    /// live frame once it has settled and refines up to twice.
+    func pickWhiteBalance(at point: CGPoint) {
+        pickingWhiteBalance = false
+        guard settings.wbEyedropper else { return }
+        guard supportsCustomWB else { toast = "This lens can't set white balance"; return }
+        refineWhiteBalance(at: point, pass: 0)
+    }
+
+    private func refineWhiteBalance(at point: CGPoint, pass: Int) {
+        renderer.sampleClean(at: point) { [weak self] rgb in
+            guard let self else { return }
+            guard let rgb else {
+                DispatchQueue.main.async { self.toast = "No picture to pick from" }
+                return
+            }
+            let (r, g, b) = (rgb.x, rgb.y, rgb.z)
+            if pass == 0, let problem = WhiteBalancePick.problem(r: r, g: g, b: b) {
+                DispatchQueue.main.async {
+                    self.toast = problem == .blown ? "That's too bright — pick a lit grey or white, not a highlight"
+                                                   : "That's too dark — pick a lit grey or white"
+                    self.haptic(.rigid)
+                }
+                return
+            }
+            let residual = WhiteBalancePick.residual(r: r, g: g, b: b)
+            Diag.log(.capture, String(format: "white balance pick pass %d: sample r %.4f g %.4f b %.4f, off neutral %.1f%%",
+                                      pass, r, g, b, residual * 100))
+            if pass > 0 && residual < WhiteBalancePick.tolerance { return }
+            self.sessionQueue.async {
+                self.withLockedDevice { d in
+                    guard d.isLockingWhiteBalanceWithCustomDeviceGainsSupported else { return }
+                    let now = d.deviceWhiteBalanceGains
+                    let c = WhiteBalancePick.corrected(.init(red: now.redGain, green: now.greenGain, blue: now.blueGain),
+                                                       r: r, g: g, b: b, maxGain: d.maxWhiteBalanceGain)
+                    let gains = AVCaptureDevice.WhiteBalanceGains(redGain: c.red, greenGain: c.green, blueGain: c.blue)
+                    let tt = d.temperatureAndTintValues(for: gains)
+                    d.setWhiteBalanceModeLocked(with: gains, completionHandler: nil)
+                    let kelvin = (min(max(tt.temperature, 2000), 12000) / 50).rounded() * 50
+                    Diag.log(.capture, String(format: "white balance picked: %.0f K, tint %+.1f (gains R %.3f G %.3f B %.3f)",
+                                              tt.temperature, tt.tint, c.red, c.green, c.blue))
+                    DispatchQueue.main.async {
+                        self.whiteBalance = .picked(kelvin: kelvin, tint: tt.tint)
+                        self.measuredKelvin = kelvin
+                        if pass == 0 {
+                            self.haptic(.medium)
+                            self.toast = String(format: "White balance %.0f K, tint %+.0f", kelvin, tt.tint)
+                        }
+                    }
+                }
+                // Let the gains reach the video, then check the same spot again.
+                if pass < 2 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                        guard case .picked = self.whiteBalance else { return }
+                        self.refineWhiteBalance(at: point, pass: pass + 1)
+                    }
+                }
             }
         }
     }

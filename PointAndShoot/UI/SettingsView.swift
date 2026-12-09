@@ -337,12 +337,14 @@ struct SettingsView: View {
         Section {
             Toggle("Exposure warnings", isOn: camera.binding(\.exposureWarnings))
                 .accessibilityIdentifier("settings.exposureWarnings")
+            Toggle("White balance eyedropper", isOn: camera.binding(\.wbEyedropper))
+                .accessibilityIdentifier("settings.wbEyedropper")
             Toggle("Plain live view", isOn: camera.binding(\.plainLiveView))
                 .accessibilityIdentifier("settings.plainLiveView")
         } header: {
             Text("Experimental")
         } footer: {
-            Text("Exposure warnings: ▲ by EV when highlights blow out, ▼ when the picture is mostly dark; hold EV to flash those areas. The viewer says when a photo's RAW clipped. Plain live view shows a flatter picture, closer to how the RAW develops.")
+            Text("Exposure warnings: ▲ by EV when highlights blow out, ▼ when the picture is mostly dark; hold EV to flash those areas. The viewer says when a photo's RAW clipped. The eyedropper on the WB dial sets white balance from a grey or white you tap. Plain live view shows a flatter picture, closer to how the RAW develops.")
         }
     }
 

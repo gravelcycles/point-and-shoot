@@ -40,6 +40,25 @@ final class ControlHitTargetTests: XCTestCase {
                       "Tapping EV after a hold didn't open its dial")
     }
 
+    /// The WB dial has an eyedropper; arming it turns it yellow (selected) and closing the
+    /// dial disarms it.
+    func testWBDialHasAnEyedropper() {
+        tapOffLabel(app.buttons["strip.wb"])
+        let dropper = app.buttons["dial.eyedropper"]
+        XCTAssertTrue(dropper.waitForExistence(timeout: 3), "The WB dial has no eyedropper")
+        dropper.tap()
+        let armed = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Tap something white or grey'")).firstMatch
+        XCTAssertTrue(armed.waitForExistence(timeout: 2), "Tapping the eyedropper didn't arm it")
+        XCTAssertEqual(dropper.value as? String, "armed")
+        // A viewfinder tap while armed picks white balance (and disarms); a focus tap would
+        // have closed the dial instead.
+        let viewfinder = app.otherElements["viewfinder"]
+        viewfinder.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
+        let disarmed = expectation(for: NSPredicate(format: "value == 'off'"), evaluatedWith: dropper)
+        wait(for: [disarmed], timeout: 3)
+        XCTAssertTrue(app.buttons["dial.auto"].exists, "The armed tap focused (and closed the dial) instead of picking")
+    }
+
     func testLookCellOpensLookPickerFromTheEdge() {
         tapOffLabel(app.buttons["strip.look"], dx: 0.1)
         XCTAssertTrue(app.buttons["Portrait 400"].waitForExistence(timeout: 3),
@@ -212,6 +231,7 @@ final class ControlHitTargetTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["EXPERIMENTAL"].exists || app.staticTexts["Experimental"].exists,
                       "No Experimental section")
         XCTAssertTrue(app.switches["settings.plainLiveView"].exists)
+        XCTAssertTrue(app.switches["settings.wbEyedropper"].exists)
     }
 
     /// The silent-shutter option exists and can be turned on.
