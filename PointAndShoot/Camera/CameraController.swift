@@ -104,6 +104,10 @@ final class CameraController: NSObject {
     /// device orientation (and so the rotation coordinator) can stay portrait.
     @ObservationIgnored var heldOrientation: Double = 0
     @ObservationIgnored private var inFlight: [Int64: PhotoCaptureProcessor] = [:]
+    /// Stacked RAW captures until merged and saved (session queue).
+    @ObservationIgnored private var stacksInFlight: [ObjectIdentifier: StackCaptureProcessor] = [:]
+    /// A stack is capturing or merging (main): the next shutter press waits for it.
+    @ObservationIgnored private var stackBusy = false
     @ObservationIgnored private var meterTimer: Timer?
     /// The viewfinder's exposure correction under a film look (`ViewfinderMatch`), stops.
     @ObservationIgnored private var viewfinderExposure: Double = 0
@@ -584,6 +588,10 @@ final class CameraController: NSObject {
         let f = device.activeFormat
         c.isoRange = f.minISO...f.maxISO
         c.shutterRange = f.minExposureDuration.seconds...min(f.maxExposureDuration.seconds, 1.0)
+        // What multi-frame capture this lens offers (Stacked RAW uses brackets).
+        Diag.log(.session, "brackets on \(device.localizedName): up to \(photoOutput.maxBracketedCapturePhotoCount) frames, "
+                 + "lens stabilization \(photoOutput.isLensStabilizationDuringBracketedCaptureSupported ? "yes" : "no"), "
+                 + "Bayer RAW \(c.bayer ? "yes" : "no")")
         return c
     }
 
@@ -1135,6 +1143,15 @@ final class CameraController: NSObject {
 
     private func capturePhoto(burst: Bool = false) {
         let s = settings
+        // One stack at a time: each holds a few hundred MB until it's merged.
+        let stacking = s.rawStack && !burst
+        if stacking {
+            guard !stackBusy else {
+                toast = "Still merging the last stack"
+                return
+            }
+            stackBusy = true
+        }
         capturesInFlight += 1
         haptic(burst ? .soft : .medium)
         let coordinator = rotationCoordinator?.videoRotationAngleForHorizonLevelCapture
@@ -1150,7 +1167,10 @@ final class CameraController: NSObject {
         let look = s.startingGrade
         sessionQueue.async {
             guard let device = self.device, self.session.outputs.contains(self.photoOutput) else {
-                DispatchQueue.main.async { self.captureFinished() }
+                DispatchQueue.main.async {
+                    if stacking { self.stackBusy = false }
+                    self.captureFinished()
+                }
                 return
             }
             if let connection = self.photoOutput.connection(with: .video), connection.isVideoRotationAngleSupported(rotation) {
@@ -1160,6 +1180,12 @@ final class CameraController: NSObject {
             var plan = basePlan
             plan.location = place
             plan.look = look
+            if plan.stackFrames > 0 {
+                if self.captureStack(plan: plan, settings: s, device: device, template: avSettings) { return }
+                // The brackets were refused: one ordinary frame instead (already planned).
+                plan.stackFrames = 0
+                plan.fallbackNote = "Couldn't stack on this lens: one frame"
+            }
             let id = avSettings.uniqueID
             let processor = PhotoCaptureProcessor(
                 plan: plan,
@@ -1190,6 +1216,7 @@ final class CameraController: NSObject {
                             self.lastThumbnail = nil
                             self.lastSavedShotID = nil
                         }
+                        if stacking { self.stackBusy = false }
                         self.captureFinished()
                         if let message { self.toast = message }
                     }
@@ -1197,6 +1224,109 @@ final class CameraController: NSObject {
             self.inFlight[id] = processor
             self.photoOutput.capturePhoto(with: avSettings, delegate: processor)
         }
+    }
+
+    // MARK: - Stacked RAW
+
+    /// Fires a stacked capture: `plan.stackFrames` Bayer RAW frames at the exposure the
+    /// camera has right now, in manual-exposure brackets fired back to back, merged into one
+    /// DNG (`StackCaptureProcessor`). Returns false, having fired nothing, if AVFoundation
+    /// refuses the brackets (an Objective-C exception, caught), so the caller can take an
+    /// ordinary shot. Session queue.
+    private func captureStack(plan: PhotoPlan, settings s: CameraSettings, device: AVCaptureDevice,
+                              template: AVCapturePhotoSettings) -> Bool {
+        let limit = photoOutput.maxBracketedCapturePhotoCount
+        let sizes = RawStackFrames.brackets(frames: plan.stackFrames, max: limit)
+        guard let rawType = photoOutput.availableRawPhotoPixelFormatTypes.first(where: { AVCapturePhotoOutput.isBayerRAWPixelFormat($0) }),
+              !sizes.isEmpty else { return false }
+        // Every frame at the same exposure: what the camera (auto or manual) has now.
+        let duration = device.exposureDuration
+        let iso = device.iso
+        Diag.log(.capture, String(format: "stack: %d frames in brackets %@ (limit %d) at 1/%.0f s, ISO %.0f",
+                                  plan.stackFrames, sizes.map(String.init).joined(separator: "+"), limit,
+                                  duration.seconds > 0 ? 1 / duration.seconds : 0, iso))
+        var requests: [AVCapturePhotoSettings] = []
+        let built = PSCatchException {
+            for (k, n) in sizes.enumerated() {
+                let frames = (0..<n).map { _ in
+                    AVCaptureManualExposureBracketedStillImageSettings.manualExposureSettings(exposureDuration: duration, iso: iso)
+                }
+                let b = AVCapturePhotoBracketSettings(rawPixelFormatType: rawType, processedFormat: nil, bracketedSettings: frames)
+                b.photoQualityPrioritization = .speed
+                b.maxPhotoDimensions = template.maxPhotoDimensions
+                if self.photoOutput.isLensStabilizationDuringBracketedCaptureSupported { b.isLensStabilizationEnabled = true }
+                if #available(iOS 18.0, *), self.photoOutput.isShutterSoundSuppressionSupported {
+                    b.isShutterSoundSuppressionEnabled = template.isShutterSoundSuppressionEnabled
+                }
+                // The first bracket's first frame carries the quick preview (thumbnail).
+                if k == 0, let preview = template.previewPhotoFormat { b.previewPhotoFormat = preview }
+                requests.append(b)
+            }
+        }
+        if let built {
+            Diag.error(.capture, "stack: brackets refused (\(built.name.rawValue): \(built.reason ?? "no reason"))")
+            return false
+        }
+
+        var firstFired = false
+        var refusedFirst = false
+        let processor = StackCaptureProcessor(
+            plan: plan, frames: plan.stackFrames, requests: requests,
+            fire: { [weak self] request, processor in
+                guard let self else { return }
+                // On the session queue already for the first; the rest come from the delegate.
+                let shoot = {
+                    if let e = PSCatchException({ self.photoOutput.capturePhoto(with: request, delegate: processor) }) {
+                        Diag.error(.capture, "stack: bracket refused (\(e.name.rawValue): \(e.reason ?? "no reason"))")
+                        if !firstFired { refusedFirst = true } else { processor.bracketRefused() }
+                    }
+                    firstFired = true
+                }
+                if firstFired { self.sessionQueue.async(execute: shoot) } else { shoot() }
+            },
+            willCapture: { [weak self] in self?.shutterBlink += 1 },
+            thumbnail: { [weak self] image in
+                self?.lastThumbnail = image
+                self?.lastThumbnailDate = Date()
+            },
+            framesDone: { received in
+                Diag.log(.capture, "stack: camera free after \(received) frames; merging")
+            },
+            completion: { [weak self] message, shotID in
+                guard let self else { return }
+                if let shotID {
+                    Diag.log(.save, "saved stack \(shotID.uuidString.prefix(8))\(message.map { " · " + $0 } ?? "")")
+                } else {
+                    Diag.error(.save, "stack not saved: \(message ?? "no reason")")
+                }
+                DispatchQueue.main.async {
+                    self.stackBusy = false
+                    if let shotID {
+                        self.lastSavedShotID = shotID
+                        if s.autoExport {
+                            Task { @MainActor in
+                                await ShotExporter.autoExport(shotID, store: ShotStore.shared, options: .init(s))
+                            }
+                        }
+                    } else {
+                        self.lastThumbnail = nil
+                        self.lastSavedShotID = nil
+                    }
+                    self.captureFinished()
+                    if let message { self.toast = message }
+                }
+            })
+        processor.onRelease = { [weak self] p in
+            self?.sessionQueue.async { self?.stacksInFlight[ObjectIdentifier(p)] = nil }
+        }
+        stacksInFlight[ObjectIdentifier(processor)] = processor
+        processor.start()
+        if refusedFirst {
+            stacksInFlight[ObjectIdentifier(processor)] = nil
+            return false
+        }
+        DispatchQueue.main.async { self.toast = "Hold still: \(plan.stackFrames) frames" }
+        return true
     }
 
     /// The camera's exposure at the shutter, for brightness reports: what it was set to,
@@ -1227,10 +1357,11 @@ final class CameraController: NSObject {
             proRAW: proRAWType != nil,
             hevc: photoOutput.availablePhotoCodecTypes.contains(.hevc),
             flash: device.hasFlash && photoOutput.supportedFlashModes.contains(s.flash.avMode),
-            zoomed: device.videoZoomFactor > 1.001)
+            zoomed: device.videoZoomFactor > 1.001,
+            bracketMax: photoOutput.maxBracketedCapturePhotoCount)
         let d = PhotoPlanner.decide(s, burst: burst, caps: caps)
         Diag.log(.capture, Self.exposureReport(device))
-        Diag.log(.capture, "shot: look \(s.activeLook ?? "-") raw \(d.raw) burst \(burst) zoomed \(caps.zoomed) lens \(device.localizedName)\(d.fallbackNote.map { " · " + $0 } ?? "")")
+        Diag.log(.capture, "shot: look \(s.activeLook ?? "-") raw \(d.raw)\(d.stackFrames > 0 ? " stack \(d.stackFrames)" : "") burst \(burst) zoomed \(caps.zoomed) lens \(device.localizedName)\(d.fallbackNote.map { " · " + $0 } ?? "")")
 
         let processedFormat: [String: Any] = [AVVideoCodecKey: d.heif ? AVVideoCodecType.hevc : .jpeg]
         let rawType: OSType? = switch d.raw {
@@ -1241,6 +1372,7 @@ final class CameraController: NSObject {
 
         var plan = PhotoPlan()
         plan.fallbackNote = d.fallbackNote
+        plan.stackFrames = d.stackFrames
         plan.heif = d.heif
         let photoSettings: AVCapturePhotoSettings
         if let rawType {

@@ -192,11 +192,13 @@ final class ShotStore {
     @discardableResult
     func add(original: Data, fileExtension: String, kind: Shot.Kind, capturePreview: Data?,
              recipe: EditRecipe, captured: Date = Date(),
-             id: UUID = UUID(), exposureCheck: RawExposureCheck? = nil) async throws -> Shot {
+             id: UUID = UUID(), exposureCheck: RawExposureCheck? = nil,
+             stackFrames: Int? = nil) async throws -> Shot {
         var shot = Shot(id: id, captured: captured, kind: kind, original: "original.\(fileExtension)")
         shot.added = Date()
         shot.rawClipped = exposureCheck?.clipped
         shot.rawStopsUnder = exposureCheck?.medianStopsUnder
+        shot.stackFrames = stackFrames
         // A grade made with older film math (an imported archive, a Default Grade) moves to
         // today's, looking the same (`FilmMigration`).
         let recipe = FilmMigration.migrate(recipe, developsFromRAW: kind != .processed && recipe.useRAW).recipe

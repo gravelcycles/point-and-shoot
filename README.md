@@ -112,6 +112,10 @@ Responsive capture and zero shutter lag are turned on wherever the hardware supp
 - **White balance eyedropper** (experimental): on the WB dial, tap the eyedropper, then tap
   something white or grey in the frame. The camera's white balance is set so it turns
   neutral, and the RAW carries it as its As Shot white balance.
+- **Stacked RAW** (experimental, off by default): each photo is a quick burst of 4, 8 or
+  16 Bayer RAW frames at one exposure, aligned and merged into one cleaner RAW (8 frames ≈
+  1½ stops less noise) that edits like any other. Hold still for a moment; it needs 1× and
+  no flash, and says so when it takes a single frame instead. The viewer shows "RAW ×8".
 - **Tap** to focus and meter. **Hold** to lock AE/AF. **Pinch** to zoom.
 - **Drag up/down on the viewfinder** for exposure compensation in ⅓-stop clicks, with a
   sun slider.

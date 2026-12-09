@@ -232,6 +232,17 @@ final class ControlHitTargetTests: XCTestCase {
                       "No Experimental section")
         XCTAssertTrue(app.switches["settings.plainLiveView"].exists)
         XCTAssertTrue(app.switches["settings.wbEyedropper"].exists)
+
+        // Stacked RAW is off by default; turning it on shows the frame count.
+        let stack = app.switches["settings.rawStack"]
+        swipes = 0
+        while !stack.isHittable && swipes < 6 { app.swipeUp(); swipes += 1 }
+        XCTAssertTrue(stack.exists, "No Stacked RAW switch")
+        XCTAssertEqual(stack.value as? String, "0", "Stacked RAW is off by default")
+        XCTAssertFalse(app.segmentedControls["settings.rawStackFrames"].exists)
+        stack.switches.firstMatch.exists ? stack.switches.firstMatch.tap() : stack.tap()
+        XCTAssertTrue(app.segmentedControls["settings.rawStackFrames"].waitForExistence(timeout: 3)
+                      || app.otherElements["settings.rawStackFrames"].exists, "No frame count once on")
     }
 
     /// The silent-shutter option exists and can be turned on.

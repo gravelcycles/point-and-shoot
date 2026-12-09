@@ -206,6 +206,11 @@ struct CameraSettings: Codable, Equatable {
     var exposureWarnings: Bool = true
     /// An eyedropper on the WB dial: tap a grey or white in the frame to set white balance.
     var wbEyedropper: Bool = true
+    /// Stacked RAW: each photo is a burst of identical Bayer RAW frames merged into one
+    /// cleaner DNG (`BayerStack`). Needs 1× and no flash; otherwise a normal shot.
+    var rawStack: Bool = false
+    /// Frames per stacked photo (`RawStackFrames.choices`).
+    var rawStackFrames: Int = 8
     var frameLines: FrameLines = .none
     var volumeShutter: Bool = true
     /// Geotag photos (GPS works offline / in airplane mode).

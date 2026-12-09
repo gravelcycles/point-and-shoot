@@ -470,7 +470,7 @@ struct PhotoViewer: View {
 
     private func infoLine(_ shot: Shot) -> some View {
         HStack(spacing: 8) {
-            Text(shot.kind == .proRAW ? "PRORAW" : shot.isRAW ? "RAW" : "HEIF")
+            Text(shot.kind == .proRAW ? "PRORAW" : shot.stackFrames.map { "RAW ×\($0)" } ?? (shot.isRAW ? "RAW" : "HEIF"))
                 .font(.system(size: 9, weight: .bold, design: .rounded))
                 .padding(.horizontal, 5).padding(.vertical, 2)
                 .background(Color.white.opacity(0.18), in: RoundedRectangle(cornerRadius: 3))

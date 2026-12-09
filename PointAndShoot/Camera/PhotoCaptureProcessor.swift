@@ -14,10 +14,12 @@ struct PhotoPlan {
     var look: EditRecipe?
     /// Count the RAW's clipped and dark share from its sensor buffer (`RawExposureCheck`).
     var checkExposure = true
+    /// Stacked RAW: frames to capture and merge (0 = one frame).
+    var stackFrames = 0
 }
 
 /// Writes GPS (and compass heading) into the photo file's own EXIF.
-private final class GPSCustomizer: NSObject, AVCapturePhotoFileDataRepresentationCustomizer {
+final class GPSCustomizer: NSObject, AVCapturePhotoFileDataRepresentationCustomizer {
     let location: TaggedLocation
     init(_ location: TaggedLocation) { self.location = location }
 
