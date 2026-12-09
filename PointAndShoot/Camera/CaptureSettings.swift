@@ -211,6 +211,9 @@ struct CameraSettings: Codable, Equatable {
     var rawStack: Bool = false
     /// Frames per stacked photo (`RawStackFrames.choices`).
     var rawStackFrames: Int = 8
+    /// All lenses at once: the back camera runs as the virtual multi-camera device and each
+    /// press saves one photo per lens (`AllLensesCaptureProcessor`). No zoom, no lens picker.
+    var allLenses: Bool = false
     var frameLines: FrameLines = .none
     var volumeShutter: Bool = true
     /// Geotag photos (GPS works offline / in airplane mode).

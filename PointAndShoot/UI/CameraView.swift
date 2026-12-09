@@ -141,6 +141,13 @@ struct CameraView: View {
                 },
                 onLongPress: { p, size in handleTap(p, size: size, lock: true) },
                 onPinch: { scale, state in
+                    if camera.allLensesActive {
+                        if state == .began {
+                            camera.haptic(.light)
+                            camera.toast = "All lenses: each lens shoots its own view"
+                        }
+                        return
+                    }
                     if camera.settings.zoomLocked {
                         // RAW is the full sensor frame: say why nothing zooms, once per pinch.
                         if state == .began {
@@ -154,6 +161,11 @@ struct CameraView: View {
                 },
                 onPan: handlePan)
 
+            if camera.allLensesActive {
+                // Where the 1× and 2× photos land in the 0.5 view the viewfinder shows.
+                AllLensesGuides(guides: AllLenses.guides(relativeZooms: camera.lenses
+                    .filter { $0.position == .back && $0.zoom == 1 }.map(\.relativeZoom)))
+            }
             if s.showGrid { GridOverlay() }
             if let ratio = s.frameLines.ratio { FrameLinesOverlay(ratio: ratio, landscape: motion.isLandscape) }
             if s.showLevel { LevelOverlay(motion: motion) }
@@ -464,11 +476,38 @@ struct LensPicker: View {
     let camera: CameraController
     let rotation: Angle
 
+    /// The chips on this side: none while all lenses shoot at once; cropped "lenses"
+    /// (zoom ≠ 1) are digital zoom, hidden while zoom is locked for RAW.
+    private func shownLenses(_ position: AVCaptureDevice.Position) -> [Lens] {
+        if camera.allLensesActive { return [] }
+        let locked: Bool = camera.settings.zoomLocked
+        return camera.lenses.filter { (lens: Lens) -> Bool in
+            lens.position == position && (!locked || lens.zoom == 1)
+        }
+    }
+
     var body: some View {
         let position = camera.currentLens?.position ?? .back
         HStack(spacing: 10) {
-            // Cropped "lenses" (zoom ≠ 1) are digital zoom: hidden while zoom is locked for RAW.
-            ForEach(camera.lenses.filter { $0.position == position && (!camera.settings.zoomLocked || $0.zoom == 1) }) { lens in
+            // All lenses at once: one chip, since every press shoots every lens.
+            if camera.allLensesActive {
+                Button {
+                    camera.haptic(.light)
+                    camera.toast = "Every lens shoots each photo (Preferences → Camera → Experimental)"
+                } label: {
+                    Text("ALL")
+                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                        .frame(width: 44, height: 44)
+                        .background(Circle().fill(Color.black.opacity(0.5)))
+                        .overlay(Circle().stroke(Color.yellow, lineWidth: 1.2))
+                        .foregroundStyle(Color.yellow)
+                        .rotationEffect(rotation)
+                }
+                .buttonStyle(PressScaleStyle())
+                .accessibilityIdentifier("lens.all")
+                .accessibilityLabel("All lenses")
+            }
+            ForEach(shownLenses(position)) { lens in
                 let selected = lens == camera.currentLens
                 // Relative to the main lens, like the Camera app: 0.5, 1×, 2, 3. The chosen
                 // lens follows a pinch (1.4×).
@@ -645,5 +684,33 @@ struct PermissionView: View {
         }
         .foregroundStyle(.white)
         .padding()
+    }
+}
+
+/// All lenses at once: thin outlines in the widest lens's view showing the frame each
+/// narrower lens will capture, labelled with its zoom (1×, 2).
+struct AllLensesGuides: View {
+    let guides: [(zoom: CGFloat, fraction: CGFloat)]
+
+    var body: some View {
+        GeometryReader { geo in
+            ForEach(guides, id: \.zoom) { g in
+                let w = geo.size.width * g.fraction, h = geo.size.height * g.fraction
+                ZStack(alignment: .topLeading) {
+                    Rectangle()
+                        .strokeBorder(Color.white.opacity(0.7), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                    Text(LensZoom.label(g.zoom) + "×")
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 4).padding(.vertical, 1)
+                        .background(Color.black.opacity(0.45), in: Capsule())
+                        .padding(4)
+                }
+                .frame(width: w, height: h)
+                .position(x: geo.size.width / 2, y: geo.size.height / 2)
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }

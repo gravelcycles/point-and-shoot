@@ -243,6 +243,11 @@ final class ControlHitTargetTests: XCTestCase {
         stack.switches.firstMatch.exists ? stack.switches.firstMatch.tap() : stack.tap()
         XCTAssertTrue(app.segmentedControls["settings.rawStackFrames"].waitForExistence(timeout: 3)
                       || app.otherElements["settings.rawStackFrames"].exists, "No frame count once on")
+        let allLenses = app.switches["settings.allLenses"]
+        swipes = 0
+        while !allLenses.isHittable && swipes < 6 { app.swipeUp(); swipes += 1 }
+        XCTAssertTrue(allLenses.exists, "No All lenses at once switch")
+        XCTAssertEqual(allLenses.value as? String, "0", "All lenses at once is off by default")
     }
 
     /// The silent-shutter option exists and can be turned on.
