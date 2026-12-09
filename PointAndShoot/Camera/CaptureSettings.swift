@@ -204,6 +204,8 @@ struct CameraSettings: Codable, Equatable {
     /// The EV readout's ▲ (highlights blowing out) / ▼ (frame mostly black) badge; hold the
     /// readout to flash what's blown and crushed. Each shot's RAW is checked too.
     var exposureWarnings: Bool = true
+    /// An eyedropper on the WB dial: tap a grey or white in the frame to set white balance.
+    var wbEyedropper: Bool = true
     var frameLines: FrameLines = .none
     var volumeShutter: Bool = true
     /// Geotag photos (GPS works offline / in airplane mode).
@@ -298,6 +300,18 @@ enum FocusMode: String {
 enum WhiteBalanceMode: Equatable {
     case auto
     case kelvin(Float)
+    /// Picked off a neutral in the frame (the eyedropper): its temperature and tint, which
+    /// carry over to another lens (raw gains are per camera).
+    case picked(kelvin: Float, tint: Float)
+
+    /// The temperature shown and dialled from.
+    var kelvin: Float? {
+        switch self {
+        case .auto: nil
+        case .kelvin(let k): k
+        case .picked(let k, _): k
+        }
+    }
 }
 
 /// Standard photographic stops so the dials snap to numbers a photographer recognizes.

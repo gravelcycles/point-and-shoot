@@ -111,6 +111,9 @@ Responsive capture and zero shutter lag are turned on wherever the hardware supp
 - **Command-dial scrubbers** for ISO (⅓ stops), shutter (⅓ stops), EV, white balance in
   Kelvin, and manual focus. Each detent clicks with a haptic, you can fling to coast, and
   **A** returns that control to auto.
+- **White balance eyedropper** (experimental): on the WB dial, tap the eyedropper, then tap
+  something white or grey in the frame. The camera's white balance is set so it turns
+  neutral, and the RAW carries it as its As Shot white balance.
 - **Tap** to focus and meter. **Hold** to lock AE/AF. **Pinch** to zoom.
 - **Drag up/down on the viewfinder** for exposure compensation in ⅓-stop clicks, with a
   sun slider.

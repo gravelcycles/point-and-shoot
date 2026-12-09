@@ -46,6 +46,7 @@ struct ControlStrip: View {
         // White = auto, yellow = set by you (like the other cells), so no "A" prefix needed.
         case .auto: "\(Int((camera.measuredKelvin / 100).rounded()) * 100)K"
         case .kelvin(let k): "\(Int(k))K"
+        case .picked(let k, _): "\(Int(k))K"
         }
     }
 
@@ -164,6 +165,27 @@ struct DialPanel: View {
             dial
         }
         .padding(.horizontal, 12)
+    }
+
+    /// Arms the white balance eyedropper: the next tap on the viewfinder picks a neutral.
+    private var eyedropper: some View {
+        let armed = camera.pickingWhiteBalance
+        return Button {
+            camera.haptic(.light)
+            camera.pickingWhiteBalance.toggle()
+            if camera.pickingWhiteBalance { camera.toast = "Tap something white or grey" }
+        } label: {
+            Image(systemName: "eyedropper")
+                .font(.system(size: 15, weight: .semibold))
+                .frame(width: 34, height: 34)
+                .background(Circle().fill(armed ? Color.yellow : Color.white.opacity(0.15)))
+                .foregroundStyle(armed ? Color.black : Color.white)
+                .contentShape(Circle().inset(by: -5))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("dial.eyedropper")
+        .accessibilityValue(armed ? "armed" : "off")
+        .accessibilityLabel("Pick white balance from the picture")
     }
 
     private var isAuto: Bool {
@@ -337,15 +359,13 @@ struct DialPanel: View {
                       onChange: { camera.setExposureBias(values[$0]) })
         case .wb:
             let values = Stops.kelvin
-            let current: Float = {
-                if case .kelvin(let k) = camera.whiteBalance { return k }
-                return camera.measuredKelvin
-            }()
+            let current = camera.whiteBalance.kelvin ?? camera.measuredKelvin
             ScrubDial(count: values.count,
                       index: Stops.nearestIndex(current, in: values),
                       label: { i in Int(values[i]) % 1000 == 0 ? "\(Int(values[i]) / 1000)K" : nil },
                       onChange: { camera.setWhiteBalance(.kelvin(values[$0])) },
                       accent: .orange)
+            if camera.settings.wbEyedropper { eyedropper }
         case .look:
             filterStrip
         case .focus:
