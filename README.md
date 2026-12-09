@@ -42,9 +42,15 @@ Responsive capture and zero shutter lag are turned on wherever the hardware supp
       - **Film Stocks:** **Portrait 400** (soft into real blacks, luminous skin, olive
         greens), **Evergreen** (Fuji-style emerald greens, pink-leaning skin), **Slide**
         (dense crimson and gold against muted greens and deep skies), **Lush** (lush
-        greens, deep violet-leaning skies) and **Golden 200** (a consumer daylight
-        negative matched to a lab-scanned roll: golden skin, hot yellows, pale cyan skies,
-        olive shadows).
+        greens, deep violet-leaning skies), **Vivid 100** (fine-grain, punchy reds, deep blue
+        skies), **Metro 400** (Fuji-style consumer: lime-to-emerald greens, cool
+        highlights), **Mint 400** (airy pastel, mint greens, pink skin) and **Glow 800T**
+        (tungsten movie film without its anti-halation layer: teal, warm lights glowing red).
+      - **Golden 200:** **Golden 200** (a consumer daylight negative matched to a
+        lab-scanned roll: golden skin, hot yellows, pale cyan skies, olive shadows) and its
+        variations: **Golden Neutral** (the same film on a neutral scanner), **Golden +2**
+        (shot two stops over: airy, pastel), **Golden Pushed** (a stop under, pushed:
+        contrast, green-cyan shadows) and **Golden 400** (its 400-speed sibling).
       - **Movie:** **Three-Strip** (dye-transfer Technicolor: pure dense primaries, rosy
         skin), **Blockbuster** (teal and orange with skin locked, clean blacks), **Night
         800** (tungsten after dark: cyan shadows, amber light, red glow) and **Bleach

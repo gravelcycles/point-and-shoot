@@ -395,7 +395,11 @@ CLOUD_BUILD.md                    browser-only TestFlight setup for the owner
     (`@AppStorage("editor.lookSet")`) show one set or all; the guide groups by set. The
     owner compares whole families on the phone.
     - Essentials: Original, Phromagraph, Punch, Noir (Print left the pickers, 2026-11-24).
-    - Film Stocks: Portrait 400, Evergreen, Slide, Lush, Golden 200.
+    - Film Stocks: Portrait 400, Evergreen, Slide, Lush, Vivid 100, Metro 400, Mint 400,
+      Glow 800T (the last four from datasheet curves, 2026-12-09).
+    - Golden 200: Golden 200 (matched to the owner's scanned roll) and its variations,
+      Golden Neutral, Golden +2, Golden Pushed, Golden 400 (2026-12-09). The owner's way
+      with looks: "yes and" until they pick favourites; overlap is fine if a look is better.
     - Movie: Three-Strip, Blockbuster, Night 800, Bleach Bypass.
     - Grades: PR #35's first pass, with its ids and tunings untouched (Neon Night, and #35's
       Slide and Bleach Bypass, renamed "Slide 70s" and "Bleach Grit" but still ids `slide` /
@@ -696,10 +700,10 @@ CLOUD_BUILD.md                    browser-only TestFlight setup for the owner
 - **Tables** (per stock):
   - The negative cube (48³, 1.8 MB) is fixed per stock and source, built once (~15 ms,
     ~35 ms with hue twists). At launch every stock's viewfinder cube is prewarmed in the
-    background (~0.5 s of CPU for 20 stocks), so the LOOK strip's live previews never
+    background (~0.7 s of CPU for 28 stocks), so the LOOK strip's live previews never
     stall the viewfinder.
   - Both caches are LRUs sized `FilmPipeline.tableCapacity` = stock count + 6 (1.8 MB a
-    table, ~47 MB each at 20 stocks). Print-cube keys use `FilmControls.canonical`, so
+    table, ~61 MB each at 28 stocks). Print-cube keys use `FilmControls.canonical`, so
     prewarmed tables serve engine-3 looks. Tables with an edit's exposure baked in have
     their own 4-slot cache, so an Exposure drag can't evict the viewfinder's (unless the
     viewfinder's own look carries an exposure, as a default grade can).
