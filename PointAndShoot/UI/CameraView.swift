@@ -471,6 +471,16 @@ struct LensPicker: View {
     let camera: CameraController
     let rotation: Angle
 
+    /// The chips on this side: none while all lenses shoot at once; cropped "lenses"
+    /// (zoom ≠ 1) are digital zoom, hidden while zoom is locked for RAW.
+    private func shownLenses(_ position: AVCaptureDevice.Position) -> [Lens] {
+        if camera.allLensesActive { return [] }
+        let locked: Bool = camera.settings.zoomLocked
+        return camera.lenses.filter { (lens: Lens) -> Bool in
+            lens.position == position && (!locked || lens.zoom == 1)
+        }
+    }
+
     var body: some View {
         let position = camera.currentLens?.position ?? .back
         HStack(spacing: 10) {
@@ -492,9 +502,7 @@ struct LensPicker: View {
                 .accessibilityIdentifier("lens.all")
                 .accessibilityLabel("All lenses")
             }
-            // Cropped "lenses" (zoom ≠ 1) are digital zoom: hidden while zoom is locked for RAW.
-            ForEach(camera.lenses.filter { $0.position == position && !camera.allLensesActive
-                && (!camera.settings.zoomLocked || $0.zoom == 1) }) { lens in
+            ForEach(shownLenses(position)) { lens in
                 let selected = lens == camera.currentLens
                 // Relative to the main lens, like the Camera app: 0.5, 1×, 2, 3. The chosen
                 // lens follows a pinch (1.4×).
