@@ -251,6 +251,11 @@ final class ControlHitTargetTests: XCTestCase {
         XCTAssertEqual(compare.value as? String, "1", "The comparison is on by default")
         XCTAssertTrue(app.segmentedControls["settings.rawStackProtect"].exists
                       || app.otherElements["settings.rawStackProtect"].exists, "No Protect highlights choice")
+        let allLenses = app.switches["settings.allLenses"]
+        swipes = 0
+        while !allLenses.isHittable && swipes < 6 { app.swipeUp(); swipes += 1 }
+        XCTAssertTrue(allLenses.exists, "No All lenses at once switch")
+        XCTAssertEqual(allLenses.value as? String, "0", "All lenses at once is off by default")
     }
 
     /// The silent-shutter option exists and can be turned on.
@@ -294,11 +299,13 @@ final class ControlHitTargetTests: XCTestCase {
         while !link.isHittable && swipes < 12 { app.swipeUp(); swipes += 1 }
         XCTAssertTrue(link.exists, "Settings has no Diagnostics entry")
         link.tap()
-        let text = app.staticTexts["diagnostics.text"]
+        let text = app.textViews["diagnostics.text"]
         XCTAssertTrue(text.waitForExistence(timeout: 4), "Diagnostics didn't open")
-        let launched = NSPredicate(format: "label CONTAINS 'launch'")
+        let launched = NSPredicate(format: "value CONTAINS 'launch'")
         expectation(for: launched, evaluatedWith: text)
         waitForExpectations(timeout: 4)
+        // Copy works straight from the log, whatever the view is doing.
+        XCTAssertTrue(app.buttons["diagnostics.copy"].exists)
     }
 
     /// The empty strip above the controls overlaps the bottom of the viewfinder. Taps there

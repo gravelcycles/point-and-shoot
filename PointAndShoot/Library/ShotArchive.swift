@@ -156,7 +156,9 @@ enum ShotArchive {
                 let shot = try await store.add(original: parsed.original, fileExtension: ext.isEmpty ? "dng" : ext,
                                                kind: record.kind, capturePreview: parsed.preview,
                                                recipe: parsed.recipe ?? EditRecipe(), captured: record.captured, id: record.id,
-                                               stackFrames: record.stackFrames, compareOf: record.compareOf,
+                                               stackFrames: record.stackFrames,
+                                               group: record.groupID.map { (id: $0, zoom: record.groupZoom ?? 1) },
+                                               compareOf: record.compareOf,
                                                stackUnderexposure: record.stackUnderexposure)
                 if record.keep { store.setKeep(true, for: [shot.id]) }
                 result.imported += 1

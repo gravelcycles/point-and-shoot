@@ -219,6 +219,9 @@ struct CameraSettings: Codable, Equatable {
     /// baseline raised to match (`HighlightProtect`). `HighlightProtect.auto` (-1, the
     /// default) picks 0–3 from the live view's blown share; 0 = off; 1…3 fixed.
     var rawStackProtect: Int = HighlightProtect.auto
+    /// All lenses at once: the back camera runs as the virtual multi-camera device and each
+    /// press saves one photo per lens (`AllLensesCaptureProcessor`). No zoom, no lens picker.
+    var allLenses: Bool = false
     var frameLines: FrameLines = .none
     var volumeShutter: Bool = true
     /// Geotag photos (GPS works offline / in airplane mode).

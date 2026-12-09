@@ -67,7 +67,10 @@ enum ShotRenderer {
     /// The graded image.
     static func render(_ shot: Shot, in dir: URL, recipe: EditRecipe, maxSide: CGFloat?) -> CIImage? {
         guard let source = source(shot, in: dir, recipe: recipe, maxSide: maxSide) else { return nil }
-        return EditPipeline.apply(recipe, to: source.image, developedFromRAW: source.fromRAW)
+        // Apple Tone's gain map, measured from the RAW (cached per shot; built here the first
+        // time, off the main thread like every render).
+        let appleTone = source.fromRAW && recipe.usesAppleToneMap ? AppleToneMap.gain(for: shot, in: dir) : nil
+        return EditPipeline.apply(recipe, to: source.image, developedFromRAW: source.fromRAW, appleTone: appleTone)
     }
 
     /// Settles the RAW develop a fresh shot starts from, as the editor would: the camera's

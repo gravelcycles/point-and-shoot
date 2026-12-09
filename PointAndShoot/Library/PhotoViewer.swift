@@ -478,6 +478,11 @@ struct PhotoViewer: View {
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 4) {
                     Text(shot.captured, format: .dateTime.month(.abbreviated).day().year().hour().minute())
+                    // One of an all-lenses group: which lens.
+                    if let zoom = shot.groupZoom {
+                        Text("· \(LensZoom.label(zoom))× of all")
+                            .accessibilityIdentifier("viewer.info.lens")
+                    }
                     // The look its grade uses (retired looks keep their names).
                     if let look = Look.displayName(store.recipe(for: shot.id).look) {
                         Text("· \(look)").foregroundStyle(Color.tan)
