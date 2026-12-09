@@ -198,10 +198,16 @@ enum DNGPatcher {
             let b = r.little ? [UInt8(v & 0xff), UInt8(v >> 8)] : [UInt8(v >> 8), UInt8(v & 0xff)]
             out.replaceSubrange(o..<(o + 2), with: b)
         }
+        func bytes32(_ v: UInt32) -> [UInt8] {
+            var b = [UInt8](repeating: 0, count: 4)
+            for k in 0..<4 {
+                let byte = UInt8(truncatingIfNeeded: v >> UInt32(8 * k))
+                b[r.little ? k : 3 - k] = byte
+            }
+            return b
+        }
         func put32(_ v: UInt32, at o: Int) {
-            let b: [UInt8] = r.little ? (0..<4).map { UInt8((v >> (8 * $0)) & 0xff) }
-                                      : (0..<4).reversed().map { UInt8((v >> (8 * $0)) & 0xff) }
-            out.replaceSubrange(o..<(o + 4), with: b)
+            out.replaceSubrange(o..<(o + 4), with: bytes32(v))
         }
         func append16(_ values: UnsafeBufferPointer<UInt16>) {
             var bytes = [UInt8](repeating: 0, count: values.count * 2)
@@ -216,9 +222,7 @@ enum DNGPatcher {
             pad()
             let at = out.count
             for v in values {
-                let b: [UInt8] = r.little ? (0..<4).map { UInt8((v >> (8 * $0)) & 0xff) }
-                                          : (0..<4).reversed().map { UInt8((v >> (8 * $0)) & 0xff) }
-                out.append(contentsOf: b)
+                out.append(contentsOf: bytes32(v))
             }
             return at
         }
