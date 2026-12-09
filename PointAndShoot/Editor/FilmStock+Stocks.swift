@@ -5,7 +5,7 @@
 extension FilmStock {
     /// Every stock offered as a look, by id (retired stocks: `retiredStocks`, FilmStock.Legacy).
     static let all: [String: FilmStock] = Dictionary(uniqueKeysWithValues: [
-        printLook, phromagraphStock, portrait400Stock, evergreenStock, classicslideStock, lushStock, golden200Stock, threestripStock, blockbusterStock, night800Stock, bleachbypassStock, punchStock, noirStock, neonStock, slideStock, bleachStock,
+        printLook, phromagraphStock, portrait400Stock, evergreenStock, classicslideStock, lushStock, vivid100Stock, metro400Stock, mint400Stock, glow800Stock, golden200Stock, goldenneutralStock, goldenoverStock, goldenpushStock, golden400Stock, threestripStock, blockbusterStock, night800Stock, bleachbypassStock, punchStock, noirStock, neonStock, slideStock, bleachStock,
     ].map { ($0.id, $0) })
 
     /// Stocks of retired looks (`retired` in film-looks.json), as they last shipped. Never
@@ -422,6 +422,276 @@ extension FilmStock {
             dyeSaturation: 0.3)
     }()
 
+    /// Vivid 100: Fine-grain vivid negative (Ektar-style; datasheet: the highest gamma of the colour negatives measured, 0.57/0.50/0.57, and the widest red sensitivity): punchy, saturated reds and deep blue skies, neutral greys, dense blacks.
+    static let vivid100Stock: FilmStock = {
+        let printCurve = FilmCurve(
+            x: [
+                -1.15, -1.12798, -1.10626, -1.08391, -1.06, -1.03461, -1.00812, -0.98007,
+                -0.94999, -0.91734, -0.88251, -0.84642, -0.81002, -0.7737, -0.7369, -0.69916,
+                -0.66001, -0.61868, -0.57563, -0.53226, -0.48999, -0.44952, -0.40998, -0.37045,
+                -0.32998, -0.28795, -0.245, -0.20204, -0.16002, -0.11955, -0.08001, -0.04047,
+                -0, 0.0418, 0.08439, 0.12728, 0.17002, 0.21274, 0.25562, 0.29819,
+                0.33998, 0.38092, 0.42123, 0.46093, 0.49999, 0.53961, 0.57938, 0.61696,
+                0.65001, 0.67743, 0.70064, 0.72103, 0.74001, 0.75782, 0.77375, 0.78781,
+                0.8, 0.80961, 0.81687, 0.8232, 0.83,
+            ],
+            y: [
+                0.06031, 0.06041, 0.06054, 0.06071, 0.06094, 0.06124, 0.06163, 0.06215,
+                0.06283, 0.06373, 0.06491, 0.06646, 0.06851, 0.07118, 0.07469, 0.07928,
+                0.08525, 0.09301, 0.10303, 0.11589, 0.13228, 0.15298, 0.17882, 0.21066,
+                0.24928, 0.29537, 0.34934, 0.41138, 0.48134, 0.55879, 0.6431, 0.73346,
+                0.82904, 0.92899, 1.03252, 1.13895, 1.24768, 1.35823, 1.4702, 1.58327,
+                1.69718, 1.81175, 1.92681, 2.04225, 2.15799, 2.27394, 2.39006, 2.50631,
+                2.62266, 2.73908, 2.85555, 2.97207, 3.08862, 3.20519, 3.32179, 3.43839,
+                3.55501, 3.67164, 3.78827, 3.9049, 4.08006,
+            ])
+        return FilmStock(
+            id: "vivid100",
+            exposure: 0.0,
+            sensitivity: [
+                1.95849, -0.8814, -0.07709,
+                -0.34151, 1.4186, -0.07709,
+                -0.34151, -0.8814, 2.22291,
+            ],
+            negative: [sharedNegative, sharedNegative, sharedNegative],
+            print: [printCurve, printCurve, printCurve],
+            printer: [-0.04, -0.012, 0.07],
+            crossover: [0.03, 0.0, 0.13],
+            crosstalk: [
+                0.92735, 0.08975, -0.01709,
+                0.07752, 0.8876, 0.03488,
+                0.03488, 0.07752, 0.8876,
+            ],
+            display: [
+                0.94, 0, 0,
+                0, 0.94, 0,
+                0, 0, 0.94,
+            ],
+            halation: [0.05, 0.012, 0.0],
+            halationSpread: .init(
+                threshold: 1.0, boost: 3.0,
+                displayThreshold: 0.75, displayBoost: 6.0,
+                sigmas: [2.0, 6.0], weights: [0.55, 0.45]),
+            grainDensity: 0.003,
+            grainChroma: 0.15,
+            grainSize: 0.13,
+            huePreserve: 0.45,
+            monoTone: [1.0, 1.0, 1.0],
+            shadowTint: [0.0, 0.0, 0.0],
+            highlightTint: [0.0, 0.0, 0.0],
+            hueTwists: [
+                .init(hue: 5.0, width: 30.0, rotation: -3.0, saturation: 0.12, stops: 0.0),
+                .init(hue: 30.0, width: 25.0, rotation: -3.0, saturation: 0.04, stops: 0.0),
+                .init(hue: 56.0, width: 30.0, rotation: 0.0, saturation: 0.1, stops: 0.0),
+                .init(hue: 130.0, width: 45.0, rotation: 0.0, saturation: 0.15, stops: 0.0),
+                .init(hue: 230.0, width: 40.0, rotation: 0.0, saturation: 0.2, stops: -0.08),
+                .init(hue: 330.0, width: 40.0, rotation: 0.0, saturation: 0.12, stops: 0.0),
+            ],
+            dyeSaturation: 0.25)
+    }()
+
+    /// Metro 400: Consumer 400 negative, Fuji-style (Superia X-TRA 400 datasheet: blue-layer gamma 0.75 against red 0.57, a long soft toe): lime-to-emerald greens, cool cyan-blue highlights, warmer shadows and soft blacks.
+    static let metro400Stock: FilmStock = {
+        let printCurve = FilmCurve(
+            x: [
+                -1.15, -1.12798, -1.10626, -1.08391, -1.06, -1.03461, -1.00812, -0.98007,
+                -0.94999, -0.91734, -0.88251, -0.84642, -0.81002, -0.7737, -0.7369, -0.69916,
+                -0.66001, -0.61868, -0.57563, -0.53226, -0.48999, -0.44952, -0.40998, -0.37045,
+                -0.32998, -0.28795, -0.245, -0.20204, -0.16002, -0.11955, -0.08001, -0.04047,
+                -0, 0.0418, 0.08439, 0.12728, 0.17002, 0.21274, 0.25562, 0.29819,
+                0.33998, 0.38092, 0.42123, 0.46093, 0.49999, 0.53961, 0.57938, 0.61696,
+                0.65001, 0.67743, 0.70064, 0.72103, 0.74001, 0.75782, 0.77375, 0.78781,
+                0.8, 0.80961, 0.81687, 0.8232, 0.83,
+            ],
+            y: [
+                0.06115, 0.06144, 0.0618, 0.06226, 0.06282, 0.06353, 0.06442, 0.06553,
+                0.06692, 0.06865, 0.0708, 0.07349, 0.07683, 0.08098, 0.08613, 0.09248,
+                0.10032, 0.10994, 0.1217, 0.136, 0.15326, 0.17397, 0.19858, 0.22755,
+                0.26129, 0.30012, 0.34425, 0.39375, 0.44852, 0.50832, 0.57275, 0.64127,
+                0.71324, 0.78796, 0.86465, 0.94251, 1.02071, 1.09841, 1.17478, 1.249,
+                1.32027, 1.38785, 1.45109, 1.50946, 1.56255, 1.61015, 1.65221, 1.68887,
+                1.72039, 1.74717, 1.76966, 1.78837, 1.8038, 1.81643, 1.8267, 1.83502,
+                1.84172, 1.8471, 1.85141, 1.85485, 1.86753,
+            ])
+        return FilmStock(
+            id: "metro400",
+            exposure: 0.0,
+            sensitivity: [
+                1.70043, -0.6441, -0.05633,
+                -0.24956, 1.3059, -0.05633,
+                -0.24956, -0.6441, 1.89366,
+            ],
+            negative: [sharedNegative, sharedNegative, sharedNegative],
+            print: [printCurve, printCurve, printCurve],
+            printer: [0.0, -0.03, 0.03],
+            crossover: [-0.06, 0.0, 0.26],
+            crosstalk: [
+                0.92735, 0.08975, -0.01709,
+                0.07752, 0.8876, 0.03488,
+                0.03488, 0.07752, 0.8876,
+            ],
+            display: [
+                0.9, 0, 0,
+                0, 0.9, 0,
+                0, 0, 0.9,
+            ],
+            halation: [0.08, 0.02, 0.0],
+            halationSpread: .init(
+                threshold: 1.0, boost: 3.0,
+                displayThreshold: 0.75, displayBoost: 6.0,
+                sigmas: [2.0, 6.0], weights: [0.55, 0.45]),
+            grainDensity: 0.01,
+            grainChroma: 0.15,
+            grainSize: 0.13,
+            huePreserve: 0.3,
+            monoTone: [1.0, 1.0, 1.0],
+            shadowTint: [0.0, 0.0, 0.0],
+            highlightTint: [-0.00649, 0.00151, 0.00551],
+            hueTwists: [
+                .init(hue: 5.0, width: 30.0, rotation: -3.0, saturation: 0.1, stops: 0.0),
+                .init(hue: 30.0, width: 25.0, rotation: -3.0, saturation: 0.0, stops: 0.0),
+                .init(hue: 56.0, width: 30.0, rotation: 4.0, saturation: 0.0, stops: 0.0),
+                .init(hue: 108.0, width: 40.0, rotation: 12.0, saturation: 0.15, stops: 0.0),
+                .init(hue: 215.0, width: 40.0, rotation: 5.0, saturation: 0.1, stops: 0.0),
+                .init(hue: 330.0, width: 40.0, rotation: 0.0, saturation: 0.1, stops: 0.0),
+            ],
+            dyeSaturation: 0.1)
+    }()
+
+    /// Mint 400: Pastel pro negative (Pro 400H-style; datasheet: low gamma 0.47/0.45/0.57 and a fourth, short red-sensitive layer at 610 nm): airy and soft, mint greens, pink skin, pale cool skies.
+    static let mint400Stock: FilmStock = {
+        let printCurve = FilmCurve(
+            x: [
+                -1.15, -1.12798, -1.10626, -1.08391, -1.06, -1.03461, -1.00812, -0.98007,
+                -0.94999, -0.91734, -0.88251, -0.84642, -0.81002, -0.7737, -0.7369, -0.69916,
+                -0.66001, -0.61868, -0.57563, -0.53226, -0.48999, -0.44952, -0.40998, -0.37045,
+                -0.32998, -0.28795, -0.245, -0.20204, -0.16002, -0.11955, -0.08001, -0.04047,
+                -0, 0.0418, 0.08439, 0.12728, 0.17002, 0.21274, 0.25562, 0.29819,
+                0.33998, 0.38092, 0.42123, 0.46093, 0.49999, 0.53961, 0.57938, 0.61696,
+                0.65001, 0.67743, 0.70064, 0.72103, 0.74001, 0.75782, 0.77375, 0.78781,
+                0.8, 0.80961, 0.81687, 0.8232, 0.83,
+            ],
+            y: [
+                0.06054, 0.06069, 0.06088, 0.06112, 0.06142, 0.06181, 0.06231, 0.06294,
+                0.06374, 0.06476, 0.06605, 0.06769, 0.06977, 0.0724, 0.07572, 0.07991,
+                0.08518, 0.09177, 0.09999, 0.11018, 0.12274, 0.1381, 0.15671, 0.17901,
+                0.20544, 0.23635, 0.272, 0.31249, 0.35779, 0.40772, 0.46194, 0.51999,
+                0.58136, 0.64544, 0.71165, 0.77936, 0.84799, 0.91698, 0.98577, 1.05385,
+                1.12071, 1.18588, 1.24891, 1.30938, 1.36688, 1.4211, 1.47173, 1.51858,
+                1.56149, 1.60043, 1.63541, 1.66655, 1.69402, 1.71806, 1.73891, 1.75689,
+                1.77228, 1.78538, 1.79648, 1.80584, 1.84852,
+            ])
+        return FilmStock(
+            id: "mint400",
+            exposure: 0.0,
+            sensitivity: [
+                1.36865, -0.339, -0.02965,
+                -0.13135, 1.161, -0.02965,
+                -0.13135, -0.339, 1.47035,
+            ],
+            negative: [sharedNegative, sharedNegative, sharedNegative],
+            print: [printCurve, printCurve, printCurve],
+            printer: [0.0, -0.035, -0.012],
+            crossover: [-0.04, 0.0, 0.16],
+            crosstalk: [
+                0.92735, 0.08975, -0.01709,
+                0.07752, 0.8876, 0.03488,
+                0.03488, 0.07752, 0.8876,
+            ],
+            display: [
+                0.93, 0, 0,
+                0, 0.93, 0,
+                0, 0, 0.93,
+            ],
+            halation: [0.08, 0.02, 0.0],
+            halationSpread: .init(
+                threshold: 1.0, boost: 3.0,
+                displayThreshold: 0.75, displayBoost: 6.0,
+                sigmas: [2.0, 6.0], weights: [0.55, 0.45]),
+            grainDensity: 0.008,
+            grainChroma: 0.15,
+            grainSize: 0.13,
+            huePreserve: 0.6,
+            monoTone: [1.0, 1.0, 1.0],
+            shadowTint: [0.0, 0.0, 0.0],
+            highlightTint: [-0.00941, 0.00259, 0.00459],
+            hueTwists: [
+                .init(hue: 5.0, width: 30.0, rotation: -4.0, saturation: 0.0, stops: 0.0),
+                .init(hue: 30.0, width: 25.0, rotation: -4.0, saturation: -0.05, stops: 0.05),
+                .init(hue: 56.0, width: 30.0, rotation: 0.0, saturation: -0.12, stops: 0.0),
+                .init(hue: 110.0, width: 45.0, rotation: 14.0, saturation: -0.1, stops: 0.05),
+                .init(hue: 215.0, width: 40.0, rotation: -6.0, saturation: -0.15, stops: 0.1),
+                .init(hue: 330.0, width: 40.0, rotation: 0.0, saturation: 0.0, stops: 0.0),
+            ],
+            dyeSaturation: 0.05)
+    }()
+
+    /// Glow 800T: Motion-picture tungsten stock with the anti-halation layer removed (CineStill 800T-style, on Vision3 500T, the flattest negative measured: gamma 0.45/0.40/0.50): cool and teal by daylight, warm lights glowing red, soft contrast into deep blacks.
+    static let glow800Stock: FilmStock = {
+        let printCurve = FilmCurve(
+            x: [
+                -1.15, -1.12798, -1.10626, -1.08391, -1.06, -1.03461, -1.00812, -0.98007,
+                -0.94999, -0.91734, -0.88251, -0.84642, -0.81002, -0.7737, -0.7369, -0.69916,
+                -0.66001, -0.61868, -0.57563, -0.53226, -0.48999, -0.44952, -0.40998, -0.37045,
+                -0.32998, -0.28795, -0.245, -0.20204, -0.16002, -0.11955, -0.08001, -0.04047,
+                -0, 0.0418, 0.08439, 0.12728, 0.17002, 0.21274, 0.25562, 0.29819,
+                0.33998, 0.38092, 0.42123, 0.46093, 0.49999, 0.53961, 0.57938, 0.61696,
+                0.65001, 0.67743, 0.70064, 0.72103, 0.74001, 0.75782, 0.77375, 0.78781,
+                0.8, 0.80961, 0.81687, 0.8232, 0.83,
+            ],
+            y: [
+                0.06047, 0.06062, 0.06082, 0.06108, 0.06143, 0.06188, 0.06248, 0.06327,
+                0.06431, 0.06567, 0.06746, 0.0698, 0.07287, 0.07688, 0.0821, 0.08886,
+                0.09758, 0.10875, 0.12295, 0.14081, 0.163, 0.19022, 0.22305, 0.26197,
+                0.30726, 0.35895, 0.41683, 0.48046, 0.54925, 0.6225, 0.69946, 0.77941,
+                0.86166, 0.94559, 1.03064, 1.1163, 1.2021, 1.28762, 1.37244, 1.45615,
+                1.53832, 1.61854, 1.69634, 1.77128, 1.84289, 1.91073, 1.97438, 2.03348,
+                2.08775, 2.13702, 2.18123, 2.22044, 2.25481, 2.28461, 2.3102, 2.33197,
+                2.35032, 2.36569, 2.37847, 2.38904, 2.43278,
+            ])
+        return FilmStock(
+            id: "glow800",
+            exposure: 0.0,
+            sensitivity: [
+                1.44238, -0.4068, -0.03558,
+                -0.15762, 1.1932, -0.03558,
+                -0.15762, -0.4068, 1.56442,
+            ],
+            negative: [sharedNegative, sharedNegative, sharedNegative],
+            print: [printCurve, printCurve, printCurve],
+            printer: [0.035, 0.0, -0.06],
+            crossover: [0.1, 0.0, -0.12],
+            crosstalk: [
+                0.92735, 0.08975, -0.01709,
+                0.07752, 0.8876, 0.03488,
+                0.03488, 0.07752, 0.8876,
+            ],
+            display: [
+                0.95, 0, 0,
+                0, 0.95, 0,
+                0, 0, 0.95,
+            ],
+            halation: [0.6, 0.15, 0.01],
+            halationSpread: .init(
+                threshold: 1.0, boost: 3.0,
+                displayThreshold: 0.55, displayBoost: 5.0,
+                sigmas: [2.0, 8.0], weights: [0.5, 0.5]),
+            grainDensity: 0.01,
+            grainChroma: 0.15,
+            grainSize: 0.13,
+            huePreserve: 0.3,
+            monoTone: [1.0, 1.0, 1.0],
+            shadowTint: [-0.0085, 0.0015, 0.0115],
+            highlightTint: [0.0, 0.0, 0.0],
+            hueTwists: [
+                .init(hue: 5.0, width: 30.0, rotation: 0.0, saturation: 0.15, stops: 0.0),
+                .init(hue: 30.0, width: 25.0, rotation: 0.0, saturation: 0.05, stops: 0.0),
+                .init(hue: 110.0, width: 50.0, rotation: 15.0, saturation: -0.15, stops: 0.0),
+                .init(hue: 210.0, width: 40.0, rotation: -10.0, saturation: -0.05, stops: 0.0),
+            ],
+            dyeSaturation: 0.1)
+    }()
+
     /// Golden 200: Consumer daylight negative, lab-scanned (matched to the owner's roll, scans only: scripts/roll-match.py): golden skin and hot yellows, colour that lives in the mid-tones and drains to cream in the highlights, pale cyan skies, black-but-open olive shadows and a compressed, never-clipped top end.
     static let golden200Stock: FilmStock = {
         let printCurve = FilmCurve(
@@ -488,6 +758,278 @@ extension FilmStock {
                 .init(hue: 330.0, width: 40.0, rotation: 0.0, saturation: 0.15, stops: 0.0),
             ],
             dyeSaturation: 0.12)
+    }()
+
+    /// Golden Neutral: Golden 200 as a neutral lab scan (Noritsu-style, where the roll was Frontier-scanned): flatter, more highlight detail, less olive in the shadows, truer reds and greens. Designed over Golden 200 from how the two scanners are described.
+    static let goldenneutralStock: FilmStock = {
+        let printCurve = FilmCurve(
+            x: [
+                -1.15, -1.12798, -1.10626, -1.08391, -1.06, -1.03461, -1.00812, -0.98007,
+                -0.94999, -0.91734, -0.88251, -0.84642, -0.81002, -0.7737, -0.7369, -0.69916,
+                -0.66001, -0.61868, -0.57563, -0.53226, -0.48999, -0.44952, -0.40998, -0.37045,
+                -0.32998, -0.28795, -0.245, -0.20204, -0.16002, -0.11955, -0.08001, -0.04047,
+                -0, 0.0418, 0.08439, 0.12728, 0.17002, 0.21274, 0.25562, 0.29819,
+                0.33998, 0.38092, 0.42123, 0.46093, 0.49999, 0.53961, 0.57938, 0.61696,
+                0.65001, 0.67743, 0.70064, 0.72103, 0.74001, 0.75782, 0.77375, 0.78781,
+                0.8, 0.80961, 0.81687, 0.8232, 0.83,
+            ],
+            y: [
+                0.06068, 0.06088, 0.06113, 0.06145, 0.06186, 0.0624, 0.06308, 0.06395,
+                0.06507, 0.0665, 0.06834, 0.07068, 0.07367, 0.07748, 0.08231, 0.08843,
+                0.09614, 0.10581, 0.11787, 0.13278, 0.15106, 0.17324, 0.19983, 0.23128,
+                0.26792, 0.30997, 0.35744, 0.41017, 0.46783, 0.52993, 0.59588, 0.66504,
+                0.73673, 0.81025, 0.88496, 0.96021, 1.03539, 1.1099, 1.18318, 1.25467,
+                1.32385, 1.3902, 1.45326, 1.51261, 1.56788, 1.61882, 1.66524, 1.70708,
+                1.74437, 1.77726, 1.80597, 1.83079, 1.85207, 1.87016, 1.88544, 1.89826,
+                1.90896, 1.91786, 1.92522, 1.9313, 1.95672,
+            ])
+        return FilmStock(
+            id: "goldenneutral",
+            exposure: 0.0,
+            sensitivity: [
+                1.58984, -0.5424, -0.04744,
+                -0.21016, 1.2576, -0.04744,
+                -0.21016, -0.5424, 1.75256,
+            ],
+            negative: [sharedNegative, sharedNegative, sharedNegative],
+            print: [printCurve, printCurve, printCurve],
+            printer: [-0.02, -0.01, 0.02],
+            crossover: [0.0, 0.0, 0.05],
+            crosstalk: [
+                0.92735, 0.08975, -0.01709,
+                0.07752, 0.8876, 0.03488,
+                0.03488, 0.07752, 0.8876,
+            ],
+            display: [
+                0.95, 0, 0,
+                0, 0.95, 0,
+                0, 0, 0.95,
+            ],
+            halation: [0.08, 0.02, 0.0],
+            halationSpread: .init(
+                threshold: 1.0, boost: 3.0,
+                displayThreshold: 0.75, displayBoost: 6.0,
+                sigmas: [2.0, 6.0], weights: [0.55, 0.45]),
+            grainDensity: 0.007,
+            grainChroma: 0.15,
+            grainSize: 0.13,
+            huePreserve: 0.25,
+            monoTone: [1.0, 1.0, 1.0],
+            shadowTint: [0.0, 0.0, 0.0],
+            highlightTint: [0.0, 0.0, 0.0],
+            hueTwists: [
+                .init(hue: 5.0, width: 30.0, rotation: 0.0, saturation: 0.22, stops: 0.0),
+                .init(hue: 30.0, width: 25.0, rotation: 3.0, saturation: 0.03, stops: 0.03),
+                .init(hue: 56.0, width: 30.0, rotation: 0.0, saturation: 0.12, stops: 0.05),
+                .init(hue: 90.0, width: 40.0, rotation: 0.0, saturation: 0.05, stops: 0.0),
+                .init(hue: 210.0, width: 40.0, rotation: -7.0, saturation: -0.05, stops: 0.05),
+                .init(hue: 330.0, width: 40.0, rotation: 0.0, saturation: 0.18, stops: 0.0),
+            ],
+            dyeSaturation: 0.06)
+    }()
+
+    /// Golden +2: Golden 200 shot two stops over and printed back to normal: airy and pastel, open shadows, soft cream highlights, finer grain. A negative's long latitude means overexposure costs contrast and colour, not detail.
+    static let goldenoverStock: FilmStock = {
+        let printCurve = FilmCurve(
+            x: [
+                -1.15, -1.12798, -1.10626, -1.08391, -1.06, -1.03461, -1.00812, -0.98007,
+                -0.94999, -0.91734, -0.88251, -0.84642, -0.81002, -0.7737, -0.7369, -0.69916,
+                -0.66001, -0.61868, -0.57563, -0.53226, -0.48999, -0.44952, -0.40998, -0.37045,
+                -0.32998, -0.28795, -0.245, -0.20204, -0.16002, -0.11955, -0.08001, -0.04047,
+                -0, 0.0418, 0.08439, 0.12728, 0.17002, 0.21274, 0.25562, 0.29819,
+                0.33998, 0.38092, 0.42123, 0.46093, 0.49999, 0.53961, 0.57938, 0.61696,
+                0.65001, 0.67743, 0.70064, 0.72103, 0.74001, 0.75782, 0.77375, 0.78781,
+                0.8, 0.80961, 0.81687, 0.8232, 0.83,
+            ],
+            y: [
+                0.06131, 0.06162, 0.06201, 0.0625, 0.0631, 0.06385, 0.06477, 0.06592,
+                0.06733, 0.06909, 0.07125, 0.07392, 0.0772, 0.08124, 0.0862, 0.09227,
+                0.09966, 0.10865, 0.1195, 0.13255, 0.14814, 0.16661, 0.18832, 0.2136,
+                0.24271, 0.27586, 0.31318, 0.35464, 0.40015, 0.44945, 0.50222, 0.55802,
+                0.61633, 0.67663, 0.7383, 0.80077, 0.86343, 0.92569, 0.98698, 1.04675,
+                1.10449, 1.15973, 1.21206, 1.26112, 1.30666, 1.3485, 1.38653, 1.42077,
+                1.45129, 1.47824, 1.50184, 1.52233, 1.54, 1.55514, 1.56804, 1.57896,
+                1.58818, 1.59592, 1.60241, 1.60783, 1.63192,
+            ])
+        return FilmStock(
+            id: "goldenover",
+            exposure: 0.0,
+            sensitivity: [
+                1.55297, -0.5085, -0.04448,
+                -0.19703, 1.2415, -0.04448,
+                -0.19703, -0.5085, 1.70552,
+            ],
+            negative: [sharedNegative, sharedNegative, sharedNegative],
+            print: [printCurve, printCurve, printCurve],
+            printer: [-0.059, -0.018, 0.087],
+            crossover: [-0.01, 0.0, 0.09],
+            crosstalk: [
+                0.92735, 0.08975, -0.01709,
+                0.07752, 0.8876, 0.03488,
+                0.03488, 0.07752, 0.8876,
+            ],
+            display: [
+                0.9, 0, 0,
+                0, 0.9, 0,
+                0, 0, 0.9,
+            ],
+            halation: [0.08, 0.02, 0.0],
+            halationSpread: .init(
+                threshold: 1.0, boost: 3.0,
+                displayThreshold: 0.75, displayBoost: 6.0,
+                sigmas: [2.0, 6.0], weights: [0.55, 0.45]),
+            grainDensity: 0.004,
+            grainChroma: 0.15,
+            grainSize: 0.13,
+            huePreserve: 0.15,
+            monoTone: [1.0, 1.0, 1.0],
+            shadowTint: [0.0, 0.0, 0.0],
+            highlightTint: [0.0076, -0.0004, -0.0184],
+            hueTwists: [
+                .init(hue: 5.0, width: 30.0, rotation: 0.0, saturation: 0.09, stops: 0.0),
+                .init(hue: 30.0, width: 25.0, rotation: 8.0, saturation: 0.03, stops: 0.05),
+                .init(hue: 56.0, width: 30.0, rotation: 0.0, saturation: 0.12, stops: 0.1),
+                .init(hue: 90.0, width: 40.0, rotation: -4.0, saturation: 0.072, stops: 0.0),
+                .init(hue: 210.0, width: 40.0, rotation: -15.0, saturation: -0.09, stops: 0.1),
+                .init(hue: 330.0, width: 40.0, rotation: 0.0, saturation: 0.09, stops: 0.0),
+            ],
+            dyeSaturation: 0.05)
+    }()
+
+    /// Golden Pushed: Golden 200 a stop under, pushed a stop: contrast up ~15% (the datasheet push curves raise gamma ~33% for two stops), thin shadows that go green-cyan, punchy mid-tones, more grain.
+    static let goldenpushStock: FilmStock = {
+        let printCurve = FilmCurve(
+            x: [
+                -1.15, -1.12798, -1.10626, -1.08391, -1.06, -1.03461, -1.00812, -0.98007,
+                -0.94999, -0.91734, -0.88251, -0.84642, -0.81002, -0.7737, -0.7369, -0.69916,
+                -0.66001, -0.61868, -0.57563, -0.53226, -0.48999, -0.44952, -0.40998, -0.37045,
+                -0.32998, -0.28795, -0.245, -0.20204, -0.16002, -0.11955, -0.08001, -0.04047,
+                -0, 0.0418, 0.08439, 0.12728, 0.17002, 0.21274, 0.25562, 0.29819,
+                0.33998, 0.38092, 0.42123, 0.46093, 0.49999, 0.53961, 0.57938, 0.61696,
+                0.65001, 0.67743, 0.70064, 0.72103, 0.74001, 0.75782, 0.77375, 0.78781,
+                0.8, 0.80961, 0.81687, 0.8232, 0.83,
+            ],
+            y: [
+                0.06044, 0.06057, 0.06074, 0.06096, 0.06125, 0.06162, 0.06209, 0.06271,
+                0.06351, 0.06455, 0.06589, 0.06762, 0.06986, 0.07274, 0.07645, 0.08122,
+                0.08733, 0.09513, 0.10505, 0.1176, 0.13337, 0.15304, 0.17733, 0.20701,
+                0.24281, 0.28536, 0.33517, 0.39249, 0.45735, 0.52949, 0.60844, 0.69349,
+                0.78383, 0.87854, 0.97671, 1.07739, 1.17966, 1.28261, 1.38533, 1.48689,
+                1.58633, 1.68267, 1.77488, 1.86196, 1.94297, 2.01708, 2.08367, 2.14239,
+                2.1932, 2.23635, 2.27236, 2.30194, 2.32588, 2.34504, 2.3602, 2.3721,
+                2.38138, 2.38857, 2.39412, 2.39839, 2.41184,
+            ])
+        return FilmStock(
+            id: "goldenpush",
+            exposure: 0.0,
+            sensitivity: [
+                1.84789, -0.7797, -0.06819,
+                -0.3021, 1.3703, -0.06819,
+                -0.3021, -0.7797, 2.08181,
+            ],
+            negative: [sharedNegative, sharedNegative, sharedNegative],
+            print: [printCurve, printCurve, printCurve],
+            printer: [-0.045, -0.03, 0.07],
+            crossover: [0.07, 0.0, 0.12],
+            crosstalk: [
+                0.92735, 0.08975, -0.01709,
+                0.07752, 0.8876, 0.03488,
+                0.03488, 0.07752, 0.8876,
+            ],
+            display: [
+                0.9, 0, 0,
+                0, 0.9, 0,
+                0, 0, 0.9,
+            ],
+            halation: [0.08, 0.02, 0.0],
+            halationSpread: .init(
+                threshold: 1.0, boost: 3.0,
+                displayThreshold: 0.75, displayBoost: 6.0,
+                sigmas: [2.0, 6.0], weights: [0.55, 0.45]),
+            grainDensity: 0.013,
+            grainChroma: 0.15,
+            grainSize: 0.13,
+            huePreserve: 0.0,
+            monoTone: [1.0, 1.0, 1.0],
+            shadowTint: [-0.0134, 0.0046, -0.0014],
+            highlightTint: [0.00775, -0.00025, -0.02025],
+            hueTwists: [
+                .init(hue: 5.0, width: 30.0, rotation: 0.0, saturation: 0.15, stops: 0.0),
+                .init(hue: 30.0, width: 25.0, rotation: 8.0, saturation: 0.05, stops: 0.05),
+                .init(hue: 56.0, width: 30.0, rotation: 0.0, saturation: 0.2, stops: 0.1),
+                .init(hue: 90.0, width: 40.0, rotation: -4.0, saturation: 0.12, stops: 0.0),
+                .init(hue: 210.0, width: 40.0, rotation: -15.0, saturation: -0.15, stops: 0.1),
+                .init(hue: 330.0, width: 40.0, rotation: 0.0, saturation: 0.15, stops: 0.0),
+            ],
+            dyeSaturation: 0.16)
+    }()
+
+    /// Golden 400: The 400-speed sibling of Golden 200 (UltraMax-style; datasheet: slightly lower gamma, 10.1 stops of latitude vs 8.3, broader sensitivities): a longer top end, less gold, bluer skies, strong reds and more grain.
+    static let golden400Stock: FilmStock = {
+        let printCurve = FilmCurve(
+            x: [
+                -1.15, -1.12798, -1.10626, -1.08391, -1.06, -1.03461, -1.00812, -0.98007,
+                -0.94999, -0.91734, -0.88251, -0.84642, -0.81002, -0.7737, -0.7369, -0.69916,
+                -0.66001, -0.61868, -0.57563, -0.53226, -0.48999, -0.44952, -0.40998, -0.37045,
+                -0.32998, -0.28795, -0.245, -0.20204, -0.16002, -0.11955, -0.08001, -0.04047,
+                -0, 0.0418, 0.08439, 0.12728, 0.17002, 0.21274, 0.25562, 0.29819,
+                0.33998, 0.38092, 0.42123, 0.46093, 0.49999, 0.53961, 0.57938, 0.61696,
+                0.65001, 0.67743, 0.70064, 0.72103, 0.74001, 0.75782, 0.77375, 0.78781,
+                0.8, 0.80961, 0.81687, 0.8232, 0.83,
+            ],
+            y: [
+                0.0609, 0.06114, 0.06144, 0.06182, 0.0623, 0.06291, 0.06367, 0.06463,
+                0.06584, 0.06737, 0.06929, 0.07171, 0.07474, 0.07854, 0.08331, 0.08926,
+                0.09666, 0.10585, 0.11721, 0.13116, 0.1482, 0.16887, 0.1937, 0.22326,
+                0.25806, 0.29852, 0.34495, 0.39751, 0.45617, 0.52072, 0.59076, 0.66576,
+                0.74507, 0.82794, 0.91358, 1.00117, 1.08985, 1.17877, 1.26704, 1.35379,
+                1.43811, 1.51911, 1.59593, 1.6678, 1.73404, 1.79413, 1.84778, 1.89489,
+                1.93561, 1.97027, 1.99936, 2.02347, 2.04323, 2.05926, 2.07217, 2.08249,
+                2.0907, 2.0972, 2.10232, 2.10635, 2.1202,
+            ])
+        return FilmStock(
+            id: "golden400",
+            exposure: 0.0,
+            sensitivity: [
+                1.99535, -0.9153, -0.08006,
+                -0.35464, 1.4347, -0.08006,
+                -0.35464, -0.9153, 2.26994,
+            ],
+            negative: [sharedNegative, sharedNegative, sharedNegative],
+            print: [printCurve, printCurve, printCurve],
+            printer: [-0.04, -0.015, 0.04],
+            crossover: [0.0, 0.0, 0.1],
+            crosstalk: [
+                0.92735, 0.08975, -0.01709,
+                0.07752, 0.8876, 0.03488,
+                0.03488, 0.07752, 0.8876,
+            ],
+            display: [
+                0.92, 0, 0,
+                0, 0.92, 0,
+                0, 0, 0.92,
+            ],
+            halation: [0.08, 0.02, 0.0],
+            halationSpread: .init(
+                threshold: 1.0, boost: 3.0,
+                displayThreshold: 0.75, displayBoost: 6.0,
+                sigmas: [2.0, 6.0], weights: [0.55, 0.45]),
+            grainDensity: 0.011,
+            grainChroma: 0.15,
+            grainSize: 0.13,
+            huePreserve: 0.3,
+            monoTone: [1.0, 1.0, 1.0],
+            shadowTint: [0.0, 0.0, 0.0],
+            highlightTint: [0.00194, -6e-05, -0.00506],
+            hueTwists: [
+                .init(hue: 5.0, width: 30.0, rotation: 0.0, saturation: 0.3, stops: 0.0),
+                .init(hue: 30.0, width: 25.0, rotation: 4.0, saturation: 0.05, stops: 0.03),
+                .init(hue: 56.0, width: 30.0, rotation: 0.0, saturation: 0.2, stops: 0.05),
+                .init(hue: 90.0, width: 40.0, rotation: -2.0, saturation: 0.1, stops: 0.0),
+                .init(hue: 210.0, width: 40.0, rotation: -6.0, saturation: 0.15, stops: 0.05),
+                .init(hue: 330.0, width: 40.0, rotation: 0.0, saturation: 0.22, stops: 0.0),
+            ],
+            dyeSaturation: 0.22)
     }()
 
     /// Three-Strip: Dye-transfer Technicolor: high key, pure dense primaries (a black key under reds, blues and magentas), rosy skin, warm light, solid blacks.
