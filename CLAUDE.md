@@ -395,7 +395,7 @@ CLOUD_BUILD.md                    browser-only TestFlight setup for the owner
     (`@AppStorage("editor.lookSet")`) show one set or all; the guide groups by set. The
     owner compares whole families on the phone.
     - Essentials: Original, Phromagraph, Punch, Noir (Print left the pickers, 2026-11-24).
-    - Film Stocks: Portrait 400, Evergreen, Slide, Lush, Vivid 100, Metro 400, Mint 400,
+    - Film Stocks: Portrait 400, Portrait 400+ (Portrait 400 with Highlight Recovery 60), Evergreen, Slide, Lush, Vivid 100, Metro 400, Mint 400,
       Glow 800T (the last four from datasheet curves, 2026-12-09).
     - Golden 200: Golden 200 (matched to the owner's scanned roll) and its variations,
       Golden Neutral, Golden +2, Golden Pushed, Golden 400 (2026-12-09). The owner's way

@@ -40,7 +40,7 @@ Responsive capture and zero shutter lag are turned on wherever the hardware supp
       - **Essentials:** **Phromagraph** (film from the sensor, below),
         **Punch** (a vivid negative pushed hard) and **Noir** (pushed black and white).
       - **Film Stocks:** **Portrait 400** (soft into real blacks, luminous skin, olive
-        greens), **Evergreen** (Fuji-style emerald greens, pink-leaning skin), **Slide**
+        greens), **Portrait 400+** (the same with its highlights held back), **Evergreen** (Fuji-style emerald greens, pink-leaning skin), **Slide**
         (dense crimson and gold against muted greens and deep skies), **Lush** (lush
         greens, deep violet-leaning skies), **Vivid 100** (fine-grain, punchy reds, deep blue
         skies), **Metro 400** (Fuji-style consumer: lime-to-emerald greens, cool

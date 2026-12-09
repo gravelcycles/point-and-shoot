@@ -751,6 +751,12 @@ struct Look: Identifiable {
         // pinned tuning or `FilmStock.Legacy` (see `Look.retired`).
         Look(id: "portrait400", name: "Portrait 400", detail: "Portrait negative: soft contrast into real blacks, warm luminous skin, olive-leaning greens, pale cyan skies and a long, forgiving highlight roll-off.",
              set: .stocks, apply: film("portrait400") { $0.structure = -6 }),
+        // The owner liked Portrait 400 at Exposure −1 for its highlights, but not how dark it
+        // made the rest (2026-12-09). Measured: −1 cut the share near white from 14% to 5%
+        // and brought back highlight colour; Highlight Recovery 60 at 0 EV does the same
+        // (4.6%) and leaves shadows and mid-tones where they were. Same stock.
+        Look(id: "portrait400plus", name: "Portrait 400+", detail: "Portrait 400 with its highlights held back: skies, clouds and bright skin keep their colour and detail, and shadows and mid-tones stay just as bright.",
+             set: .stocks, apply: film("portrait400") { $0.structure = -6; $0.highlightRecovery = 60 }),
         Look(id: "evergreen", name: "Evergreen", detail: "Fuji-style negative: cool and crisp, emerald greens, pink-leaning skin, magenta highlights over green shadows.",
              set: .stocks, apply: film("evergreen") { $0.vignette = 8 }),
         Look(id: "classicslide", name: "Slide", detail: "Classic slide film: dense blacks, hard contrast, intense reds and golden yellows against muted olive greens and deep blue skies.",
