@@ -126,7 +126,7 @@ when you're within about 12° of level and turns yellow when you're dead on, a r
 live picture. If the phone gets hot, peaking, zebras and the histogram pause until it
 cools down.
 
-**Exposure warnings** (on by default; Settings → Viewfinder) stay out of the way: a small
+**Exposure warnings** (on by default; Preferences → Camera → Experimental) stay out of the way: a small
 red ▲ by EV when highlights are blowing out, a blue ▼ when most of the picture is near
 black. Hold EV to flash exactly those areas until you let go. After each shot the app
 counts what the RAW itself clipped at the sensor: the viewer's info line says "3% clipped"

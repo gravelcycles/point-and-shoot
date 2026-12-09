@@ -290,8 +290,6 @@ struct SettingsView: View {
                     ForEach(PeakingColor.allCases) { Text($0.rawValue.capitalized).tag($0) }
                 }
             }
-            Toggle("Exposure warnings", isOn: camera.binding(\.exposureWarnings))
-                .accessibilityIdentifier("settings.exposureWarnings")
             Toggle("Zebras", isOn: camera.binding(\.zebras))
             if s.zebras {
                 HStack {
@@ -303,12 +301,10 @@ struct SettingsView: View {
             Picker("Frame lines", selection: camera.binding(\.frameLines)) {
                 ForEach(FrameLines.allCases) { Text($0.label).tag($0) }
             }
-            Toggle("Plain live view", isOn: camera.binding(\.plainLiveView))
-                .accessibilityIdentifier("settings.plainLiveView")
         } header: {
             Text("Viewfinder")
         } footer: {
-            Text("Focus peaking shows while focusing by hand. Exposure warnings put ▲ (highlights blowing out) or ▼ (mostly dark) by EV; hold EV to flash those areas, and the viewer says when a photo's RAW clipped. Frame lines mark a crop; the whole frame is always saved. Plain live view (experimental) shows a flatter picture, closer to how the RAW develops.")
+            Text("Focus peaking shows while focusing by hand. Frame lines mark a crop; the whole frame is always saved.")
         }
         Section {
             Toggle("Volume buttons take photo", isOn: camera.binding(\.volumeShutter))
@@ -324,11 +320,29 @@ struct SettingsView: View {
                  ? "The shutter is silent unless Shutter sound is on."
                  : "This iPhone or region doesn't let apps mute the shutter. The Ring/Silent switch still does.")
         }
+        experimental(s)
         Section {
             Button("Reset Camera Settings", role: .destructive) { confirmReset = .camera }
                 .settingsRow()
         } footer: {
             Text("Factory settings for RAW format, shooting, viewfinder and controls. Your library, export options and default grade stay as they are.")
+        }
+    }
+
+    // MARK: Experimental
+
+    /// New features, each with its own switch, until they've proven themselves on the phone.
+    @ViewBuilder
+    private func experimental(_ s: CameraSettings) -> some View {
+        Section {
+            Toggle("Exposure warnings", isOn: camera.binding(\.exposureWarnings))
+                .accessibilityIdentifier("settings.exposureWarnings")
+            Toggle("Plain live view", isOn: camera.binding(\.plainLiveView))
+                .accessibilityIdentifier("settings.plainLiveView")
+        } header: {
+            Text("Experimental")
+        } footer: {
+            Text("Exposure warnings: ▲ by EV when highlights blow out, ▼ when the picture is mostly dark; hold EV to flash those areas. The viewer says when a photo's RAW clipped. Plain live view shows a flatter picture, closer to how the RAW develops.")
         }
     }
 

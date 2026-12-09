@@ -811,7 +811,7 @@ CLOUD_BUILD.md                    browser-only TestFlight setup for the owner
         render queue never builds one. LOOK-strip thumbnails stay uncorrected.
       - Measured with CIRAWFilter's default render standing in for the live video: check
         on the device (`docs/film-looks.md` §5⅞).
-    - **Plain live view** (Preferences → Camera → Viewfinder, `CameraSettings.plainLiveView`,
+    - **Plain live view** (Preferences → Camera → Experimental, `CameraSettings.plainLiveView`,
       off by default, experimental). Every photo comes from the RAW alone
       (`wantsPlainLiveView`), so when it's on `CameraController.applyPlainLiveView` turns video HDR off and
       global tone mapping on (`isGlobalToneMappingEnabled`, where the format supports it).
@@ -913,6 +913,10 @@ CLOUD_BUILD.md                    browser-only TestFlight setup for the owner
 - **Assists:** peaking (4 colors), zebras, RGB+luma histogram (default off), level (shown
   only within ~12° of level), grid, frame lines
   (1:1, 4:5, 16:9, 1.85, 2.39). Frame lines follow the phone's held orientation.
+- **Experimental features** sit in Preferences → Camera → **Experimental**, each with its
+  own switch (the owner, 2026-12-09: "pls remember options to turn on off these features.
+  use experimental section for now"). Every new feature goes there with a `CameraSettings`
+  bool until the owner graduates it. Today: Exposure warnings, Plain live view.
 - **Exposure warnings** (`ExposureCheck.swift`, `CameraSettings.exposureWarnings`, on by
   default). The owner: "better recognition of over/underexposed … but with less crowding on
   the screen". A local experiment (branch `claude/lumen-archive`, never merged) drew

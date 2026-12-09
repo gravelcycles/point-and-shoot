@@ -199,6 +199,21 @@ final class ControlHitTargetTests: XCTestCase {
         XCTAssertTrue(toast.waitForExistence(timeout: 3), "Pinching with Bayer RAW showed no zoom-lock message")
     }
 
+    /// New features each have a switch in Preferences → Camera → Experimental.
+    func testExperimentalFeaturesHaveSwitches() {
+        tapOffLabel(app.buttons["topbar.settings"], dx: 0.5, dy: 0.5)
+        XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 4))
+        app.buttons["Camera"].firstMatch.tap()
+        let warnings = app.switches["settings.exposureWarnings"]
+        var swipes = 0
+        while !warnings.isHittable && swipes < 12 { app.swipeUp(); swipes += 1 }
+        XCTAssertTrue(warnings.exists, "No Exposure warnings switch")
+        XCTAssertEqual(warnings.value as? String, "1", "Exposure warnings are on by default")
+        XCTAssertTrue(app.staticTexts["EXPERIMENTAL"].exists || app.staticTexts["Experimental"].exists,
+                      "No Experimental section")
+        XCTAssertTrue(app.switches["settings.plainLiveView"].exists)
+    }
+
     /// The silent-shutter option exists and can be turned on.
     func testShutterSoundToggleIsInSettings() {
         tapOffLabel(app.buttons["topbar.settings"], dx: 0.5, dy: 0.5)
