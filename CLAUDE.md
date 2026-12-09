@@ -1389,6 +1389,16 @@ CLOUD_BUILD.md                    browser-only TestFlight setup for the owner
     save results (incl. the RAW-pair fallback), Zero develop time, every bake with timing
     and errors, roll size changes, deletes (outcome, error code, access), editor errors,
     Lock Screen imports, and every toast/banner the user sees.
+  - **Energy:** every two minutes while the camera screen is open, an `energy:` line
+    (`EnergyLog`): battery %, change and rate per hour, charging, thermal state, Low Power
+    Mode, and what's running (look, all lenses, stacked RAW, exposure warnings, histogram,
+    zebras, GPS). Ask for a session's lines when the owner reports battery drain, and
+    compare intervals with features switched off. GPS runs at ten-metre accuracy with a
+    10 m distance and 5° heading filter (it was "best" at 3 m: the GPS at full power
+    whenever the camera was open).
+  - **The Diagnostics screen** shows the log in a `UITextView` (lazy layout, selectable,
+    opens at the newest lines). A SwiftUI `Text` of 3000 lines took about a minute and
+    blocked the screen. Copy and Share read straight from `Diag`, never from the view.
   - **Asking the owner for logs:** Preferences → General → Diagnostics → Share (AirDrop the
     .txt to the Mac and attach it), or Copy. Preferences → General → Version shows when the
     installed build was made.

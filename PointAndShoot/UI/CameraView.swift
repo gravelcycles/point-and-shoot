@@ -41,6 +41,7 @@ struct CameraView: View {
         .onAppear {
             camera.start()
             motion.start()
+            startEnergyLog()
             camera.heldOrientation = motion.bucket
             consumeLaunchRequest()
             Task { await LockedCaptureImporter.importPending() }
@@ -57,15 +58,18 @@ struct CameraView: View {
                 // after leaving the app from the library (the owner: "sometimes dies after
                 // closing screen or switching to another app").
                 motion.start()
+                startEnergyLog()
             case .active:
                 camera.start()
                 motion.start()
+                startEnergyLog()
                 store.applyRetention(storeForever: camera.settings.storeForever)
                 store.redevelopMissing()
                 Task { await LockedCaptureImporter.importPending() }
             case .background:
                 camera.stop()
                 motion.stop()
+                EnergyLog.shared.stop()
             default:
                 break
             }
@@ -309,6 +313,12 @@ struct CameraView: View {
 
     /// A just-taken shot shows instantly from the capture; once the library has developed
     /// it the library takes over, so deletes and edits are reflected.
+    /// Battery and heat every two minutes with what's running (`EnergyLog`).
+    private func startEnergyLog() {
+        let camera = camera
+        EnergyLog.shared.start { EnergyLog.describe(camera.settings, sessionRunning: camera.isSessionRunning) }
+    }
+
     private var rollThumbnail: UIImage? {
         camera.lastThumbnail ?? (newestThumb?.id == store.newest?.id ? newestThumb?.image : nil)
     }

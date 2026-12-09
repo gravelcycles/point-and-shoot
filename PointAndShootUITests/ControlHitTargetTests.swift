@@ -291,11 +291,13 @@ final class ControlHitTargetTests: XCTestCase {
         while !link.isHittable && swipes < 12 { app.swipeUp(); swipes += 1 }
         XCTAssertTrue(link.exists, "Settings has no Diagnostics entry")
         link.tap()
-        let text = app.staticTexts["diagnostics.text"]
+        let text = app.textViews["diagnostics.text"]
         XCTAssertTrue(text.waitForExistence(timeout: 4), "Diagnostics didn't open")
-        let launched = NSPredicate(format: "label CONTAINS 'launch'")
+        let launched = NSPredicate(format: "value CONTAINS 'launch'")
         expectation(for: launched, evaluatedWith: text)
         waitForExpectations(timeout: 4)
+        // Copy works straight from the log, whatever the view is doing.
+        XCTAssertTrue(app.buttons["diagnostics.copy"].exists)
     }
 
     /// The empty strip above the controls overlaps the bottom of the viewfinder. Taps there
