@@ -211,6 +211,10 @@ struct CameraSettings: Codable, Equatable {
     var rawStack: Bool = false
     /// Frames per stacked photo (`RawStackFrames.choices`).
     var rawStackFrames: Int = 8
+    /// Each stacked press also saves an ordinary ProRAW of the same moment, as its own shot
+    /// next to the stack, to compare against Apple's own multi-frame merge. On while Stacked
+    /// RAW is experimental; only where the phone has ProRAW (`stackComparesProRAW`).
+    var rawStackCompare: Bool = true
     var frameLines: FrameLines = .none
     var volumeShutter: Bool = true
     /// Geotag photos (GPS works offline / in airplane mode).
@@ -420,6 +424,15 @@ extension CameraSettings {
     /// and the phone has it, otherwise Bayer RAW. Where one lens has no ProRAW,
     /// `PhotoPlanner` falls back safely.
     var shootsProRAW: Bool { prefersProRAW && proRAWAvailable }
+    /// A stacked press also captures a ProRAW to compare (the phone has ProRAW).
+    var stackComparesProRAW: Bool { rawStack && rawStackCompare && proRAWAvailable }
+    /// ProRAW is switched on in the photo output: always when it's what we shoot
+    /// (`shootsProRAW`; with it off, every "ProRAW" shot silently came out Bayer), and also
+    /// while Stacked RAW captures a ProRAW to compare, so no press reconfigures the session.
+    /// The extra direction is safe: enabling ProRAW only adds formats to the output, and
+    /// `PhotoPlanner` names the RAW of every request (Bayer for the stack's frames and for
+    /// Bayer-mode shots), so nothing switches to ProRAW unless the planner picks it.
+    var proRAWOnOutput: Bool { shootsProRAW || stackComparesProRAW }
     /// The active look is a film stock (it develops from scene light).
     var captureLookNeedsRAW: Bool { Look.named(activeLook)?.capturesRAW == true }
 

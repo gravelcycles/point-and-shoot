@@ -60,6 +60,9 @@ struct Shot: Codable, Identifiable, Hashable {
     var rawStopsUnder: Double?
     /// Bayer frames merged into this RAW (Stacked RAW, `BayerStack`); nil = one frame.
     var stackFrames: Int?
+    /// The stacked shot this ProRAW was taken next to, to compare (Stacked RAW's "Also shoot
+    /// ProRAW to compare"); nil for every other shot. The stack may since be deleted.
+    var compareOf: UUID?
 
     init(id: UUID = UUID(), captured: Date = Date(), kind: Kind, original: String) {
         self.id = id
@@ -69,6 +72,13 @@ struct Shot: Codable, Identifiable, Hashable {
     }
 
     var isRAW: Bool { kind != .processed }
+    /// The viewer's format badge: "PRORAW (COMPARE)" for a stack's comparison ProRAW,
+    /// "RAW ×8" for a stack, else "PRORAW", "RAW" or "HEIF".
+    var badge: String {
+        if kind == .proRAW { return compareOf == nil ? "PRORAW" : "PRORAW (COMPARE)" }
+        if let n = stackFrames { return "RAW ×\(n)" }
+        return isRAW ? "RAW" : "HEIF"
+    }
     /// The scene's light from the photo's own saved exposure: EV at ISO 100,
     /// log2(N²/t) − log2(ISO/100). nil without exposure metadata.
     var ev100: Double? {
@@ -98,7 +108,7 @@ struct Shot: Codable, Identifiable, Hashable {
     private enum CodingKeys: String, CodingKey {
         case id, captured, kind, original, keep, trashedAt, exportedAt, revision, added, restoredAt
         case pixelWidth, pixelHeight, lens, focalLength35, exposureTime, fNumber, iso, kelvin, latitude, longitude
-        case rawClipped, rawStopsUnder, stackFrames
+        case rawClipped, rawStopsUnder, stackFrames, compareOf
     }
 
     init(from decoder: Decoder) throws {
@@ -126,6 +136,7 @@ struct Shot: Codable, Identifiable, Hashable {
         rawClipped = try c.decodeIfPresent(Double.self, forKey: .rawClipped)
         rawStopsUnder = try c.decodeIfPresent(Double.self, forKey: .rawStopsUnder)
         stackFrames = try c.decodeIfPresent(Int.self, forKey: .stackFrames)
+        compareOf = try? c.decodeIfPresent(UUID.self, forKey: .compareOf)
     }
 
     /// The viewer's exposure note from the RAW check, when it found something.

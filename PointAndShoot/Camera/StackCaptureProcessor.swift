@@ -15,8 +15,8 @@ final class StackCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
     private let plan: PhotoPlan
     private let frames: Int
     private var pending: [AVCapturePhotoSettings]
-    /// Fires the next bracket (on the session queue).
-    private let fire: (AVCapturePhotoSettings, StackCaptureProcessor) -> Void
+    /// Fires the next bracket (on the session queue); `last` is the stack's final bracket.
+    private let fire: (_ request: AVCapturePhotoSettings, _ last: Bool, StackCaptureProcessor) -> Void
     private let willCapture: () -> Void
     private let thumbnail: (UIImage) -> Void
     /// All frames are in: the photographer can move.
@@ -41,9 +41,11 @@ final class StackCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
 
     /// Called once the shot is stored (or failed), so the controller lets go of it.
     var onRelease: ((StackCaptureProcessor) -> Void)?
+    /// Each frame as it arrives (the comparison ProRAW's timing is measured from the first).
+    var onFrame: ((AVCapturePhoto) -> Void)?
 
     init(plan: PhotoPlan, frames: Int, requests: [AVCapturePhotoSettings],
-         fire: @escaping (AVCapturePhotoSettings, StackCaptureProcessor) -> Void,
+         fire: @escaping (_ request: AVCapturePhotoSettings, _ last: Bool, StackCaptureProcessor) -> Void,
          willCapture: @escaping () -> Void,
          thumbnail: @escaping (UIImage) -> Void,
          framesDone: @escaping (Int) -> Void,
@@ -66,7 +68,8 @@ final class StackCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
 
     private func fireNext() {
         guard !pending.isEmpty else { return }
-        fire(pending.removeFirst(), self)
+        let request = pending.removeFirst()
+        fire(request, pending.isEmpty, self)
     }
 
     /// A later bracket was refused when fired: finish with the frames already in.
@@ -92,6 +95,7 @@ final class StackCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
             Diag.error(.capture, "stack frame had no RAW buffer")
             return
         }
+        onFrame?(photo)
         let now = CFAbsoluteTimeGetCurrent()
         if received == 0 {
             firstFrameAt = now
@@ -257,7 +261,7 @@ final class StackCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
         Task { @MainActor in
             do {
                 let shot = try await ShotStore.shared.add(original: original, fileExtension: "dng", kind: .bayerRAW,
-                                                          capturePreview: preview, recipe: look,
+                                                          capturePreview: preview, recipe: look, id: self.plan.shotID,
                                                           exposureCheck: check, stackFrames: frames > 1 ? frames : nil)
                 self.completion(note, shot.id)
             } catch {
@@ -271,5 +275,42 @@ final class StackCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
     /// How many frames' worth of noise the merge averaged: 1 + the mean weight of each.
     static func effectiveFrames(_ reports: [BayerStack.FrameReport]) -> Double {
         1 + reports.reduce(0) { $0 + $1.meanWeight }
+    }
+}
+
+/// When Stacked RAW's frames and its comparison ProRAW were captured
+/// (`AVCapturePhoto.timestamp`, the host clock), from whichever delegate queue each arrives
+/// on, so the log can say how far apart the two pictures of "the same moment" are.
+final class StackCompareClock {
+    private let lock = NSLock()
+    private var first: Double?
+    private var last: Double?
+
+    /// A stack frame arrived.
+    func frame(_ time: CMTime) {
+        guard time.isNumeric else { return }
+        lock.lock()
+        if first == nil { first = time.seconds }
+        last = time.seconds
+        lock.unlock()
+    }
+
+    /// The comparison ProRAW arrived: the log line with its gap.
+    func comparison(_ time: CMTime) -> String {
+        lock.lock()
+        let (first, last) = (self.first, self.last)
+        lock.unlock()
+        return Self.gapLine(first: first, last: last, comparison: time.isNumeric ? time.seconds : nil)
+    }
+
+    /// "stack compare: ProRAW captured 412 ms after the stack's first frame (95 ms after its
+    /// last)", in seconds on one clock; says so when a time is missing.
+    static func gapLine(first: Double?, last: Double?, comparison: Double?) -> String {
+        guard let comparison, let first else {
+            return "stack compare: ProRAW captured (\(comparison == nil ? "no capture time" : "the stack's first frame time is unknown"))"
+        }
+        var line = String(format: "stack compare: ProRAW captured %.0f ms after the stack's first frame", (comparison - first) * 1000)
+        if let last, last > first { line += String(format: " (%.0f ms after its last)", (comparison - last) * 1000) }
+        return line
     }
 }

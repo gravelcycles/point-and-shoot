@@ -589,9 +589,13 @@ final class CameraController: NSObject {
         c.isoRange = f.minISO...f.maxISO
         c.shutterRange = f.minExposureDuration.seconds...min(f.maxExposureDuration.seconds, 1.0)
         // What multi-frame capture this lens offers (Stacked RAW uses brackets).
+        // With ProRAW on in the output (ProRAW mode, or Stacked RAW's comparison) the bracket
+        // limit and the RAW formats may differ: log both, so the device tells us.
+        let rawFormats = photoOutput.availableRawPhotoPixelFormatTypes.map(RawExposureCheck.fourCC).joined(separator: ", ")
         Diag.log(.session, "brackets on \(device.localizedName): up to \(photoOutput.maxBracketedCapturePhotoCount) frames, "
                  + "lens stabilization \(photoOutput.isLensStabilizationDuringBracketedCaptureSupported ? "yes" : "no"), "
-                 + "Bayer RAW \(c.bayer ? "yes" : "no")")
+                 + "Bayer RAW \(c.bayer ? "yes" : "no"), ProRAW on output \(photoOutput.isAppleProRAWEnabled ? "yes" : "no"), "
+                 + "RAW formats [\(rawFormats)]")
         return c
     }
 
@@ -684,9 +688,11 @@ final class CameraController: NSObject {
 
     // MARK: - Capture look
 
-    /// ProRAW is switched on in the photo output only while it's what we'll capture.
+    /// ProRAW is switched on in the photo output while it's what we'll capture, and while
+    /// Stacked RAW also takes a ProRAW to compare (`CameraSettings.proRAWOnOutput`: why
+    /// the second is safe). It's never off while `shootsProRAW`.
     static func proRAWActive(_ s: CameraSettings) -> Bool {
-        s.shootsProRAW
+        s.proRAWOnOutput
     }
 
     /// The look new shots start with. Every shot keeps its RAW, so the look stays editable.
@@ -1176,15 +1182,30 @@ final class CameraController: NSObject {
             if let connection = self.photoOutput.connection(with: .video), connection.isVideoRotationAngleSupported(rotation) {
                 connection.videoRotationAngle = rotation
             }
-            let (avSettings, basePlan) = self.makePhotoSettings(s, device: device, burst: burst)
-            var plan = basePlan
+            var (avSettings, plan) = self.makePhotoSettings(s, device: device, burst: burst)
             plan.location = place
             plan.look = look
             if plan.stackFrames > 0 {
-                if self.captureStack(plan: plan, settings: s, device: device, template: avSettings) { return }
-                // The brackets were refused: one ordinary frame instead (already planned).
+                // The ProRAW to compare, built first so a refused stack can still save it.
+                let comparison = plan.compareProRAW ? self.makeComparisonSettings(s, device: device) : nil
+                if plan.compareProRAW && comparison == nil {
+                    Diag.error(.capture, "stack compare: no ProRAW format on the output; stacking without it")
+                }
+                if self.captureStack(plan: plan, settings: s, device: device, template: avSettings,
+                                     comparison: comparison) { return }
                 plan.stackFrames = 0
-                plan.fallbackNote = "Couldn't stack on this lens: one frame"
+                plan.compareProRAW = false
+                if let comparison {
+                    // The brackets were refused with ProRAW on in the output: the ProRAW is
+                    // still the moment, so it's the shot.
+                    Diag.error(.capture, "stack: couldn't run with ProRAW on in the output; saving the ProRAW only")
+                    avSettings = comparison
+                    plan.rawKind = .proRAW
+                    plan.fallbackNote = "Stacking couldn't run with ProRAW on: saved the ProRAW only"
+                } else {
+                    // The brackets were refused: one ordinary frame instead (already planned).
+                    plan.fallbackNote = "Couldn't stack on this lens: one frame"
+                }
             }
             let id = avSettings.uniqueID
             let processor = PhotoCaptureProcessor(
@@ -1233,8 +1254,14 @@ final class CameraController: NSObject {
     /// DNG (`StackCaptureProcessor`). Returns false, having fired nothing, if AVFoundation
     /// refuses the brackets (an Objective-C exception, caught), so the caller can take an
     /// ordinary shot. Session queue.
+    ///
+    /// With `comparison` (Stacked RAW's "Also shoot ProRAW to compare"), one ordinary ProRAW
+    /// is queued right behind the last bracket, so the stack's frames stay back to back and
+    /// the ProRAW follows as closely as the camera allows. If AVFoundation refuses it there,
+    /// or the stack ends early, it's fired once the stack's frames are in. It's saved as its
+    /// own shot (`Shot.compareOf` = the stack's id), never the thumbnail's.
     private func captureStack(plan: PhotoPlan, settings s: CameraSettings, device: AVCaptureDevice,
-                              template: AVCapturePhotoSettings) -> Bool {
+                              template: AVCapturePhotoSettings, comparison: AVCapturePhotoSettings? = nil) -> Bool {
         let limit = photoOutput.maxBracketedCapturePhotoCount
         let sizes = RawStackFrames.brackets(frames: plan.stackFrames, max: limit)
         guard let rawType = photoOutput.availableRawPhotoPixelFormatTypes.first(where: { AVCapturePhotoOutput.isBayerRAWPixelFormat($0) }),
@@ -1242,9 +1269,10 @@ final class CameraController: NSObject {
         // Every frame at the same exposure: what the camera (auto or manual) has now.
         let duration = device.exposureDuration
         let iso = device.iso
-        Diag.log(.capture, String(format: "stack: %d frames in brackets %@ (limit %d) at 1/%.0f s, ISO %.0f",
+        Diag.log(.capture, String(format: "stack: %d frames in brackets %@ (limit %d) at 1/%.0f s, ISO %.0f; ProRAW on output %@, compare %@",
                                   plan.stackFrames, sizes.map(String.init).joined(separator: "+"), limit,
-                                  duration.seconds > 0 ? 1 / duration.seconds : 0, iso))
+                                  duration.seconds > 0 ? 1 / duration.seconds : 0, iso,
+                                  photoOutput.isAppleProRAWEnabled ? "yes" : "no", comparison == nil ? "no" : "yes"))
         var requests: [AVCapturePhotoSettings] = []
         let built = PSCatchException {
             for (k, n) in sizes.enumerated() {
@@ -1270,15 +1298,73 @@ final class CameraController: NSObject {
 
         var firstFired = false
         var refusedFirst = false
+        // The comparison ProRAW (session queue): fired once, at most two tries.
+        var comparisonFired = false
+        var comparisonTries = 0
+        let clock = StackCompareClock()
+        let fireComparison: (_ when: String) -> Bool = { [weak self] when in
+            guard let self, let comparison else { return true }
+            if comparisonFired { return true }
+            // A settings object is used once: a retry gets a fresh copy.
+            comparisonTries += 1
+            let request = comparisonTries == 1 ? comparison : AVCapturePhotoSettings(from: comparison)
+            var cplan = plan
+            cplan.rawKind = .proRAW
+            cplan.stackFrames = 0
+            cplan.compareProRAW = false
+            cplan.fallbackNote = nil
+            cplan.shotID = UUID()
+            cplan.compareOf = plan.shotID
+            // Older than the stack (stored once merged), so the stack is the newest shot and
+            // the comparison sits right before it in the viewer.
+            cplan.captured = Date()
+            let id = request.uniqueID
+            let stackID = plan.shotID
+            let processor = PhotoCaptureProcessor(
+                plan: cplan,
+                willCapture: {},
+                thumbnail: { _ in },
+                completion: { [weak self] message, shotID in
+                    if let shotID {
+                        Diag.log(.save, "saved ProRAW \(shotID.uuidString.prefix(8)) to compare with stack \(stackID.uuidString.prefix(8))")
+                    } else {
+                        Diag.error(.save, "ProRAW to compare not saved: \(message ?? "no reason")")
+                    }
+                    guard let self else { return }
+                    self.sessionQueue.async { self.inFlight[id] = nil }
+                    DispatchQueue.main.async {
+                        if let shotID, s.autoExport {
+                            Task { @MainActor in
+                                await ShotExporter.autoExport(shotID, store: ShotStore.shared, options: .init(s))
+                            }
+                        }
+                        self.captureFinished()
+                        if shotID == nil, let message { self.toast = "ProRAW to compare: \(message)" }
+                    }
+                })
+            processor.onPhoto = { photo in Diag.log(.capture, clock.comparison(photo.timestamp)) }
+            self.inFlight[id] = processor
+            if let e = PSCatchException({ self.photoOutput.capturePhoto(with: request, delegate: processor) }) {
+                self.inFlight[id] = nil
+                Diag.error(.capture, "stack compare: ProRAW refused \(when) (\(e.name.rawValue): \(e.reason ?? "no reason"))")
+                return false
+            }
+            comparisonFired = true
+            Diag.log(.capture, "stack compare: ProRAW queued \(when)")
+            return true
+        }
         let processor = StackCaptureProcessor(
             plan: plan, frames: plan.stackFrames, requests: requests,
-            fire: { [weak self] request, processor in
+            fire: { [weak self] request, last, processor in
                 guard let self else { return }
                 // On the session queue already for the first; the rest come from the delegate.
                 let shoot = {
                     if let e = PSCatchException({ self.photoOutput.capturePhoto(with: request, delegate: processor) }) {
                         Diag.error(.capture, "stack: bracket refused (\(e.name.rawValue): \(e.reason ?? "no reason"))")
                         if !firstFired { refusedFirst = true } else { processor.bracketRefused() }
+                    } else if last {
+                        // Right behind the last bracket; if refused, retried once the frames are in.
+                        _ = fireComparison("behind the last bracket")
                     }
                     firstFired = true
                 }
@@ -1289,8 +1375,17 @@ final class CameraController: NSObject {
                 self?.lastThumbnail = image
                 self?.lastThumbnailDate = Date()
             },
-            framesDone: { received in
+            framesDone: { [weak self] received in
                 Diag.log(.capture, "stack: camera free after \(received) frames; merging")
+                guard let self, comparison != nil else { return }
+                self.sessionQueue.async {
+                    // Not queued yet (refused behind the brackets, or the stack ended early).
+                    if fireComparison("after the stack's frames") { return }
+                    DispatchQueue.main.async {
+                        self.captureFinished()
+                        self.toast = "Couldn't take the ProRAW to compare"
+                    }
+                }
             },
             completion: { [weak self] message, shotID in
                 guard let self else { return }
@@ -1319,13 +1414,18 @@ final class CameraController: NSObject {
         processor.onRelease = { [weak self] p in
             self?.sessionQueue.async { self?.stacksInFlight[ObjectIdentifier(p)] = nil }
         }
+        processor.onFrame = { photo in clock.frame(photo.timestamp) }
         stacksInFlight[ObjectIdentifier(processor)] = processor
         processor.start()
         if refusedFirst {
             stacksInFlight[ObjectIdentifier(processor)] = nil
             return false
         }
-        DispatchQueue.main.async { self.toast = "Hold still: \(plan.stackFrames) frames" }
+        // The comparison is part of this press: the session waits for it too.
+        if comparison != nil { DispatchQueue.main.async { self.capturesInFlight += 1 } }
+        DispatchQueue.main.async {
+            self.toast = "Hold still: \(plan.stackFrames) frames\(comparison != nil ? " + ProRAW" : "")"
+        }
         return true
     }
 
@@ -1373,6 +1473,7 @@ final class CameraController: NSObject {
         var plan = PhotoPlan()
         plan.fallbackNote = d.fallbackNote
         plan.stackFrames = d.stackFrames
+        plan.compareProRAW = d.compareProRAW
         plan.heif = d.heif
         let photoSettings: AVCapturePhotoSettings
         if let rawType {
@@ -1383,7 +1484,27 @@ final class CameraController: NSObject {
             plan.rawKind = nil
             photoSettings = AVCapturePhotoSettings(format: processedFormat)
         }
+        apply(d, to: photoSettings, settings: s, device: device)
+        return (photoSettings, plan)
+    }
 
+    /// Stacked RAW's comparison: an ordinary ProRAW request (`PhotoPlanner.comparison`), or
+    /// nil if the output offers no ProRAW format right now. Session queue.
+    private func makeComparisonSettings(_ s: CameraSettings, device: AVCaptureDevice) -> AVCapturePhotoSettings? {
+        guard let proRAWType = photoOutput.availableRawPhotoPixelFormatTypes.first(where: { AVCapturePhotoOutput.isAppleProRAWPixelFormat($0) })
+        else { return nil }
+        var caps = PhotoPlanner.Capabilities()
+        caps.hevc = photoOutput.availablePhotoCodecTypes.contains(.hevc)
+        let d = PhotoPlanner.comparison(s, caps: caps)
+        let photoSettings = AVCapturePhotoSettings(rawPixelFormatType: proRAWType)
+        apply(d, to: photoSettings, settings: s, device: device)
+        return photoSettings
+    }
+
+    /// The planner's decision on one request: prioritization, shutter sound, flash,
+    /// dimensions and the quick preview.
+    private func apply(_ d: PhotoDecision, to photoSettings: AVCapturePhotoSettings,
+                       settings s: CameraSettings, device: AVCaptureDevice) {
         let wanted = d.prioritization
         photoSettings.photoQualityPrioritization =
             wanted.rawValue <= photoOutput.maxPhotoQualityPrioritization.rawValue ? wanted : photoOutput.maxPhotoQualityPrioritization
@@ -1414,7 +1535,6 @@ final class CameraController: NSObject {
                 kCVPixelBufferHeightKey as String: 1440,
             ]
         }
-        return (photoSettings, plan)
     }
 
     // MARK: - Tap conversion

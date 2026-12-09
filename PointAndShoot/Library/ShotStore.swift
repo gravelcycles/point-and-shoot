@@ -193,12 +193,13 @@ final class ShotStore {
     func add(original: Data, fileExtension: String, kind: Shot.Kind, capturePreview: Data?,
              recipe: EditRecipe, captured: Date = Date(),
              id: UUID = UUID(), exposureCheck: RawExposureCheck? = nil,
-             stackFrames: Int? = nil) async throws -> Shot {
+             stackFrames: Int? = nil, compareOf: UUID? = nil) async throws -> Shot {
         var shot = Shot(id: id, captured: captured, kind: kind, original: "original.\(fileExtension)")
         shot.added = Date()
         shot.rawClipped = exposureCheck?.clipped
         shot.rawStopsUnder = exposureCheck?.medianStopsUnder
         shot.stackFrames = stackFrames
+        shot.compareOf = compareOf
         // A grade made with older film math (an imported archive, a Default Grade) moves to
         // today's, looking the same (`FilmMigration`).
         let recipe = FilmMigration.migrate(recipe, developsFromRAW: kind != .processed && recipe.useRAW).recipe
@@ -229,7 +230,8 @@ final class ShotStore {
         trash.removeAll { $0.id == id }
         shots.insert(shot, at: 0)
         shots.sort { $0.captured > $1.captured }
-        Diag.log(.save, "stored \(id.uuidString.prefix(8)) \(kind.rawValue) \(original.count / 1024) KB")
+        Diag.log(.save, "stored \(id.uuidString.prefix(8)) \(kind.rawValue) \(original.count / 1024) KB"
+                 + (compareOf.map { " (ProRAW to compare with stack \($0.uuidString.prefix(8)))" } ?? ""))
         develop(id)
         return shot
     }

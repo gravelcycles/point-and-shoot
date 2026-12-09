@@ -243,6 +243,12 @@ final class ControlHitTargetTests: XCTestCase {
         stack.switches.firstMatch.exists ? stack.switches.firstMatch.tap() : stack.tap()
         XCTAssertTrue(app.segmentedControls["settings.rawStackFrames"].waitForExistence(timeout: 3)
                       || app.otherElements["settings.rawStackFrames"].exists, "No frame count once on")
+        // …and the ProRAW comparison, on by default (UI tests run as a phone with ProRAW).
+        let compare = app.switches["settings.rawStackCompare"]
+        swipes = 0
+        while !compare.isHittable && swipes < 4 { app.swipeUp(); swipes += 1 }
+        XCTAssertTrue(compare.waitForExistence(timeout: 3), "No 'Also shoot ProRAW to compare' switch")
+        XCTAssertEqual(compare.value as? String, "1", "The comparison is on by default")
     }
 
     /// The silent-shutter option exists and can be turned on.

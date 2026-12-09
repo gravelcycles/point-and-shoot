@@ -9,6 +9,8 @@ import AVFoundation
 /// - Bayer RAW is never requested while zoomed (crashed on device, #18): ProRAW stands in.
 /// - Bayer RAW always uses `.speed` and 12 MP dimensions.
 /// - Bursts never use RAW or flash.
+/// - With ProRAW on in the output only for Stacked RAW's comparison, Bayer-mode shots stay
+///   Bayer: the RAW is always picked here, never inferred from what the output offers.
 struct PhotoDecision: Equatable {
     enum RAW: Equatable { case none, bayer, proRAW }
 
@@ -22,6 +24,9 @@ struct PhotoDecision: Equatable {
     var fallbackNote: String?
     /// Frames to stack (Bayer RAW, one exposure, merged into one DNG); 0 = a single frame.
     var stackFrames = 0
+    /// After the stack's frames, one ordinary ProRAW of the same moment, saved as its own
+    /// shot to compare (`CameraSettings.stackComparesProRAW`; its settings: `comparison`).
+    var compareProRAW = false
 }
 
 /// How many frames a stacked photo can merge.
@@ -65,6 +70,14 @@ enum PhotoPlanner {
                 d.prioritization = .speed
                 d.standardDimensions = true
                 d.flash = false
+                d.compareProRAW = s.stackComparesProRAW && caps.proRAW
+                return d
+            }
+            // No brackets while ProRAW is on in the output for the comparison: the ProRAW is
+            // still the moment, so it's the shot (rather than one noisy Bayer frame).
+            if s.stackComparesProRAW && caps.proRAW && caps.bayerRAW && !caps.zoomed && !flashWanted {
+                d = comparison(s, caps: caps)
+                d.fallbackNote = "No brackets with ProRAW on: saved the ProRAW only, not stacked"
                 return d
             }
             let why = flashWanted ? "Flash is on" : caps.zoomed ? "Zoomed in (stacking needs 1×)"
@@ -102,6 +115,18 @@ enum PhotoPlanner {
             d.standardDimensions = burst || s.resolution == .standard
         }
         d.flash = !burst && caps.flash && s.flash != .off
+        return d
+    }
+
+    /// The ProRAW a stacked press adds to compare: what an ordinary ProRAW shot asks for
+    /// (`.quality`, the chosen resolution), never flash (a stack only runs without it).
+    static func comparison(_ s: CameraSettings, caps: Capabilities) -> PhotoDecision {
+        var d = PhotoDecision()
+        d.heif = caps.hevc
+        d.raw = .proRAW
+        d.prioritization = .quality
+        d.standardDimensions = s.resolution == .standard
+        d.flash = false
         return d
     }
 }

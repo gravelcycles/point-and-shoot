@@ -124,6 +124,11 @@ Responsive capture and zero shutter lag are turned on wherever the hardware supp
   16 Bayer RAW frames at one exposure, aligned and merged into one cleaner RAW (8 frames ≈
   1½ stops less noise) that edits like any other. Hold still for a moment; it needs 1× and
   no flash, and says so when it takes a single frame instead. The viewer shows "RAW ×8".
+  On an iPhone Pro, **Also shoot ProRAW to compare** (on by default while it's
+  experimental) saves an ordinary ProRAW of the same moment right after the frames, as its
+  own photo just before the stack, marked "ProRAW (compare)": swipe between the two to set
+  the stack against Apple's own multi-frame merge. If the phone won't bracket with ProRAW
+  on, the press keeps the ProRAW and says so.
 - **Tap** to focus and meter. **Hold** to lock AE/AF. **Pinch** to zoom.
 - **Drag up/down on the viewfinder** for exposure compensation in ⅓-stop clicks, with a
   sun slider.
