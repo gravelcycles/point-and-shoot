@@ -46,7 +46,8 @@ enum EditorExtra: String, CaseIterable, Identifiable {
         case .dehaze: "Dehaze"
         // Stored as "masks" (hidden ids in Preferences): the Subject mask was dropped.
         case .masks: "Sky"
-        case .localTone: "Local Tone & Apple Tone"
+        // Stored as "localTone" (hidden ids in Preferences): Local Tone's slider was dropped.
+        case .localTone: "Apple Tone"
         }
     }
 
@@ -60,7 +61,7 @@ enum EditorExtra: String, CaseIterable, Identifiable {
         case .curve: "Tone: a four-point curve for highlights, lights, darks and shadows."
         case .dehaze: "Texture: cut through haze, or add a soft one."
         case .masks: "Tone: darken or brighten just the sky, and change its colour."
-        case .localTone: "Looks tool, under the looks strip: dodge and burn the light (lift the shade, hold the sky), and for film looks on a RAW, print Apple's own rendering, as the viewfinder shows it."
+        case .localTone: "Looks tool, under the looks strip (RAW photos): how much of the iPhone's own local tone mapping the photo gets, lifting shade and holding skies as the viewfinder shows them."
         }
     }
 
@@ -197,12 +198,8 @@ struct EditorView: View {
                 tabs.append(EditorSubTab(id: "sky", name: "Sky",
                                          controls: [.slider(adj("skyExposure")), .slider(adj("skySaturation"))]))
             }
-            // A film look develops its own way and ignores these, unless Apple Tone is on.
-            if session.hasRAW && (!isFilm || session.recipe.printsAppleRender) {
-                tabs.append(EditorSubTab(id: "raw", name: "RAW", controls: [
-                    .slider(adj("rawLTM")), .slider(adj("rawBoost")),
-                ]))
-            }
+            // Tone → RAW (Apple Local Tone, Film Contrast) is gone: Apple Tone under the looks
+            // strip took its place (the owner: "remove the other RAW feature we had").
             return tabs
         case .color:
             var tabs = [
@@ -585,7 +582,7 @@ struct EditorView: View {
     private func controlView(_ control: EditorControl) -> some View {
         switch control {
         case .slider(let a):
-            let rawOnly = ["rawLTM", "rawBoost", "rawNR"].contains(a.id)
+            let rawOnly = a.id == "rawNR"
             let off = rawOnly && !session.developsFromRAW
             GradeSlider(adjustment: a,
                         value: Binding(get: { session.recipe[keyPath: a.keyPath] },
@@ -599,7 +596,8 @@ struct EditorView: View {
                                            session.recipe = r
                                        }),
                         defaultValue: defaultValue(a),
-                        onBegin: pushUndo)
+                        onBegin: pushUndo,
+                        identifier: a.id == "appleTone" ? "editor.appleTone" : nil)
                 .disabled(off)
                 .opacity(off ? 0.35 : 1)
         case .toggle(let id, let name, let keyPath):
@@ -661,14 +659,17 @@ struct EditorView: View {
         .accessibilityLabel("Look set: \(current?.name ?? "All looks")")
     }
 
-    /// Local Tone (and, for a film look on a RAW, Apple Tone) under the looks strip (the
-    /// owner: "show local tone under the looks editing tab"): how the light is developed
-    /// before the look prints it, so it stays as the look changes. Hidden with Preferences →
-    /// Editor Controls → Local Tone & Apple Tone.
+    /// Apple Tone under the looks strip, on a RAW (the owner: "put this apple tone slider in
+    /// the main looks page"): how much of Apple's local tone mapping the photo gets. Under a
+    /// film look it's the gain map's strength (`appleToneSlider`; a classic Apple Tone edit
+    /// shows 100, labelled Classic, until the slider moves); on Original it's Apple's own
+    /// local tone mapping in the develop (`rawLocalTone`). It stays as the look changes.
+    /// Hidden with Preferences → Editor Controls → Apple Tone. (Local Tone, our own dodge
+    /// and burn, left the editor; older grades with it still render so.)
     private var localToneControls: [EditorControl] {
-        guard shows(.localTone) else { return [] }
-        return [.slider(adj("localTone"))]
-            + (isFilm && session.hasRAW ? [.toggle(id: "appleTone", name: "Apple Tone", keyPath: \.appleToneValue)] : [])
+        guard shows(.localTone), session.hasRAW else { return [] }
+        if !isFilm { return [.slider(Adjustment.appleToneOriginal)] }
+        return [.slider(session.recipe.printsAppleRender ? Adjustment.appleToneClassic : adj("appleTone"))]
     }
 
     private var looksPanel: some View {
@@ -704,10 +705,10 @@ struct EditorView: View {
                     }
                     .buttonStyle(PressScaleStyle())
                     .accessibilityIdentifier("editor.looks.info")
-                    .accessibilityLabel("About Local Tone")
+                    .accessibilityLabel("About Apple Tone")
                     // Its own anchor (one presentation per view).
                     .sheet(isPresented: $showControlHelp) {
-                        ControlHelpSheet(title: "Local Tone", tabID: "local",
+                        ControlHelpSheet(title: "Apple Tone", tabID: "local",
                                          controls: controls.map(\.help), isFilm: isFilm)
                     }
                 }
@@ -903,6 +904,9 @@ struct EditorView: View {
         if adj.id == "grain" && session.recipe.film != nil { return FilmRecipe.defaultGrain }
         switch adj.id {
         case "rawNR", "rawLTM", "rawBoost": return session.rawDefault(adj.id) ?? EditRecipe()[keyPath: adj.keyPath]
+        // Original's Apple Tone is Apple's own local tone mapping: the camera's amount.
+        case "appleTone" where session.recipe.film == nil:
+            return session.rawDefault("rawLTM") ?? EditRecipe()[keyPath: adj.keyPath]
         default: return EditRecipe()[keyPath: adj.keyPath]
         }
     }
@@ -916,6 +920,8 @@ struct GradeSlider: View {
     @Binding var value: Double
     let defaultValue: Double
     var onBegin: () -> Void = {}
+    /// The accessibility identifier, when not `editor.slider.<id>`.
+    var identifier: String? = nil
 
     @State private var dragStart: Double?
     /// True while a drag is in progress; SwiftUI resets it even when the drag is cancelled
@@ -1001,7 +1007,7 @@ struct GradeSlider: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(adjustment.name)
         .accessibilityValue(label)
-        .accessibilityIdentifier("editor.slider.\(adjustment.id)")
+        .accessibilityIdentifier(identifier ?? "editor.slider.\(adjustment.id)")
         .accessibilityAdjustableAction { direction in
             let step = (range.upperBound - range.lowerBound) / 50
             onBegin()

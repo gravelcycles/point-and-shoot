@@ -63,15 +63,22 @@ struct EditRecipe: Codable, Equatable {
     var highlightRecovery: Double?
     /// Local Tone, 0…100: dodging and burning (dark areas lifted, bright ones held back,
     /// region by region, fine detail untouched; `ExtraGrades.localTone`). Every look.
-    /// nil = 0, so older edits decode and render unchanged.
+    /// nil = 0, so older edits decode and render unchanged. Its slider left the editor
+    /// (2026-12, the owner: "let's also remove our own local tone"): grades that used it
+    /// still render so, until a look change or a reset clears it.
     var localTone: Double?
-    /// Apple Tone (film looks, RAW only): develop the RAW with Apple's own rendering (its
-    /// local tone mapping and tone curve: the RAW tab's two sliders), undo Apple's average
-    /// curve and print that on the film, exactly as the viewfinder does with the live video.
-    /// So the photo keeps what Apple's local tone mapping does to a scene (faces lifted out of
-    /// shade, skies held), as the viewfinder shows it. nil = off: the plain scene-light develop.
-    /// Kept when the look changes, like the RAW tab's settings.
+    /// The classic Apple Tone switch (film looks, RAW only): develop the RAW with Apple's own
+    /// rendering (its local tone mapping and tone curve: `rawLocalTone`, `rawBoost`), undo
+    /// Apple's average curve and print that on the film, as the viewfinder does with the live
+    /// video. Superseded by `appleToneStrength`; edits that have it on and no strength keep
+    /// rendering exactly so (`printsAppleRender`), and moving the Apple Tone slider moves
+    /// them to the strength (it clears this).
     var appleTone: Bool?
+    /// Apple Tone, 0…100 (film looks on a RAW): how much of Apple's local tone mapping the
+    /// plain develop gets, as a gain map measured from the RAW (`AppleToneMap`): faces lifted
+    /// out of shade and skies held, as the viewfinder shows them, without Apple's tone curve,
+    /// colour or brightness. nil = 0: the plain develop. Kept when the look changes.
+    var appleToneStrength: Double?
     var vignette: Double = 0
     var mono: Bool = false
     var look: String?
@@ -148,6 +155,10 @@ struct EditRecipe: Codable, Equatable {
             parts.append("engine \(film?.renderEngine ?? 1)")
         } else {
             parts.append(String(format: "exposure %+.2f EV", exposure / 50))
+        }
+        if film != nil {
+            if printsAppleRender { parts.append("Apple Tone classic") }
+            else if appleToneStrengthValue > 0 { parts.append(String(format: "Apple Tone %.0f", appleToneStrengthValue)) }
         }
         parts.append(useRAW ? String(format: "RAW NR %.0f", rawNoiseReduction) : "processed")
         return parts.joined(separator: ", ")
@@ -247,10 +258,29 @@ struct EditRecipe: Codable, Equatable {
         get { appleTone ?? false }
         set { appleTone = newValue ? true : nil }
     }
-    /// The film look prints Apple's rendering of the RAW (Apple Tone on), not plain scene
-    /// light: the RAW develops with Apple's tone settings and goes in display-referred.
-    /// Needs engine 2's measured un-render (engine 1's guessed one never saw a RAW).
-    var printsAppleRender: Bool { appleTone == true && (film?.renderEngine ?? 0) >= 2 }
+    /// The classic Apple Tone: the film look prints Apple's rendering of the RAW, not plain
+    /// scene light: the RAW develops with Apple's tone settings and goes in display-referred.
+    /// Needs engine 2's measured un-render (engine 1's guessed one never saw a RAW). Only for
+    /// edits made with the switch (no strength set).
+    var printsAppleRender: Bool { appleTone == true && appleToneStrength == nil && (film?.renderEngine ?? 0) >= 2 }
+
+    var appleToneStrengthValue: Double {
+        get { appleToneStrength ?? 0 }
+        set { appleToneStrength = newValue <= 0 ? nil : min(newValue, 100) }
+    }
+    /// The film look's develop gets Apple's local tone mapping as a gain map
+    /// (`AppleToneMap`), at `appleToneStrength`.
+    var usesAppleToneMap: Bool { film != nil && !printsAppleRender && appleToneStrengthValue > 0 }
+    /// The Apple Tone slider under a film look. A classic Apple Tone edit shows 100 (Apple's
+    /// full local tone mapping, the nearest the new model has); moving the slider moves it to
+    /// the new model: the strength is set and the classic switch cleared.
+    var appleToneSlider: Double {
+        get { printsAppleRender ? 100 : appleToneStrengthValue }
+        set {
+            appleTone = nil
+            appleToneStrengthValue = newValue
+        }
+    }
 
     var dehazeValue: Double {
         get { dehaze ?? 0 }
@@ -449,9 +479,10 @@ struct EditRecipe: Codable, Equatable {
         rawFilmExposure = keep.rawFilmExposure
         // How the RAW is developed, like the settings above: it stays as the look changes.
         appleTone = keep.appleTone
-        // Local Tone sits under the looks strip: it's the light the look prints, so trying
+        // Apple Tone sits under the looks strip: it's the light the look prints, so trying
         // another look keeps it.
-        localTone = keep.localTone
+        appleToneStrength = keep.appleToneStrength
+        // Local Tone has no slider any more (like Subject): a look change or a reset clears it.
     }
 }
 
@@ -637,7 +668,8 @@ struct Adjustment: Identifiable {
         .init(id: "halationColor", name: "Halation Colour", range: -100...100, keyPath: \.filmHalationColor),
     ]
 
-    /// Colour grading, tone curve, dehaze, Local Tone, Highlight Recovery and the sky mask.
+    /// Colour grading, tone curve, dehaze, Apple Tone (film looks), Highlight Recovery and
+    /// the sky mask.
     static let extras: [Adjustment] = [
         .init(id: "gradeShadowHue", name: "Shadows Hue", range: 0...360, keyPath: \.gradeShadowHueValue, format: Adjustment.degrees),
         .init(id: "gradeShadowAmount", name: "Shadows Tint", range: 0...100, keyPath: \.gradeShadowAmountValue),
@@ -650,16 +682,23 @@ struct Adjustment: Identifiable {
         .init(id: "curveDarks", name: "Curve Darks", range: -100...100, keyPath: \.curveDarksValue),
         .init(id: "curveShadows", name: "Curve Shadows", range: -100...100, keyPath: \.curveShadowsValue),
         .init(id: "dehaze", name: "Dehaze", range: -100...100, keyPath: \.dehazeValue),
-        .init(id: "localTone", name: "Local Tone", range: 0...100, keyPath: \.localToneValue),
+        .init(id: "appleTone", name: "Apple Tone", range: 0...100, keyPath: \.appleToneSlider),
         .init(id: "highlightRecovery", name: "Highlight Recovery", range: 0...100, keyPath: \.highlightRecoveryValue),
         .init(id: "skyExposure", name: "Sky Exposure", range: -100...100, keyPath: \.skyExposureValue, format: Adjustment.stops),
         .init(id: "skySaturation", name: "Sky Saturation", range: -100...100, keyPath: \.skySaturationValue),
     ]
 
+    /// Apple Tone on Original: Apple's own local tone mapping in the RAW develop
+    /// (`rawLocalTone`; its default is the camera's). Same id as the film one (one ⓘ entry).
+    static let appleToneOriginal = Adjustment(id: "appleTone", name: "Apple Tone", range: 0...100, keyPath: \.rawLocalTone)
+    /// A classic Apple Tone edit (`printsAppleRender`): the film slider, labelled so.
+    static let appleToneClassic = Adjustment(id: "appleTone", name: "Apple Tone · Classic", range: 0...100, keyPath: \.appleToneSlider)
+
+    /// The RAW develop's own settings. Tone → RAW (Apple Local Tone, Film Contrast) left the
+    /// editor in 2026-12: `rawLocalTone` is Original's Apple Tone, `rawBoost` stays at the
+    /// camera's default; older edits keep their values and render as before.
     static let raw: [Adjustment] = [
         .init(id: "rawNR", name: "Noise Reduction", range: 0...100, keyPath: \.rawNoiseReduction),
-        .init(id: "rawLTM", name: "Apple Local Tone", range: 0...100, keyPath: \.rawLocalTone),
-        .init(id: "rawBoost", name: "Film Contrast", range: 0...100, keyPath: \.rawBoost),
         .init(id: "exposure", name: "Exposure", range: -300...300, keyPath: \.exposure, format: Adjustment.stops),
         .init(id: "warmth", name: "Temperature", range: -100...100, keyPath: \.warmth),
         .init(id: "tint", name: "Tint", range: -100...100, keyPath: \.tint),

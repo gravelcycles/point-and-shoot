@@ -45,7 +45,7 @@ enum EditPipeline {
 
     /// A RAW edit's exposure (slider, plus a film look's develop exposure): the part the
     /// develop takes, and what's left to apply to its output.
-    /// Under Apple Tone the develop is Apple's own, at its own brightness: no film develop
+    /// Under the classic Apple Tone the develop is Apple's own, at its own brightness: no film develop
     /// exposure (the viewfinder's correction is added in `configure`).
     /// Highlight Recovery and Sky Exposure keep `recoveryHeadroom` stops out of the develop
     /// (the plain scene-light develop is SDR: nothing above its white reaches the film), so a
@@ -61,7 +61,7 @@ enum EditPipeline {
     static let recoveryHeadroom = 3.0
 
     static func configure(_ raw: CIRAWFilter, recipe r: EditRecipe, defaults d: RAWDefaults) {
-        // Under a film look, plus the film's develop exposure (`rawFilmExposure`); under Apple
+        // Under a film look, plus the film's develop exposure (`rawFilmExposure`); under the classic Apple
         // Tone, the viewfinder's correction for the scene instead.
         let appleBias = r.printsAppleRender ? appleToneExposure(properties: raw.properties) : 0
         raw.exposure = Float(min(max(rawExposureSplit(r).develop + appleBias, -rawExposureLimit), rawExposureLimit))
@@ -69,7 +69,7 @@ enum EditPipeline {
         raw.neutralTint = max(-150, min(150, d.tint + Float(r.tint) * 1.2))
         if raw.isLuminanceNoiseReductionSupported { raw.luminanceNoiseReductionAmount = Float(r.rawNoiseReduction / 100) }
         if r.printsAppleRender {
-            // Apple Tone: Apple's own rendering (the RAW tab's local tone mapping and tone
+            // Classic Apple Tone: Apple's own rendering (the recipe's local tone mapping and tone
             // curve), which the film then un-renders like the viewfinder's video. Still no
             // sharpening, SDR, and film-strength noise reduction.
             if raw.isLocalToneMapSupported { raw.localToneMapAmount = Float(r.rawLocalTone / 100) }
@@ -138,15 +138,20 @@ enum EditPipeline {
         if let bias { parts.append(String(format: "bias %+.2f", bias)) }
         parts.append(String(format: "DNG baseline %+.2f", raw.baselineExposure))
         if r.printsAppleRender {
-            parts.append(String(format: "Apple Tone develop %+.2f EV (viewfinder match %+.2f, slider %+.2f), local tone %.0f, boost %.0f",
+            parts.append(String(format: "classic Apple Tone develop %+.2f EV (viewfinder match %+.2f, slider %+.2f), local tone %.0f, boost %.0f",
                                 Double(raw.exposure), appleToneExposure(properties: raw.properties), r.exposure / 50,
                                 r.rawLocalTone, r.rawBoost))
         } else {
             let develop = r.exposure / 50 + (r.film != nil ? r.rawFilmExposure ?? 0 : 0)
             parts.append(String(format: "develop %+.2f EV (film %+.2f, slider %+.2f)", develop,
                                 r.film != nil ? r.rawFilmExposure ?? 0 : 0, r.exposure / 50))
+            if r.film != nil {
+                parts.append(String(format: "Apple Tone %.0f (gain map)", r.appleToneStrengthValue))
+            } else {
+                parts.append(String(format: "Apple Tone %.0f (Apple's local tone map), boost %.0f", r.rawLocalTone, r.rawBoost))
+            }
         }
-        if let local = r.localTone { parts.append(String(format: "Local Tone %.0f", local)) }
+        if let local = r.localTone { parts.append(String(format: "Local Tone %.0f (no longer a control)", local)) }
         if r.recoversHighlights {
             parts.append(String(format: "Highlight Recovery %.0f, Sky Exposure %+.2f (develop headroom %.0f stops)",
                                 r.highlightRecoveryValue, r.skyExposureValue / 50, r.printsAppleRender ? 0 : recoveryHeadroom))
@@ -197,9 +202,21 @@ enum EditPipeline {
     // MARK: Full graph
 
     /// `animateGrain`: move film grain every call (the live viewfinder).
+    /// `appleTone`: the RAW's Apple Tone gain map (`AppleToneMap.gain`), in `base`'s frame
+    /// (the develop before rotation and crop). Used only under a film look on its plain RAW
+    /// develop with a strength above 0 (`EditRecipe.usesAppleToneMap`); never in the live
+    /// viewfinder, which already shows Apple's local tone mapping.
     static func apply(_ r: EditRecipe, to base: CIImage, developedFromRAW: Bool, applyCrop: Bool = true,
-                      animateGrain: Bool = false) -> CIImage {
-        var image = orient(base, recipe: r)
+                      animateGrain: Bool = false, appleTone: CIImage? = nil) -> CIImage {
+        // Apple Tone: Apple's local tone mapping as a gain on the scene light, before the
+        // geometry (the map is measured on the unrotated develop, so it follows rotation,
+        // flip, straighten and crop exactly), before Local Tone and the film, which prints it
+        // as exposure. At 0 nothing is added to the graph.
+        var source = base
+        if let appleTone, developedFromRAW, r.usesAppleToneMap {
+            source = AppleToneMap.apply(appleTone, to: base, strength: r.appleToneStrengthValue / 100)
+        }
+        var image = orient(source, recipe: r)
         if applyCrop && r.crop != CGRect(x: 0, y: 0, width: 1, height: 1) {
             image = crop(image, to: r.crop)
         }

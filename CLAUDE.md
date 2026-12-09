@@ -219,6 +219,8 @@ PointAndShoot/                    app target (synchronized folder: new files aut
   Editor/EditRecipe.swift         Codable recipe, Adjustment lists, Looks, ColorBand, CropAspect
   Editor/ColorMixer.swift         8-band HSL → cached 32³ color cube
   Editor/ExtraGrades.swift        colour grading + parametric curve (one cube), dehaze, sky/subject masks
+  Editor/AppleToneMap.swift       Apple Tone's gain map math (Foundation only) — unit-tested;
+                                  +Image: building it from a RAW, the per-shot cache, applying it
   Editor/RecipeBaker.swift        applies a recipe to a library asset (capture Looks; film looks from the DNG)
   Editor/FilmModel.swift          Print look math: film curves, LUT builders (Foundation only, testable anywhere)
   Editor/FilmStock+Stocks.swift   GENERATED film stocks: Print + every look (from scripts/*.json)
@@ -1084,10 +1086,10 @@ CLOUD_BUILD.md                    browser-only TestFlight setup for the owner
   - Import RAW Photos (system picker, no permission) and Import Archive in Preferences →
     General.
 - **Editor:**
-  - Tools: Looks (15 plus Original, in named sets; Local Tone and Apple Tone under the
+  - Tools: Looks (15 plus Original, in named sets; the Apple Tone slider under the
     strip) · Tone (Exposure ±6 stops, Contrast +
     Pivot under film looks / + Fade otherwise, Shadow/Highlight, Whites/Blacks, Fade (film),
-    RAW) · Color (Balance, Saturation + B&W, Crossover, Mixer) · Texture (Grain amount 0–200
+    Highlight Recovery (film)) · Color (Balance, Saturation + B&W, Crossover, Mixer) · Texture (Grain amount 0–200
     = up to 4× the look's + Grain Size 0.25–3×, Halation, Detail, Vignette, Noise) · Crop.
     Ranges follow Chromagraph's (the owner's screenshots, 2026-11-19); film engine 5 has
     the tone details.
@@ -1137,8 +1139,9 @@ CLOUD_BUILD.md                    browser-only TestFlight setup for the owner
       - It's a `FilmControls` field that is 0 when off: no engine. It's mirrored in
         `filmmodel.py` and covered by parity (`ctl7`, `ctl7b`). The monotonic test covers
         it with every tone extreme.
-      - Apple Tone gets the shoulder but no headroom: Apple's render has its own highlight
-        roll-off.
+      - Apple Tone (the strength, a gain on the plain develop) keeps the headroom like any
+        film photo. The classic Apple Tone switch gets the shoulder but no headroom: Apple's
+        render has its own highlight roll-off.
     - **Sky Exposure under film looks acts before the film** (`EditPipeline.filmSkyMask`), like
       a graduated ND, so the film renders the darkened sky's clouds below its white.
       - The mask comes from the film's own rendering of the photo at quarter size (no grain
@@ -1150,41 +1153,61 @@ CLOUD_BUILD.md                    browser-only TestFlight setup for the owner
         instead of getting its color back".
       - This changed how film photos edited with Sky Exposure in the two days after #61
         render.
-    - **Local Tone and Apple Tone** (in the Looks tool, under the looks strip, the owner:
-      "show local tone under the looks editing tab"; was Tone → Local Tone;
-      `EditorExtra.localTone` hides both; the row's ⓘ shows the `local` help). The
-      owner noticed the viewfinder under Phromagraph looked better than the saved photo:
-      the face lifted out of a hat's shade, clouds in the sky. That's Apple's local tone
-      mapping, baked into the live video, which engine 2's un-render can't undo (it removes
-      only Apple's *average* curve). The flat RAW develop has none. "can we actually make
-      this as a toggle for each look?"
-      - **Apple Tone** (`EditRecipe.appleTone`, film looks with a RAW, engine ≥ 2;
-        `printsAppleRender`). The RAW develops with Apple's rendering: the RAW tab's Apple
-        Local Tone and Film Contrast, which are otherwise hidden under film looks because
-        they do nothing there. It goes in as `.displayReferred`, un-rendered like the
-        viewfinder. engine 2's tables were measured on exactly this (CIRAWFilter's default
-        render of ProRAWs), so they fit it better than the video they stand in for.
-        - Exposure: no film develop exposure. Instead the develop gets
-          `ViewfinderMatch.correction` for the RAW's own EXIF EV100
-          (`EditPipeline.appleToneExposure`): −0.2 EV, darker on bright days. So the photo
-          is as bright as the viewfinder was, and it still comes from the RAW alone.
-        - Kept when the look changes (`resetTone`), like the RAW settings.
-        - Bayer DNGs get much less of it: one frame, no Smart HDR.
-      - **Local Tone** (`EditRecipe.localTone`, 0…100, every look; `ExtraGrades.localTone`)
-        is our own dodge and burn, on the light before any tone (scene light on a film
-        look's plain develop, so the film prints it as exposure):
-        - Region brightness = luminance^0.25, blurred at 60 and 15 ‰ of the long side and
-          averaged, so halos stay narrow.
-        - Gain = (picture's average / region)^(0.6 × amount), ×0.45 on display-referred
-          input, capped at ±2.5 stops.
-        - Built from stock filters only: CIGammaAdjust with a negative power, CIAreaAverage,
-          CIMultiplyCompositing. `testLocalToneDodgesAndBurns` checks the GPU output
-          against `localToneGain`.
-        - Not in the live viewfinder (`animateGrain`), which already shows Apple's version
-          and shouldn't pay for two wide blurs a frame.
-        - Kept when the look changes (`resetTone`), like Apple Tone: it sits under the
-          looks strip, so trying looks mustn't reset it.
-        - Untuned: the owner tests it on device. Watch for glows along hard edges.
+    - **Apple Tone** (in the Looks tool, under the looks strip, on a RAW; `EditorExtra.localTone`
+      (stored id kept) hides it; the row's ⓘ shows the `local` help; slider id
+      `editor.appleTone`). The owner noticed the viewfinder under Phromagraph looked better
+      than the saved photo: the face lifted out of a hat's shade, clouds in the sky. That's
+      Apple's local tone mapping, baked into the live video, which engine 2's un-render can't
+      undo (it removes only Apple's *average* curve). The flat RAW develop has none.
+      - **Film looks: a 0…100 strength** (`EditRecipe.appleToneStrength`, nil = 0;
+        `usesAppleToneMap`; `AppleToneMap`, AppleToneMap+Image.swift). It borrows *only*
+        Apple's local tone mapping, as a gain map measured from the RAW:
+        - Two develops at 640 px long side, identical except `localToneMapAmount` (the
+          camera's own vs 0; the rest at the camera's defaults, SDR, no sharpening). Each
+          one's luminance goes to scene light through engine 2's un-render curve (the same
+          curve for both, so Apple's global curve cancels): map = log2(scene on / scene off).
+        - Smoothed (Gaussian σ 3 ‰ of the long side), its median subtracted (regions move
+          relative to each other; overall brightness stays with the film's natural develop
+          exposure), clamped to ±3 stops. A floor of 0.002 scene light keeps black noise out.
+        - Applied on the plain scene-light develop, before `EditPipeline.orient` (the map is
+          measured on the unrotated develop, so it follows rotation, flip, straighten and crop),
+          before Local Tone and the film: develop × 2^(map × strength/100) (`AppleToneMap.apply`:
+          the map upsampled, `CIGammaAdjust` power = strength, `CIMultiplyCompositing`). 0 adds
+          nothing to the graph: exactly the plain develop. Not in the live viewfinder (it
+          already shows Apple's version).
+        - Cached per shot: memory (4 maps) and `appletone.map` in the shot's folder (UInt16 over
+          ±3 stops; keyed by the original's size and date, so a replaced RAW rebuilds it; not
+          archived). Built off the main thread by `ShotRenderer.render` and
+          `EditSession.loadAppleToneMap` (the preview renders without it until it arrives).
+        - Diagnostics: "Apple Tone map …: built in N ms (w×h), p5 …, p95 … stops"; the develop
+          report and `developSummary` carry the strength.
+        - Untuned: Apple's LTM at its default amount is the 100 point. The map is computed
+          from the camera's own develop, so it doesn't follow the edit's exposure or white
+          balance (it's the rendering the viewfinder showed).
+      - **Original: Apple's own local tone mapping** (`rawLocalTone`, `Adjustment.appleToneOriginal`,
+        default and detent the camera's amount). `rawBoost` stays at the camera's default
+        with no control.
+      - **Why the old model misbehaved** (the owner: "i don't get how apple tone and local tone
+        work together", "the RAW apple tone slider seems to be doing a lot more than scaling
+        between turning apple tone on or off"). The classic Apple Tone was a switch that printed
+        Apple's *whole* rendering (`printsAppleRender`: the RAW developed with `rawLocalTone`
+        and `rawBoost`, fed in `.displayReferred`, with `ViewfinderMatch.correction` as its
+        exposure). engine 2's un-render was measured at Apple's defaults, so the RAW tab's
+        Apple Local Tone and Film Contrast sliders changed contrast, saturation and brightness
+        as well as the local adaptation, and LTM 0 wasn't Apple Tone off.
+      - **Classic edits keep their path** (2026-12): `appleTone == true` with no strength still
+        renders exactly as before (`printsAppleRender` checks `appleToneStrength == nil`), with
+        no UI for its two sliders. The slider shows 100, labelled "Apple Tone · Classic"
+        (`appleToneSlider`, `Adjustment.appleToneClassic`); moving it (or double-tapping it to
+        0) sets the strength and clears `appleTone`. Kept on a look change (`resetTone`).
+      - **Removed controls** (2026-12, the owner: "let's also remove our own local tone, put this
+        apple tone slider in the main looks page to replace it and remove the other RAW feature
+        we had"): **Local Tone** (`EditRecipe.localTone`, `ExtraGrades.localTone`, our dodge and
+        burn: luminance^0.25 blurred at 60 + 15 ‰, gain (average / region)^(0.6 × amount),
+        ±2.5 stops) and **Tone → RAW** (Apple Local Tone `rawLTM`, Film Contrast `rawBoost`).
+        Their recipe fields still decode and render, so older edits look the same; Local Tone
+        is cleared by a look change or a reset, like Subject. No ⓘ entries
+        (`testEveryControlIsExplained` checks they're gone).
   - Each tool has
     sub-tab pills and labelled `GradeSlider`s: a default mark and detent, double-tap to
     reset, one undo step per drag.
@@ -1453,6 +1476,17 @@ to be wrong.
     whole frame, the viewfinder shows the 0.5 picture, and dashed outlines labelled 1× and 2
     mark where the narrower photos land (`AllLensesGuides`, `AllLenses.guides`). Exposure,
     focus and white balance then follow the ultra wide.
+15. ⚠️ **Apple Tone strength (2026-12-09).** On a high-contrast RAW (a face in shade under a
+   bright sky) with Phromagraph: Apple Tone 0, 50 and 100 under the looks strip. 0 is the
+   plain photo; 50 and 100 lift the shade and hold the sky more and more, without changing
+   the overall brightness or the film's colour and contrast. Compare 100 with a photo
+   edited with the old switch (it says "Apple Tone · Classic" and looks as it did until the
+   slider moves) and with the viewfinder. Watch for halos along hard edges (the map is
+   smoothed ~2 px at 640 px). On Original the slider is Apple's own local tone mapping,
+   starting at the camera's mark. Tone → RAW and Local Tone are gone. Send Diagnostics:
+   `Apple Tone map …: built in … ms (…), p5 …, p95 … stops` (once per photo; a "no local
+   tone mapping to borrow" line on a Bayer RAW is worth knowing) and the develop lines'
+   `Apple Tone N (gain map)`.
 
 1. **Launch & preview**
    - The camera permission prompt appears.
@@ -1496,7 +1530,7 @@ to be wrong.
     - Each tool. Swipe gestures feel right. Color mixer: try Blue Luminance with Noir.
     - Save → shows Edited in Photos → reopen restores sliders → Revert works.
     - Save as New Photo; copy/paste between photos.
-    - RAW tab on a RAW/Zero photo.
+    - Apple Tone (under the looks strip) on a RAW photo, on a film look and on Original.
 12. **Capture Looks:** pick one, shoot. The photo is edited in Photos; the editor shows the
     Look selected and lets you remove it.
     - The set menu (stack button, left of the LOOK strip) switches the strip between
@@ -1547,7 +1581,8 @@ to be wrong.
       there is no banding in skies or shadow gradients.
     - Indoors at night, the shot shouldn't look noisy. Fine grain should be visible
       only when you zoom in.
-    - Switch the look back to Original: sharpening and the RAW tab's tone sliders return.
+    - Switch the look back to Original: sharpening returns, and Apple Tone drives Apple's own
+      local tone mapping (starting at the camera's amount).
 16. **Robustness:**
     - Background/foreground while a shot develops; incoming call; low storage.
     - Deny each permission (camera, photos, location) and confirm graceful messages.
