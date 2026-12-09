@@ -1203,6 +1203,9 @@ CLOUD_BUILD.md                    browser-only TestFlight setup for the owner
   up-to-date `main`. Push, wait for the green **Build** check, then merge.
 - **The owner has authorized merging your own PRs once CI is green.** Use merge commits.
   If you stack PRs, retarget each to `main` before merging it.
+- **`main` requires the `build` check** (branch protection, 2026-12-09; branches needn't be
+  up to date, and admins can bypass). So GitHub's auto-merge works: enable it with
+  merge commits and the PR lands when Build goes green. A merge before then is refused.
 - **Verify, don't assume.** A green CI run means it compiles; it doesn't mean it works. Say
   which one you know.
 - Keep `README.md` (user-facing features) and this file updated when behaviour changes.
