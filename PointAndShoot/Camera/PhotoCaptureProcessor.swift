@@ -24,6 +24,10 @@ struct PhotoPlan {
     var compareOf: UUID?
     /// When the shutter was pressed (nil: when the shot is stored).
     var captured: Date?
+    /// Protect highlights: the stops a stack's frames were asked to go under, and what the
+    /// device's limits let them (the DNG's baseline gets the second back).
+    var protectStops = 0
+    var underexposure: Double = 0
 }
 
 /// Writes GPS (and compass heading) into the photo file's own EXIF.

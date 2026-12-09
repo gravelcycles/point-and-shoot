@@ -135,6 +135,8 @@ final class CameraController: NSObject {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.liveExposure = stats
+                // Also measured for Protect highlights' Auto: the badge only with warnings on.
+                guard self.settings.exposureWarnings else { return }
                 let next = self.exposureWarning.next(stats)
                 if next != self.exposureWarning { self.exposureWarning = next }
             }
@@ -307,7 +309,7 @@ final class CameraController: NSObject {
             c.zebraThreshold = s.zebraThreshold
             c.mirrored = front
             c.computeHistogram = !hot && s.showHistogram
-            c.exposureWarnings = s.exposureWarnings
+            c.exposureWarnings = s.exposureWarnings || s.measuresLiveForStack
             c.blink = s.exposureWarnings && blinkHeld
             c.look = viewfinderLook(s)
         }
@@ -1171,6 +1173,12 @@ final class CameraController: NSObject {
                                       liveExposure.clipped * 100, liveExposure.crushed * 100))
         }
         let look = s.startingGrade
+        // Protect highlights: the stops this stack goes under (Auto reads the live view).
+        let protect = stacking ? HighlightProtect.stops(setting: s.rawStackProtect, blown: liveExposure.clipped) : 0
+        if stacking {
+            Diag.log(.capture, String(format: "protect highlights: %@ → %d stops (live view %.2f%% blown)",
+                                      HighlightProtect.label(s.rawStackProtect), protect, liveExposure.clipped * 100))
+        }
         sessionQueue.async {
             guard let device = self.device, self.session.outputs.contains(self.photoOutput) else {
                 DispatchQueue.main.async {
@@ -1182,7 +1190,7 @@ final class CameraController: NSObject {
             if let connection = self.photoOutput.connection(with: .video), connection.isVideoRotationAngleSupported(rotation) {
                 connection.videoRotationAngle = rotation
             }
-            var (avSettings, plan) = self.makePhotoSettings(s, device: device, burst: burst)
+            var (avSettings, plan) = self.makePhotoSettings(s, device: device, burst: burst, protect: protect)
             plan.location = place
             plan.look = look
             if plan.stackFrames > 0 {
@@ -1266,9 +1274,23 @@ final class CameraController: NSObject {
         let sizes = RawStackFrames.brackets(frames: plan.stackFrames, max: limit)
         guard let rawType = photoOutput.availableRawPhotoPixelFormatTypes.first(where: { AVCapturePhotoOutput.isBayerRAWPixelFormat($0) }),
               !sizes.isEmpty else { return false }
-        // Every frame at the same exposure: what the camera (auto or manual) has now.
-        let duration = device.exposureDuration
-        let iso = device.iso
+        // Every frame at the same exposure: what the camera (auto or manual) has now, less
+        // Protect highlights' stops (shutter first, then ISO; the DNG's baseline pays it back).
+        var plan = plan
+        let meteredSeconds = device.exposureDuration.seconds
+        let meteredISO = Double(device.iso)
+        let format = device.activeFormat
+        let shot = HighlightProtect.split(duration: meteredSeconds, iso: meteredISO, stops: Double(plan.protectStops),
+                                          minDuration: format.minExposureDuration.seconds, minISO: Double(format.minISO))
+        plan.underexposure = shot.achieved
+        let duration = plan.protectStops > 0
+            ? CMTime(seconds: shot.duration, preferredTimescale: 1_000_000_000) : device.exposureDuration
+        let iso = plan.protectStops > 0 ? Float(shot.iso) : device.iso
+        if plan.protectStops > 0 {
+            Diag.log(.capture, String(format: "stack: protect highlights %d stops: metered 1/%.0f s ISO %.0f → shot 1/%.0f s ISO %.0f (−%.2f EV)",
+                                      plan.protectStops, meteredSeconds > 0 ? 1 / meteredSeconds : 0, meteredISO,
+                                      shot.duration > 0 ? 1 / shot.duration : 0, shot.iso, shot.achieved))
+        }
         Diag.log(.capture, String(format: "stack: %d frames in brackets %@ (limit %d) at 1/%.0f s, ISO %.0f; ProRAW on output %@, compare %@",
                                   plan.stackFrames, sizes.map(String.init).joined(separator: "+"), limit,
                                   duration.seconds > 0 ? 1 / duration.seconds : 0, iso,
@@ -1424,7 +1446,8 @@ final class CameraController: NSObject {
         // The comparison is part of this press: the session waits for it too.
         if comparison != nil { DispatchQueue.main.async { self.capturesInFlight += 1 } }
         DispatchQueue.main.async {
-            self.toast = "Hold still: \(plan.stackFrames) frames\(comparison != nil ? " + ProRAW" : "")"
+            let protect = plan.underexposure > 0 ? ", " + HighlightProtect.badge(plan.underexposure) : ""
+            self.toast = "Hold still: \(plan.stackFrames) frames\(protect)\(comparison != nil ? " + ProRAW" : "")"
         }
         return true
     }
@@ -1447,7 +1470,7 @@ final class CameraController: NSObject {
     }
 
     private func makePhotoSettings(_ s: CameraSettings, device: AVCaptureDevice,
-                                   burst: Bool = false) -> (AVCapturePhotoSettings, PhotoPlan) {
+                                   burst: Bool = false, protect: Int = 0) -> (AVCapturePhotoSettings, PhotoPlan) {
         // The decisions live in PhotoPlanner (pure, unit-tested); this applies them.
         let rawTypes = photoOutput.availableRawPhotoPixelFormatTypes
         let bayerType = rawTypes.first { AVCapturePhotoOutput.isBayerRAWPixelFormat($0) }
@@ -1459,7 +1482,7 @@ final class CameraController: NSObject {
             flash: device.hasFlash && photoOutput.supportedFlashModes.contains(s.flash.avMode),
             zoomed: device.videoZoomFactor > 1.001,
             bracketMax: photoOutput.maxBracketedCapturePhotoCount)
-        let d = PhotoPlanner.decide(s, burst: burst, caps: caps)
+        let d = PhotoPlanner.decide(s, burst: burst, caps: caps, protect: protect)
         Diag.log(.capture, Self.exposureReport(device))
         Diag.log(.capture, "shot: look \(s.activeLook ?? "-") raw \(d.raw)\(d.stackFrames > 0 ? " stack \(d.stackFrames)" : "") burst \(burst) zoomed \(caps.zoomed) lens \(device.localizedName)\(d.fallbackNote.map { " · " + $0 } ?? "")")
 
@@ -1474,6 +1497,7 @@ final class CameraController: NSObject {
         plan.fallbackNote = d.fallbackNote
         plan.stackFrames = d.stackFrames
         plan.compareProRAW = d.compareProRAW
+        plan.protectStops = d.protectStops
         plan.heif = d.heif
         let photoSettings: AVCapturePhotoSettings
         if let rawType {

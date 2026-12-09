@@ -63,6 +63,9 @@ struct Shot: Codable, Identifiable, Hashable {
     /// The stacked shot this ProRAW was taken next to, to compare (Stacked RAW's "Also shoot
     /// ProRAW to compare"); nil for every other shot. The stack may since be deleted.
     var compareOf: UUID?
+    /// Stops a Protect-highlights stack was shot under (`HighlightProtect`); its DNG's
+    /// baseline exposure carries them back. nil = shot at the metered exposure.
+    var stackUnderexposure: Double?
 
     init(id: UUID = UUID(), captured: Date = Date(), kind: Kind, original: String) {
         self.id = id
@@ -74,16 +77,24 @@ struct Shot: Codable, Identifiable, Hashable {
     var isRAW: Bool { kind != .processed }
     /// The viewer's format badge: "PRORAW (COMPARE)" for a stack's comparison ProRAW,
     /// "RAW ×8" for a stack, else "PRORAW", "RAW" or "HEIF".
+    /// A protected stack adds its stops: "RAW ×16 · −2 EV".
     var badge: String {
         if kind == .proRAW { return compareOf == nil ? "PRORAW" : "PRORAW (COMPARE)" }
-        if let n = stackFrames { return "RAW ×\(n)" }
-        return isRAW ? "RAW" : "HEIF"
+        let base = stackFrames.map { "RAW ×\($0)" } ?? (isRAW ? "RAW" : "HEIF")
+        if let k = stackUnderexposure, k > 0 { return base + " · " + HighlightProtect.badge(k) }
+        return base
     }
     /// The scene's light from the photo's own saved exposure: EV at ISO 100,
     /// log2(N²/t) − log2(ISO/100). nil without exposure metadata.
     var ev100: Double? {
         guard let t = exposureTime, let n = fNumber, let iso, t > 0, n > 0, iso > 0 else { return nil }
         return log2(n * n / t) - log2(Double(iso) / 100)
+    }
+    /// The scene's light as metered: `ev100` less a protected stack's underexposure (its
+    /// EXIF holds the shorter shutter or lower ISO, which reads k stops brighter). What the
+    /// film develop exposure (`filmRAWExposure`) is set from.
+    var sceneEV100: Double? {
+        ev100.map { $0 - (stackUnderexposure ?? 0) }
     }
 
     /// When its 30 days started: taken, added to the library (imports of older RAWs) or put
@@ -108,7 +119,7 @@ struct Shot: Codable, Identifiable, Hashable {
     private enum CodingKeys: String, CodingKey {
         case id, captured, kind, original, keep, trashedAt, exportedAt, revision, added, restoredAt
         case pixelWidth, pixelHeight, lens, focalLength35, exposureTime, fNumber, iso, kelvin, latitude, longitude
-        case rawClipped, rawStopsUnder, stackFrames, compareOf
+        case rawClipped, rawStopsUnder, stackFrames, compareOf, stackUnderexposure
     }
 
     init(from decoder: Decoder) throws {
@@ -137,6 +148,7 @@ struct Shot: Codable, Identifiable, Hashable {
         rawStopsUnder = try c.decodeIfPresent(Double.self, forKey: .rawStopsUnder)
         stackFrames = try c.decodeIfPresent(Int.self, forKey: .stackFrames)
         compareOf = try? c.decodeIfPresent(UUID.self, forKey: .compareOf)
+        stackUnderexposure = try? c.decodeIfPresent(Double.self, forKey: .stackUnderexposure)
     }
 
     /// The viewer's exposure note from the RAW check, when it found something.
@@ -202,7 +214,13 @@ enum ShotRetention {
 
 extension EditRecipe {
     /// `withFilmDevelopExposure` for this shot: its RAW type and its scene light.
+    /// A protected stack's film grade also keeps the develop's highlight headroom
+    /// (`rawHeadroom`), so the SDR develop doesn't clip what the stack protected.
     func withFilmDevelopExposure(for shot: Shot) -> EditRecipe {
-        withFilmDevelopExposure(hasRAW: shot.isRAW, bayer: shot.kind == .bayerRAW, ev100: shot.ev100)
+        var r = withFilmDevelopExposure(hasRAW: shot.isRAW, bayer: shot.kind == .bayerRAW, ev100: shot.sceneEV100)
+        if shot.isRAW, r.useRAW, r.film != nil, (shot.stackUnderexposure ?? 0) > 0, r.rawHeadroom != true {
+            r.rawHeadroom = true
+        }
+        return r
     }
 }

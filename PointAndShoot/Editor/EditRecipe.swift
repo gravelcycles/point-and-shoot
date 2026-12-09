@@ -97,6 +97,10 @@ struct EditRecipe: Codable, Equatable {
     /// from before 2026-11-14 have none (developed ~2 stops dark); photos baked between #22
     /// and #42 carry a per-shot value matched to the viewfinder. Optional so older edits decode.
     var rawFilmExposure: Double?
+    /// The film develop keeps `EditPipeline.recoveryHeadroom` whatever the sliders say: set on
+    /// a Protect-highlights stack (`withFilmDevelopExposure(for:)`), whose RAW holds
+    /// highlights k stops above where a plain develop's white would clip them. nil = no.
+    var rawHeadroom: Bool?
     /// The film looks' RAW develop exposure, from the RAW and its saved camera settings
     /// alone (docs/film-looks.md §5⅞): natural brightness, about where Apple's camera puts
     /// the scene, a touch under ("def not too bright").
@@ -237,7 +241,10 @@ struct EditRecipe: Codable, Equatable {
     /// with Sky Exposure, which darkens the sky before the film. Without it a bright sky is
     /// clipped to colourless white in the develop, and darkening it only gives flat grey (the
     /// owner: "sky just goes grey instead of getting its color back").
-    var recoversHighlights: Bool { film != nil && (highlightRecoveryValue > 0 || skyExposureValue != 0) }
+    /// A protected stack (`rawHeadroom`) always keeps it.
+    var recoversHighlights: Bool {
+        film != nil && (highlightRecoveryValue > 0 || skyExposureValue != 0 || rawHeadroom == true)
+    }
 
     var localToneValue: Double {
         get { localTone ?? 0 }

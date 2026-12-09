@@ -129,6 +129,13 @@ Responsive capture and zero shutter lag are turned on wherever the hardware supp
   own photo just before the stack, marked "ProRAW (compare)": swipe between the two to set
   the stack against Apple's own multi-frame merge. If the phone won't bracket with ProRAW
   on, the press keeps the ProRAW and says so.
+  **Protect highlights** (Auto by default; Off, or a fixed 1, 2 or 3 stops) is for scenes
+  with very bright and very dark parts at once, like a room with a window: every frame is
+  shot darker so the window doesn't blow out, more frames are merged (8 for 1 stop, 16 for
+  2–3) to pay back the noise, and the RAW is marked to develop at normal brightness. Auto
+  picks the stops from how much of the live view is blown out. Film looks keep the
+  highlights' headroom and start with some Highlight Recovery. The viewer shows
+  "RAW ×16 · −2 EV".
 - **Tap** to focus and meter. **Hold** to lock AE/AF. **Pinch** to zoom.
 - **Drag up/down on the viewfinder** for exposure compensation in ⅓-stop clicks, with a
   sun slider.

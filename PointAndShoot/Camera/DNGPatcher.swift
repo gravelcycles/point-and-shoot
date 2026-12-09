@@ -346,4 +346,74 @@ enum DNGPatcher {
         }
         return out
     }
+
+    // MARK: - Baseline exposure
+
+    /// BaselineExposure (tag 50730, SRATIONAL, stops), from any directory; nil when absent.
+    static func baselineExposure(in data: Data) throws -> Double? {
+        let r = try reader(data)
+        for entries in allIFDs(r) {
+            guard let e = entries.first(where: { $0.tag == 50730 }), [5, 10].contains(e.type), e.count >= 1,
+                  let n = r.u32(e.valueOffset), let d = r.u32(e.valueOffset + 4), d != 0 else { continue }
+            let num = e.type == 10 ? Double(Int32(bitPattern: n)) : Double(n)
+            let den = e.type == 10 ? Double(Int32(bitPattern: d)) : Double(d)
+            return num / den
+        }
+        return nil
+    }
+
+    /// A copy of `dng` whose BaselineExposure is `stops` higher (Protect highlights: frames
+    /// shot k stops under develop back at normal brightness in every converter, CIRAWFilter
+    /// included). An existing value is rewritten in place; without one, IFD0 is copied to the
+    /// end of the file with the tag added (directories may sit anywhere; every other offset
+    /// in it is absolute and stays valid) and the header pointed at the copy.
+    static func withBaselineExposure(adding stops: Double, to dng: Data) throws -> Data {
+        guard stops != 0 else { return dng }
+        let r = try reader(dng)
+        var out = Data(dng)     // zero-based
+        func bytes32(_ v: UInt32) -> [UInt8] {
+            (0..<4).map { k in UInt8(truncatingIfNeeded: v >> UInt32(8 * (r.little ? k : 3 - k))) }
+        }
+        func bytes16(_ v: UInt16) -> [UInt8] {
+            r.little ? [UInt8(v & 0xff), UInt8(v >> 8)] : [UInt8(v >> 8), UInt8(v & 0xff)]
+        }
+        /// An SRATIONAL for `value`, in 1/100,000ths.
+        func srational(_ value: Double) throws -> [UInt8] {
+            let n = (value * 100_000).rounded()
+            guard abs(n) < Double(Int32.max) else { throw Failure.unsupported("baseline exposure \(value)") }
+            return bytes32(UInt32(bitPattern: Int32(n))) + bytes32(100_000)
+        }
+
+        for entries in allIFDs(r) {
+            guard let e = entries.first(where: { $0.tag == 50730 }) else { continue }
+            guard [5, 10].contains(e.type), e.count >= 1, e.valueOffset + 8 <= out.count,
+                  let n = r.u32(e.valueOffset), let d = r.u32(e.valueOffset + 4), d != 0 else {
+                throw Failure.unsupported("BaselineExposure layout")
+            }
+            let old = e.type == 10 ? Double(Int32(bitPattern: n)) / Double(Int32(bitPattern: d)) : Double(n) / Double(d)
+            out.replaceSubrange(e.entryOffset + 2..<e.entryOffset + 4, with: bytes16(10))     // SRATIONAL
+            out.replaceSubrange(e.valueOffset..<e.valueOffset + 8, with: try srational(old + stops))
+            return out
+        }
+
+        // None: add it to IFD0.
+        guard let ifd0 = r.u32(4).map(Int.init), let entries = r.entries(at: ifd0) else { throw Failure.notTIFF }
+        let nextPointer = ifd0 + 2 + 12 * entries.count
+        guard let next = r.u32(nextPointer) else { throw Failure.notTIFF }
+        if out.count % 2 == 1 { out.append(0) }
+        let valueAt = out.count
+        out.append(contentsOf: try srational(stops))
+        let newIFD = out.count
+        guard newIFD + 2 + 12 * (entries.count + 1) + 4 < Int(UInt32.max) else { throw Failure.unsupported("file too large") }
+        var rows: [(tag: UInt16, bytes: [UInt8])] = entries.map { e in
+            (e.tag, Array(dng[dng.startIndex + e.entryOffset ..< dng.startIndex + e.entryOffset + 12]))
+        }
+        rows.append((50730, bytes16(50730) + bytes16(10) + bytes32(1) + bytes32(UInt32(valueAt))))
+        rows.sort { $0.tag < $1.tag }      // TIFF wants ascending tags
+        out.append(contentsOf: bytes16(UInt16(rows.count)))
+        for row in rows { out.append(contentsOf: row.bytes) }
+        out.append(contentsOf: bytes32(next))
+        out.replaceSubrange(4..<8, with: bytes32(UInt32(newIFD)))
+        return out
+    }
 }

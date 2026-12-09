@@ -215,6 +215,10 @@ struct CameraSettings: Codable, Equatable {
     /// next to the stack, to compare against Apple's own multi-frame merge. On while Stacked
     /// RAW is experimental; only where the phone has ProRAW (`stackComparesProRAW`).
     var rawStackCompare: Bool = true
+    /// Stacked RAW's "Protect highlights": every frame this many stops under, the DNG's
+    /// baseline raised to match (`HighlightProtect`). `HighlightProtect.auto` (-1, the
+    /// default) picks 0–3 from the live view's blown share; 0 = off; 1…3 fixed.
+    var rawStackProtect: Int = HighlightProtect.auto
     var frameLines: FrameLines = .none
     var volumeShutter: Bool = true
     /// Geotag photos (GPS works offline / in airplane mode).
@@ -424,6 +428,8 @@ extension CameraSettings {
     /// and the phone has it, otherwise Bayer RAW. Where one lens has no ProRAW,
     /// `PhotoPlanner` falls back safely.
     var shootsProRAW: Bool { prefersProRAW && proRAWAvailable }
+    /// The live view is measured for Protect highlights' Auto (as for exposure warnings).
+    var measuresLiveForStack: Bool { rawStack && rawStackProtect == HighlightProtect.auto }
     /// A stacked press also captures a ProRAW to compare (the phone has ProRAW).
     var stackComparesProRAW: Bool { rawStack && rawStackCompare && proRAWAvailable }
     /// ProRAW is switched on in the photo output: always when it's what we shoot
