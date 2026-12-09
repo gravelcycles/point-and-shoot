@@ -54,6 +54,10 @@ struct Shot: Codable, Identifiable, Hashable {
     var kelvin: Int?
     var latitude: Double?
     var longitude: Double?
+    /// What the RAW recorded (`RawExposureCheck`, measured at capture): the share of the
+    /// frame clipped at the sensor, and the picture's middle in stops below clipping.
+    var rawClipped: Double?
+    var rawStopsUnder: Double?
 
     init(id: UUID = UUID(), captured: Date = Date(), kind: Kind, original: String) {
         self.id = id
@@ -92,6 +96,7 @@ struct Shot: Codable, Identifiable, Hashable {
     private enum CodingKeys: String, CodingKey {
         case id, captured, kind, original, keep, trashedAt, exportedAt, revision, added, restoredAt
         case pixelWidth, pixelHeight, lens, focalLength35, exposureTime, fNumber, iso, kelvin, latitude, longitude
+        case rawClipped, rawStopsUnder
     }
 
     init(from decoder: Decoder) throws {
@@ -116,6 +121,15 @@ struct Shot: Codable, Identifiable, Hashable {
         kelvin = try c.decodeIfPresent(Int.self, forKey: .kelvin)
         latitude = try c.decodeIfPresent(Double.self, forKey: .latitude)
         longitude = try c.decodeIfPresent(Double.self, forKey: .longitude)
+        rawClipped = try c.decodeIfPresent(Double.self, forKey: .rawClipped)
+        rawStopsUnder = try c.decodeIfPresent(Double.self, forKey: .rawStopsUnder)
+    }
+
+    /// The viewer's exposure note from the RAW check, when it found something.
+    var exposureNote: (clipped: String?, dark: Bool) {
+        let clipped = rawClipped.flatMap { $0 >= RawExposureCheck.clippedFlag ? $0 : nil }
+            .map { $0 >= 0.095 ? "\(Int(($0 * 100).rounded()))% clipped" : String(format: "%.1f%% clipped", $0 * 100) }
+        return (clipped, (rawStopsUnder ?? 0) >= RawExposureCheck.darkFlag)
     }
 
     /// Fills the info fields from the original file's metadata.

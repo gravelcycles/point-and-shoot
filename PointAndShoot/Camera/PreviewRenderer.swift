@@ -19,12 +19,17 @@ final class PreviewRenderer {
         var mirrored = false
         var transitionBlur = false
         var computeHistogram = true
+        /// Measure the live frame for the EV readout's over/under badge (`onExposure`).
+        var exposureWarnings = false
+        /// Flash what's blown (red) and crushed (blue) while the EV readout is held.
+        var blink = false
         /// Capture look, previewed live.
         var look: EditRecipe?
     }
 
     let device: MTLDevice
     var onHistogram: ((Histogram) -> Void)?
+    var onExposure: ((LiveExposureStats) -> Void)?
 
     private let commandQueue: MTLCommandQueue
     private let context: CIContext
@@ -169,8 +174,11 @@ final class PreviewRenderer {
         lastBase = image
 
         frameIndex &+= 1
-        if cfg.computeHistogram && frameIndex % 5 == 0 { analyze(image) }
+        if (cfg.computeHistogram || cfg.exposureWarnings) && frameIndex % 5 == 0 {
+            analyze(cfg.computeHistogram ? image : nil, clean: cfg.exposureWarnings ? lastClean : nil)
+        }
 
+        if cfg.blink, let clean = lastClean { image = blinkOverlay(image, clean: clean) }
         if cfg.zebras { image = zebraOverlay(image, threshold: cfg.zebraThreshold) }
         if cfg.peaking { image = peakingOverlay(image, color: cfg.peakingColor) }
         if cfg.transitionBlur { image = blurred(image, bounds: bounds) }
@@ -317,9 +325,50 @@ final class PreviewRenderer {
         return zebra.composited(over: image)
     }
 
-    // MARK: - Histogram
+    /// What the live video shows blown (any channel at white: red) and crushed (luma near
+    /// black: blue), on and off every ~0.35 s like a camera's review "blinkies". Measured on
+    /// the frame before the look, with `LiveExposureStats`' thresholds.
+    private func blinkOverlay(_ image: CIImage, clean: CIImage) -> CIImage {
+        guard Int(CACurrentMediaTime() / 0.35) % 2 == 0 else { return image }
+        let bounds = image.extent
+        // Thresholds are sRGB-encoded; the working space is linear.
+        let clipLinear = Self.linear(Double(LiveExposureStats.clipLevel) / 255)
+        let crushLinear = Self.linear(LiveExposureStats.crushLevel / 255)
+        func channel(_ v: CIVector) -> CIImage {
+            clean.applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": v, "inputGVector": v, "inputBVector": v,
+                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+                "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+            ])
+        }
+        let maxChannel = channel(CIVector(x: 1, y: 0, z: 0, w: 0))
+            .applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: channel(CIVector(x: 0, y: 1, z: 0, w: 0))])
+            .applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: channel(CIVector(x: 0, y: 0, z: 1, w: 0))])
+        let blown = maxChannel.applyingFilter("CIColorThreshold", parameters: ["inputThreshold": clipLinear - 0.001])
+        // Luma at or below the crush level: invert the "above" mask.
+        let lit = channel(CIVector(x: 0.2126, y: 0.7152, z: 0.0722, w: 0))
+            .applyingFilter("CIColorThreshold", parameters: ["inputThreshold": crushLinear + 0.0001])
+        let crushed = lit.applyingFilter("CIColorInvert")
+        let red = CIImage(color: CIColor(red: 1, green: 0.1, blue: 0.08)).cropped(to: bounds)
+        let blue = CIImage(color: CIColor(red: 0.15, green: 0.45, blue: 1)).cropped(to: bounds)
+        let withBlue = blue.applyingFilter("CIBlendWithMask", parameters: [
+            kCIInputBackgroundImageKey: image, kCIInputMaskImageKey: crushed,
+        ])
+        return red.applyingFilter("CIBlendWithMask", parameters: [
+            kCIInputBackgroundImageKey: withBlue, kCIInputMaskImageKey: blown,
+        ]).cropped(to: bounds)
+    }
 
-    private func analyze(_ image: CIImage) {
+    /// sRGB-encoded → linear.
+    static func linear(_ v: Double) -> Double {
+        v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+    }
+
+    // MARK: - Histogram and exposure
+
+    /// `image` (after the look) feeds the histogram; `clean` (the camera's own frame) the
+    /// exposure badge. Either may be nil.
+    private func analyze(_ image: CIImage?, clean: CIImage?) {
         lock.lock()
         if analyzing { lock.unlock(); return }
         analyzing = true
@@ -331,6 +380,8 @@ final class PreviewRenderer {
                 self.analyzing = false
                 self.lock.unlock()
             }
+            if let clean { self.measureExposure(clean) }
+            guard let image else { return }
             let extent = image.extent
             guard extent.width > 0 else { return }
             let s = 160 / extent.width
@@ -354,5 +405,20 @@ final class PreviewRenderer {
             h.luma = (0..<bins).map { 0.2126 * h.red[$0] + 0.7152 * h.green[$0] + 0.0722 * h.blue[$0] }
             self.onHistogram?(h)
         }
+    }
+
+    /// The live video's blown and crushed shares (`LiveExposureStats`) from a 90×120 copy.
+    private func measureExposure(_ clean: CIImage) {
+        let extent = clean.extent
+        guard extent.width > 0, extent.height > 0 else { return }
+        let w = 90, h = max(1, Int((CGFloat(w) * extent.height / extent.width).rounded()))
+        let small = clean
+            .transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
+            .transformed(by: CGAffineTransform(scaleX: CGFloat(w) / extent.width, y: CGFloat(h) / extent.height))
+        var bytes = [UInt8](repeating: 0, count: w * h * 4)
+        context.render(small, toBitmap: &bytes, rowBytes: w * 4, bounds: CGRect(x: 0, y: 0, width: w, height: h),
+                       format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+        let stats = bytes.withUnsafeBufferPointer { LiveExposureStats.measure(rgba: $0, pixels: w * h) }
+        onExposure?(stats)
     }
 }

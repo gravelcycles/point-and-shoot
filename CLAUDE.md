@@ -813,7 +813,7 @@ CLOUD_BUILD.md                    browser-only TestFlight setup for the owner
         render queue never builds one. LOOK-strip thumbnails stay uncorrected.
       - Measured with CIRAWFilter's default render standing in for the live video: check
         on the device (`docs/film-looks.md` §5⅞).
-    - **Plain live view** (Preferences → Camera → Viewfinder, `CameraSettings.plainLiveView`,
+    - **Plain live view** (Preferences → Camera → Experimental, `CameraSettings.plainLiveView`,
       off by default, experimental). Every photo comes from the RAW alone
       (`wantsPlainLiveView`), so when it's on `CameraController.applyPlainLiveView` turns video HDR off and
       global tone mapping on (`isGlobalToneMappingEnabled`, where the format supports it).
@@ -870,6 +870,8 @@ CLOUD_BUILD.md                    browser-only TestFlight setup for the owner
 |---|---|---|
 | Peaking edge intensity / threshold | `PreviewRenderer.peakingOverlay` | 5.0 / 0.2 |
 | Zebra threshold (default) | `CameraSettings.zebraThreshold` | 0.95 display, converted with gamma 2.2 |
+| Exposure warnings: blown / crushed, badge on/off | `LiveExposureStats`, `ExposureWarning` | ≥ 250/255 any channel, luma ≤ 6/255; ▲ 2%/1%, ▼ 45%/35% |
+| RAW check flags | `RawExposureCheck` | clipped ≥ 98% of white; shown from 1%; dark ≥ 6.5 stops under clipping |
 | Shutter-priority ISO gain / deadband | `shutterPriorityStep` | 0.6 / 0.08 EV |
 | EV drag sensitivity | `CameraView.handlePan` | 170 pt per EV, snapped to ⅓ stop |
 | Editor swipe sensitivity | `EditorView.adjustGesture` | full range over 860 pt |
@@ -913,6 +915,29 @@ CLOUD_BUILD.md                    browser-only TestFlight setup for the owner
 - **Assists:** peaking (4 colors), zebras, RGB+luma histogram (default off), level (shown
   only within ~12° of level), grid, frame lines
   (1:1, 4:5, 16:9, 1.85, 2.39). Frame lines follow the phone's held orientation.
+- **Experimental features** sit in Preferences → Camera → **Experimental**, each with its
+  own switch (the owner, 2026-12-09: "pls remember options to turn on off these features.
+  use experimental section for now"). Every new feature goes there with a `CameraSettings`
+  bool until the owner graduates it. Today: Exposure warnings, Plain live view.
+- **Exposure warnings** (`ExposureCheck.swift`, `CameraSettings.exposureWarnings`, on by
+  default). The owner: "better recognition of over/underexposed … but with less crowding on
+  the screen". A local experiment (branch `claude/lumen-archive`, never merged) drew
+  "RAW-recoverable" vs "sensor-clipped" zebras from the *video*, which can't know either;
+  the owner found it "kinda trash". So this one is honest about its source:
+  - Live: `LiveExposureStats` on a 90×120 sRGB copy of the camera's frame before the look
+    (the film looks' shoulders never reach white): any channel ≥ 250/255 = blown, luma ≤
+    6/255 = crushed. `ExposureWarning` adds hysteresis (▲ on at 2% blown, off under 1%; ▼
+    on at 45% crushed, off under 35%). The only UI is `ExposureBadge` on the EV readout.
+  - Hold EV (≥ 0.3 s, simultaneous gestures; the lift's tap is swallowed via `heldEV`):
+    `PreviewRenderer.blinkOverlay` flashes blown red / crushed blue every 0.35 s.
+  - After the shot, the truth: `RawExposureCheck.measure` reads `AVCapturePhoto.pixelBuffer`
+    (Bayer mosaic, or ProRAW's 16-bit RGBA) against the DNG's BlackLevel/WhiteLevel: share
+    of 2×2 cells with a sample ≥ 98% of white, and the median in stops below clipping.
+    Stored on `Shot` (`rawClipped`, `rawStopsUnder`); the viewer shows "N% clipped" from 1%
+    and "dark" from 6.5 stops under; the camera thumbnail gets a red dot.
+  - Every shot logs the live reading at the shutter and the RAW check (with the brightest
+    sample, to confirm the buffer and the DNG agree on units). ⚠️ Untested on device:
+    compare the two and tune the live thresholds; check `brightest` ≤ `white`.
 - **Hardware:**
   - Volume buttons fire the shutter (`AVCaptureEventInteraction`).
   - iPhone 16 Camera Control gets system zoom and EV sliders.
@@ -1311,6 +1336,11 @@ to be wrong.
    horizon (⚠️ check it turns the right way). Leave Crop and save: the viewer shows the
    crop. In the viewer, zoom in past 1.2×, tap Crop: the photo becomes what was on screen.
    Watch the Diagnostics log for `canvas bitmap` timings when entering Crop.
+11. ⚠️ **Exposure warnings (2026-12-09).** Point at a bright window: ▲ appears by EV; a dark
+   corner: ▼. Hold EV: blown areas flash red, crushed blue; let go and it stops, and the EV
+   dial doesn't open. Shoot the window: the thumbnail gets a red dot and the viewer says
+   "N% clipped". In Diagnostics, each shot has `live exposure at the shutter` and `RAW
+   exposure: …` lines: check `brightest` never exceeds `white`, and send a few to tune.
 
 1. **Launch & preview**
    - The camera permission prompt appears.

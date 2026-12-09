@@ -27,6 +27,19 @@ final class ControlHitTargetTests: XCTestCase {
                       "Tapping the edge of EV didn't open its dial")
     }
 
+    /// Holding EV flashes what's blown and crushed (exposure warnings); it never also opens
+    /// the dial, and a tap afterwards still does.
+    func testHoldingEVDoesNotOpenTheDial() {
+        let ev = app.buttons["strip.ev"]
+        XCTAssertTrue(ev.waitForExistence(timeout: 3))
+        ev.press(forDuration: 1.0)
+        XCTAssertFalse(app.buttons["dial.auto"].waitForExistence(timeout: 1),
+                       "Holding EV opened its dial")
+        ev.tap()
+        XCTAssertTrue(app.buttons["dial.auto"].waitForExistence(timeout: 3),
+                      "Tapping EV after a hold didn't open its dial")
+    }
+
     func testLookCellOpensLookPickerFromTheEdge() {
         tapOffLabel(app.buttons["strip.look"], dx: 0.1)
         XCTAssertTrue(app.buttons["Portrait 400"].waitForExistence(timeout: 3),
@@ -184,6 +197,21 @@ final class ControlHitTargetTests: XCTestCase {
         viewfinder.pinch(withScale: 2.5, velocity: 2)
         let toast = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'No zoom in Bayer RAW'")).firstMatch
         XCTAssertTrue(toast.waitForExistence(timeout: 3), "Pinching with Bayer RAW showed no zoom-lock message")
+    }
+
+    /// New features each have a switch in Preferences → Camera → Experimental.
+    func testExperimentalFeaturesHaveSwitches() {
+        tapOffLabel(app.buttons["topbar.settings"], dx: 0.5, dy: 0.5)
+        XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 4))
+        app.buttons["Camera"].firstMatch.tap()
+        let warnings = app.switches["settings.exposureWarnings"]
+        var swipes = 0
+        while !warnings.isHittable && swipes < 12 { app.swipeUp(); swipes += 1 }
+        XCTAssertTrue(warnings.exists, "No Exposure warnings switch")
+        XCTAssertEqual(warnings.value as? String, "1", "Exposure warnings are on by default")
+        XCTAssertTrue(app.staticTexts["EXPERIMENTAL"].exists || app.staticTexts["Experimental"].exists,
+                      "No Experimental section")
+        XCTAssertTrue(app.switches["settings.plainLiveView"].exists)
     }
 
     /// The silent-shutter option exists and can be turned on.

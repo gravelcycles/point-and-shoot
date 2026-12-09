@@ -12,6 +12,8 @@ struct PhotoPlan {
     var location: TaggedLocation?
     /// The grade the new shot starts with (the active look).
     var look: EditRecipe?
+    /// Count the RAW's clipped and dark share from its sensor buffer (`RawExposureCheck`).
+    var checkExposure = true
 }
 
 /// Writes GPS (and compass heading) into the photo file's own EXIF.
@@ -37,6 +39,7 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
     private var rawData: Data?
     private var processedData: Data?
     private var previewJPEG: Data?
+    private var exposureCheck: RawExposureCheck?
     private var sentThumbnail = false
     private var captureError: Error?
 
@@ -63,6 +66,10 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
             ?? photo.fileDataRepresentation()
         if photo.isRawPhoto {
             rawData = data
+            if plan.checkExposure, exposureCheck == nil {
+                exposureCheck = RawExposureCheck.measure(photo, fileData: data)
+                if let exposureCheck { Diag.log(.capture, exposureCheck.logLine) }
+            }
         } else {
             processedData = data
         }
@@ -98,10 +105,12 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
         let preview = previewJPEG
         let look = plan.look ?? EditRecipe()
         let note = plan.fallbackNote
+        let check = rawData != nil ? exposureCheck : nil
         Task { @MainActor in
             do {
                 let shot = try await ShotStore.shared.add(original: original, fileExtension: ext, kind: kind,
-                                                          capturePreview: preview, recipe: look)
+                                                          capturePreview: preview, recipe: look,
+                                                          exposureCheck: check)
                 self.completion(note, shot.id)
             } catch {
                 Diag.error(.save, "couldn't store the shot", error)

@@ -485,8 +485,26 @@ struct PhotoViewer: View {
                 }
                 .font(.system(size: 11, weight: .semibold))
                 .lineLimit(1)
-                if !shot.exposureLine.isEmpty {
-                    Text(shot.exposureLine).font(.system(size: 10)).foregroundStyle(.secondary)
+                if !shot.exposureLine.isEmpty || shot.exposureNote.clipped != nil || shot.exposureNote.dark {
+                    HStack(spacing: 6) {
+                        if !shot.exposureLine.isEmpty {
+                            Text(shot.exposureLine).foregroundStyle(.secondary)
+                        }
+                        // What the RAW itself recorded (`RawExposureCheck`).
+                        if let clipped = shot.exposureNote.clipped {
+                            Label(clipped, systemImage: "arrowtriangle.up.fill")
+                                .foregroundStyle(Color(red: 1, green: 0.4, blue: 0.35))
+                                .accessibilityIdentifier("viewer.info.clipped")
+                        }
+                        if shot.exposureNote.dark {
+                            Label("dark", systemImage: "arrowtriangle.down.fill")
+                                .foregroundStyle(Color(red: 0.45, green: 0.65, blue: 1))
+                                .accessibilityIdentifier("viewer.info.dark")
+                        }
+                    }
+                    .font(.system(size: 10))
+                    .labelStyle(TightLabel())
+                    .lineLimit(1)
                 }
             }
             Spacer()
@@ -936,4 +954,14 @@ struct ActivityView: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+
+/// Icon and text close together, the icon small (the viewer's exposure notes).
+private struct TightLabel: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 2) {
+            configuration.icon.font(.system(size: 7, weight: .bold))
+            configuration.title
+        }
+    }
 }
