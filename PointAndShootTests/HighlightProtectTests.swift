@@ -212,9 +212,11 @@ final class HighlightProtectTests: XCTestCase {
         var grade = try XCTUnwrap(Look.named("phromagraph")).recipe
         grade.rawHeadroom = true
         var g = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(grade)) as? [String: Any])
-        XCTAssertEqual(EditRecipe.decodeSaved(JSONSerialization.data(withJSONObject: g))?.rawHeadroom, true)
+        let withFlag = try JSONSerialization.data(withJSONObject: g)
+        XCTAssertEqual(EditRecipe.decodeSaved(withFlag)?.rawHeadroom, true)
         g.removeValue(forKey: "rawHeadroom")
-        XCTAssertNil(EditRecipe.decodeSaved(JSONSerialization.data(withJSONObject: g))?.rawHeadroom)
+        let without = try JSONSerialization.data(withJSONObject: g)
+        XCTAssertNil(EditRecipe.decodeSaved(without)?.rawHeadroom)
     }
 
     func testAutoMeasuresTheLiveViewOnlyWhenItNeedsTo() {
