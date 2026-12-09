@@ -1373,6 +1373,9 @@ CLOUD_BUILD.md                    browser-only TestFlight setup for the owner
     compare intervals with features switched off. GPS runs at ten-metre accuracy with a
     10 m distance and 5° heading filter (it was "best" at 3 m: the GPS at full power
     whenever the camera was open).
+  - **The Diagnostics screen** shows the log in a `UITextView` (lazy layout, selectable,
+    opens at the newest lines). A SwiftUI `Text` of 3000 lines took about a minute and
+    blocked the screen. Copy and Share read straight from `Diag`, never from the view.
   - **Asking the owner for logs:** Preferences → General → Diagnostics → Share (AirDrop the
     .txt to the Mac and attach it), or Copy. Preferences → General → Version shows when the
     installed build was made.
