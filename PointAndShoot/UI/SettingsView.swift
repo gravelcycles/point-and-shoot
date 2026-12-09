@@ -290,6 +290,8 @@ struct SettingsView: View {
                     ForEach(PeakingColor.allCases) { Text($0.rawValue.capitalized).tag($0) }
                 }
             }
+            Toggle("Exposure warnings", isOn: camera.binding(\.exposureWarnings))
+                .accessibilityIdentifier("settings.exposureWarnings")
             Toggle("Zebras", isOn: camera.binding(\.zebras))
             if s.zebras {
                 HStack {
@@ -306,7 +308,7 @@ struct SettingsView: View {
         } header: {
             Text("Viewfinder")
         } footer: {
-            Text("Focus peaking shows while focusing by hand. Frame lines mark a crop; the whole frame is always saved. Plain live view (experimental) shows a flatter picture, closer to how the RAW develops.")
+            Text("Focus peaking shows while focusing by hand. Exposure warnings put ▲ (highlights blowing out) or ▼ (mostly dark) by EV; hold EV to flash those areas, and the viewer says when a photo's RAW clipped. Frame lines mark a crop; the whole frame is always saved. Plain live view (experimental) shows a flatter picture, closer to how the RAW develops.")
         }
         Section {
             Toggle("Volume buttons take photo", isOn: camera.binding(\.volumeShutter))

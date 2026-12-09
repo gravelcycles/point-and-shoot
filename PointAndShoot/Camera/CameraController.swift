@@ -78,6 +78,12 @@ final class CameraController: NSObject {
     private(set) var canSilenceShutter = false
     private(set) var supportsMaxResolution = false
     private(set) var histogram = Histogram()
+    /// The EV readout's over/under badge; changes only when a warning starts or stops.
+    private(set) var exposureWarning = ExposureWarning()
+    /// The EV readout is held: the viewfinder flashes what's blown and crushed.
+    var blinkHeld = false {
+        didSet { if blinkHeld != oldValue { pushRendererConfig() } }
+    }
 
     // MARK: - Hardware
 
@@ -111,11 +117,21 @@ final class CameraController: NSObject {
     @ObservationIgnored private var suspendWhenIdle = false
     @ObservationIgnored private var burstTimer: Timer?
     @ObservationIgnored private var meterSampling = false
+    /// The latest live reading, logged at the shutter next to the RAW's own check.
+    @ObservationIgnored private var liveExposure = LiveExposureStats()
 
     override init() {
         super.init()
         renderer.onHistogram = { [weak self] h in
             DispatchQueue.main.async { self?.histogram = h }
+        }
+        renderer.onExposure = { [weak self] stats in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.liveExposure = stats
+                let next = self.exposureWarning.next(stats)
+                if next != self.exposureWarning { self.exposureWarning = next }
+            }
         }
         observers.append(NotificationCenter.default.addObserver(
             forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main
@@ -249,6 +265,7 @@ final class CameraController: NSObject {
 
     private func apply(old: CameraSettings, new s: CameraSettings) {
         pushRendererConfig()
+        if !s.exposureWarnings { exposureWarning = ExposureWarning() }
         if s.zoomLocked != old.zoomLocked {
             if s.zoomLocked { enforceZoomLock() }
             let zoomAllowed = !s.zoomLocked
@@ -281,6 +298,8 @@ final class CameraController: NSObject {
             c.zebraThreshold = s.zebraThreshold
             c.mirrored = front
             c.computeHistogram = !hot && s.showHistogram
+            c.exposureWarnings = s.exposureWarnings
+            c.blink = s.exposureWarnings && blinkHeld
             c.look = viewfinderLook(s)
         }
     }
@@ -1055,6 +1074,10 @@ final class CameraController: NSObject {
         Diag.log(.capture, "orientation at the shutter: capture rotation \(Int(rotation))° (90 = portrait, 0/180 = landscape); "
                  + "coordinator \(coordinator.map { "\(Int($0))°" } ?? "none"), held \(MotionManager.name(heldOrientation))")
         let place = s.saveLocation ? location.snapshot() : nil
+        if s.exposureWarnings {
+            Diag.log(.capture, String(format: "live exposure at the shutter: %.1f%% blown, %.0f%% crushed (video)",
+                                      liveExposure.clipped * 100, liveExposure.crushed * 100))
+        }
         let look = s.startingGrade
         sessionQueue.async {
             guard let device = self.device, self.session.outputs.contains(self.photoOutput) else {

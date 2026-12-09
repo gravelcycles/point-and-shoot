@@ -27,6 +27,19 @@ final class ControlHitTargetTests: XCTestCase {
                       "Tapping the edge of EV didn't open its dial")
     }
 
+    /// Holding EV flashes what's blown and crushed (exposure warnings); it never also opens
+    /// the dial, and a tap afterwards still does.
+    func testHoldingEVDoesNotOpenTheDial() {
+        let ev = app.buttons["strip.ev"]
+        XCTAssertTrue(ev.waitForExistence(timeout: 3))
+        ev.press(forDuration: 1.0)
+        XCTAssertFalse(app.buttons["dial.auto"].waitForExistence(timeout: 1),
+                       "Holding EV opened its dial")
+        ev.tap()
+        XCTAssertTrue(app.buttons["dial.auto"].waitForExistence(timeout: 3),
+                      "Tapping EV after a hold didn't open its dial")
+    }
+
     func testLookCellOpensLookPickerFromTheEdge() {
         tapOffLabel(app.buttons["strip.look"], dx: 0.1)
         XCTAssertTrue(app.buttons["Portrait 400"].waitForExistence(timeout: 3),

@@ -201,6 +201,9 @@ struct CameraSettings: Codable, Equatable {
     var peakingColor: PeakingColor = .red
     var zebras: Bool = false
     var zebraThreshold: Double = 0.95
+    /// The EV readout's ▲ (highlights blowing out) / ▼ (frame mostly black) badge; hold the
+    /// readout to flash what's blown and crushed. Each shot's RAW is checked too.
+    var exposureWarnings: Bool = true
     var frameLines: FrameLines = .none
     var volumeShutter: Bool = true
     /// Geotag photos (GPS works offline / in airplane mode).

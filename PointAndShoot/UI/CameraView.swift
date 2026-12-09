@@ -230,6 +230,18 @@ struct CameraView: View {
                     showLibrary = true
                 }
                 .accessibilityIdentifier("camera.thumbnail")
+                // The last photo's RAW clipped (`RawExposureCheck`): a small red dot.
+                .overlay(alignment: .topTrailing) {
+                    if camera.settings.exposureWarnings, let newest = store.newest,
+                       newest.id == camera.lastSavedShotID, newest.exposureNote.clipped != nil {
+                        Circle().fill(Color(red: 1, green: 0.25, blue: 0.2))
+                            .frame(width: 9, height: 9)
+                            .overlay(Circle().stroke(.black.opacity(0.6), lineWidth: 1))
+                            .offset(x: 2, y: -2)
+                            .allowsHitTesting(false)
+                            .accessibilityIdentifier("camera.thumbnail.clipped")
+                    }
+                }
                 .overlay(alignment: .top) { RollCountProbe(store: store).offset(y: -12) }
                 .overlay(alignment: .bottom) { ViewerEventProbeView().offset(y: 12) }
                 Spacer()
