@@ -141,6 +141,13 @@ struct CameraView: View {
                 },
                 onLongPress: { p, size in handleTap(p, size: size, lock: true) },
                 onPinch: { scale, state in
+                    if camera.allLensesActive {
+                        if state == .began {
+                            camera.haptic(.light)
+                            camera.toast = "All lenses: each lens shoots its own view"
+                        }
+                        return
+                    }
                     if camera.settings.zoomLocked {
                         // RAW is the full sensor frame: say why nothing zooms, once per pinch.
                         if state == .began {
@@ -467,8 +474,27 @@ struct LensPicker: View {
     var body: some View {
         let position = camera.currentLens?.position ?? .back
         HStack(spacing: 10) {
+            // All lenses at once: one chip, since every press shoots every lens.
+            if camera.allLensesActive {
+                Button {
+                    camera.haptic(.light)
+                    camera.toast = "Every lens shoots each photo (Preferences → Camera → Experimental)"
+                } label: {
+                    Text("ALL")
+                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                        .frame(width: 44, height: 44)
+                        .background(Circle().fill(Color.black.opacity(0.5)))
+                        .overlay(Circle().stroke(Color.yellow, lineWidth: 1.2))
+                        .foregroundStyle(Color.yellow)
+                        .rotationEffect(rotation)
+                }
+                .buttonStyle(PressScaleStyle())
+                .accessibilityIdentifier("lens.all")
+                .accessibilityLabel("All lenses")
+            }
             // Cropped "lenses" (zoom ≠ 1) are digital zoom: hidden while zoom is locked for RAW.
-            ForEach(camera.lenses.filter { $0.position == position && (!camera.settings.zoomLocked || $0.zoom == 1) }) { lens in
+            ForEach(camera.lenses.filter { $0.position == position && !camera.allLensesActive
+                && (!camera.settings.zoomLocked || $0.zoom == 1) }) { lens in
                 let selected = lens == camera.currentLens
                 // Relative to the main lens, like the Camera app: 0.5, 1×, 2, 3. The chosen
                 // lens follows a pinch (1.4×).

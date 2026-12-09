@@ -177,6 +177,7 @@ PointAndShoot/                    app target (synchronized folder: new files aut
   Camera/BayerStack.swift         Stacked RAW: align + robust merge of Bayer frames (pure CPU) — unit-tested
   Camera/DNGPatcher.swift         puts a new Bayer mosaic into the camera's own DNG (keeps all metadata) — unit-tested
   Camera/StackCaptureProcessor.swift  fires the brackets, merges frames as they arrive, saves one shot
+  Camera/AllLensesCapture.swift   All lenses at once: format order (pure, unit-tested) + the processor
   App/ObjCExceptionCatcher.{h,m}  `PSCatchException`: AVFoundation's ObjC exceptions → a fallback, not a crash
                                   (the app's only Objective-C; `Config/PointAndShoot-Bridging-Header.h`)
   Camera/ZeroDeveloper.swift      "Zero" processing: neutral CIRAWFilter develop of Bayer DNG
@@ -922,7 +923,7 @@ CLOUD_BUILD.md                    browser-only TestFlight setup for the owner
   own switch (the owner, 2026-12-09: "pls remember options to turn on off these features.
   use experimental section for now"). Every new feature goes there with a `CameraSettings`
   bool until the owner graduates it. Today: Exposure warnings, White balance eyedropper,
-  Plain live view, Stacked RAW.
+  Plain live view, Stacked RAW, All lenses at once.
 - **Stacked RAW** (`CameraSettings.rawStack`, `rawStackFrames` 4/8/16, default 8; off by
   default). The owner asked for "multiple shots … ms apart … a la burst mode". What it does:
   - `PhotoPlanner.decide`: stack only for Bayer RAW at 1×, no flash, on a lens whose photo
@@ -955,6 +956,34 @@ CLOUD_BUILD.md                    browser-only TestFlight setup for the owner
     whether the pixel buffer's units match the DNG's (the processor rescales a buffer that
     peaks above the white level), whether Apple's DNG uses tiles, and whether
     `CIRAWFilter` likes the patched file (developing it is the real test).
+- **All lenses at once** (`CameraSettings.allLenses`, off by default; the owner: "a way to
+  take a .5/1/2 x shot all at the same time?"). One press, one photo per back camera, from
+  the same instant (AVFoundation's constituent photo delivery on a virtual device).
+  - The back camera runs as the virtual device with the most lenses (triple, else dual
+    wide, else dual: `CameraController.virtualLens`, found in `discoverLenses`), at the
+    zoom where the main camera's frame is (`AllLenses.mainZoom`: the first switch-over when
+    there's an ultra wide). `resolvedLens` swaps it in for any back lens while the setting
+    is on and back out when it's off; it's never saved as `lastLensID`. The front camera
+    is unchanged.
+  - No zoom (pinch toasts why, Camera Control gets no zoom slider, `enforceZoomLock`
+    leaves the virtual device alone: its 1.0 is the ultra wide). The lens picker shows one
+    yellow ALL chip (`lens.all`).
+  - `configurePhotoOutput` turns `isVirtualDeviceConstituentPhotoDeliveryEnabled` on and
+    logs what the phone offers: constituent delivery, RAW formats (ProRAW? Bayer?), max
+    size. Apple has said Bayer RAW is single-camera only (WWDC 2021), so:
+  - `captureAllLenses` tries ProRAW (when ProRAW is on), then HEIF (or JPEG). A format
+    that throws (caught by `PSCatchException`) or comes back with no photos is skipped
+    until the next reconfigure (`allLensesFailed`); if all are refused it takes an ordinary
+    photo. Flash and burst don't apply.
+  - `AllLensesCaptureProcessor` saves each lens's photo as its own shot (ProRAW → `.proRAW`,
+    else `.processed`), widest first a millisecond apart (`AllLenses.captureDates`), sharing
+    `Shot.groupID` with `Shot.groupZoom` (0.5, 1, 2). The viewer's info line says
+    "0.5× of all". The camera thumbnail opens the main lens's shot. The grid doesn't group
+    them yet.
+  - ⚠️ Never run on a device. Unknowns: whether the 12 Pro delivers all three lenses (some
+    developers report constituent photos always at the highest resolution), whether ProRAW
+    works with it, whether manual exposure/WB/focus behave on the virtual device, and how
+    the viewfinder looks at the switch-over zoom.
 - **White balance eyedropper** (`WhiteBalancePick.swift`, `CameraSettings.wbEyedropper`;
   the one piece of the Lumen experiment worth keeping). The WB dial's eyedropper arms
   `CameraController.pickingWhiteBalance`; the next viewfinder tap (`CameraView.handleTap`,
@@ -1399,6 +1428,12 @@ to be wrong.
    and brightness. Send Diagnostics: `brackets on …` (the limit), `stack frame N after …
    ms`, `stack merged frame …` (time, shift, weight) and `stack: wrote …`. Try 16 frames
    and handheld vs braced; zoom in or turn on flash: a single frame with a note.
+14. ⚠️ **All lenses at once (2026-12-09).** Preferences → Camera → Experimental → All lenses
+   at once. The lens picker shows ALL; the viewfinder is the 1× view; a pinch says why it
+   doesn't zoom. Shoot: three shots appear (0.5, 1×, 2), the viewer says "0.5× of all" etc.,
+   all from the same instant. Note whether they're RAW or HEIF (the badge) and their size.
+   Send Diagnostics: `all lenses: …` lines at the reconfigure (constituent delivery, RAW
+   formats) and per shot. Turn it off: the usual lenses come back on the last one used.
 
 1. **Launch & preview**
    - The camera permission prompt appears.

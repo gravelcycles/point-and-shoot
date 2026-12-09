@@ -38,6 +38,8 @@ final class CameraController: NSObject {
     private(set) var authorization: AVAuthorizationStatus = AVCaptureDevice.authorizationStatus(for: .video)
     private(set) var isSessionRunning = false
     private(set) var lenses: [Lens] = []
+    /// The back cameras can run together (a virtual multi-camera device exists).
+    private(set) var allLensesAvailable = false
     private(set) var currentLens: Lens?
     private(set) var zoomFactor: CGFloat = 1
     private(set) var isSwitchingLens = false
@@ -106,8 +108,13 @@ final class CameraController: NSObject {
     @ObservationIgnored private var inFlight: [Int64: PhotoCaptureProcessor] = [:]
     /// Stacked RAW captures until merged and saved (session queue).
     @ObservationIgnored private var stacksInFlight: [ObjectIdentifier: StackCaptureProcessor] = [:]
+    @ObservationIgnored private var inFlightAllLenses: [Int64: AllLensesCaptureProcessor] = [:]
     /// A stack is capturing or merging (main): the next shutter press waits for it.
     @ObservationIgnored private var stackBusy = false
+    /// All lenses at once: the back camera as the virtual multi-camera device (session queue).
+    @ObservationIgnored private var virtualLens: Lens?
+    /// Formats that came back empty with constituent delivery since the last reconfigure.
+    @ObservationIgnored private var allLensesFailed: Set<AllLenses.Format> = []
     @ObservationIgnored private var meterTimer: Timer?
     /// The viewfinder's exposure correction under a film look (`ViewfinderMatch`), stops.
     @ObservationIgnored private var viewfinderExposure: Double = 0
@@ -289,8 +296,10 @@ final class CameraController: NSObject {
         if old.saveLocation != s.saveLocation {
             if s.saveLocation { location.start() } else { location.stop(disabled: true) }
         }
-        // ProRAW on or off in the photo output needs a reconfigure; looks don't.
-        if old.shootsProRAW != s.shootsProRAW || Self.proRAWActive(old) != Self.proRAWActive(s) {
+        // ProRAW on or off in the photo output needs a reconfigure; looks don't. So does
+        // switching between the single lenses and all of them.
+        if old.shootsProRAW != s.shootsProRAW || Self.proRAWActive(old) != Self.proRAWActive(s)
+            || old.allLenses != s.allLenses {
             reconfigure(s, lens: currentLens)
         }
     }
@@ -376,6 +385,43 @@ final class CameraController: NSObject {
         result = Self.withRelativeZoom(result)
         DispatchQueue.main.async { self.lenses = result }
         lensesCache = result
+
+        // The back cameras as one device, for All lenses at once: the one with most lenses.
+        let virtual = AVCaptureDevice.DiscoverySession(
+            deviceTypes: [.builtInTripleCamera, .builtInDualWideCamera, .builtInDualCamera],
+            mediaType: .video, position: .back).devices.max { $0.constituentDevices.count < $1.constituentDevices.count }
+        if let virtual {
+            let switchOvers = virtual.virtualDeviceSwitchOverVideoZoomFactors.map { CGFloat(truncating: $0) }
+            let hasUltraWide = virtual.constituentDevices.contains { $0.deviceType == .builtInUltraWideCamera }
+            let main = result.first { $0.position == .back && $0.zoom == 1 && $0.device.deviceType == .builtInWideAngleCamera }
+            virtualLens = Lens(device: virtual, zoom: AllLenses.mainZoom(hasUltraWide: hasUltraWide, switchOvers: switchOvers),
+                               focalLength: main?.focalLength ?? 26, relativeZoom: 1)
+            Diag.log(.session, "all lenses: \(virtual.localizedName) = \(virtual.constituentDevices.map(\.localizedName).joined(separator: " + ")), "
+                     + "switch-overs \(switchOvers.map { LensZoom.label($0) }.joined(separator: ", "))")
+        } else {
+            virtualLens = nil
+            Diag.log(.session, "all lenses: no multi-camera device")
+        }
+        let available = virtual != nil
+        DispatchQueue.main.async { self.allLensesAvailable = available }
+    }
+
+    /// The lens a reconfigure should open: the virtual device for the back camera while All
+    /// lenses at once is on, never the virtual device once it's off.
+    private func resolvedLens(_ lens: Lens?, for s: CameraSettings) -> Lens? {
+        var target = lens ?? initialLens(for: s)
+        if target?.device.isVirtualDevice == true && !s.allLenses { target = initialLens(for: s) }
+        if s.allLenses, target?.position == .back, let virtualLens { target = virtualLens }
+        return target
+    }
+
+    /// Each back camera's zoom relative to the main lens, by device type (for labelling).
+    private func constituentZooms() -> [AVCaptureDevice.DeviceType: CGFloat] {
+        var out: [AVCaptureDevice.DeviceType: CGFloat] = [:]
+        for lens in lensesCache where lens.position == .back && lens.zoom == 1 {
+            out[lens.device.deviceType] = lens.relativeZoom
+        }
+        return out
     }
 
     @ObservationIgnored private var lensesCache: [Lens] = []
@@ -435,10 +481,11 @@ final class CameraController: NSObject {
         let focus = (focusMode, lensPosition)
 
         sessionQueue.async {
-            guard let lens = lens ?? self.initialLens(for: s) else {
+            guard let lens = self.resolvedLens(lens, for: s) else {
                 self.endTransition()
                 return
             }
+            self.allLensesFailed = []
             self.session.beginConfiguration()
             self.session.automaticallyConfiguresCaptureDeviceForWideColor = false
 
@@ -496,14 +543,15 @@ final class CameraController: NSObject {
             self.applyExposure(mode: exposureState.0, iso: exposureState.1, shutter: exposureState.2, bias: exposureState.3)
             self.applyWhiteBalance(wb)
             self.applyFocus(mode: focus.0, lensPosition: focus.1)
-            self.installCameraControls(device: device, zoom: !s.zoomLocked)
+            self.installCameraControls(device: device, zoom: !s.zoomLocked && !device.isVirtualDevice)
 
             let caps = self.readCapabilities(device: device)
             // The main camera says whether this phone has ProRAW at all (an iPhone Pro).
             let isMainCamera = lens.position == .back && lens.device.deviceType == .builtInWideAngleCamera
             DispatchQueue.main.async {
                 self.currentLens = lens
-                if self.settings.lastLensID != lens.id {
+                // The virtual device is a mode, not a lens to come back to.
+                if !lens.device.isVirtualDevice, self.settings.lastLensID != lens.id {
                     self.settings.lastLensID = lens.id
                     self.settings.save()
                 }
@@ -547,6 +595,19 @@ final class CameraController: NSObject {
         // Only turn ProRAW on when it's wanted — it changes how the output allocates buffers.
         if photoOutput.isAppleProRAWSupported {
             photoOutput.isAppleProRAWEnabled = Self.proRAWActive(s)
+        }
+        // All lenses at once: one photo per constituent camera from a single request.
+        if device.isVirtualDevice {
+            if photoOutput.isVirtualDeviceConstituentPhotoDeliverySupported {
+                photoOutput.isVirtualDeviceConstituentPhotoDeliveryEnabled = s.allLenses
+            }
+            let raws = photoOutput.availableRawPhotoPixelFormatTypes
+            Diag.log(.session, "all lenses: constituent delivery \(photoOutput.isVirtualDeviceConstituentPhotoDeliverySupported ? "supported" : "NOT supported"), "
+                     + "RAW formats \(raws.map(RawExposureCheck.fourCC).joined(separator: ", ")) "
+                     + "(ProRAW \(photoOutput.isAppleProRAWSupported ? "yes" : "no"), Bayer \(raws.contains { AVCapturePhotoOutput.isBayerRAWPixelFormat($0) } ? "yes" : "no")), "
+                     + "max \(photoOutput.maxPhotoDimensions.width)×\(photoOutput.maxPhotoDimensions.height)")
+        } else if photoOutput.isVirtualDeviceConstituentPhotoDeliverySupported {
+            photoOutput.isVirtualDeviceConstituentPhotoDeliveryEnabled = false
         }
         if photoOutput.isZeroShutterLagSupported { photoOutput.isZeroShutterLagEnabled = true }
         if photoOutput.isResponsiveCaptureSupported { photoOutput.isResponsiveCaptureEnabled = true }
@@ -726,7 +787,7 @@ final class CameraController: NSObject {
 
     /// Continuous pinch zoom on the current physical lens.
     func setZoom(_ factor: CGFloat) {
-        guard !settings.zoomLocked else { return }
+        guard !settings.zoomLocked, !allLensesActive else { return }
         zoomFactor = factor
         sessionQueue.async {
             self.withLockedDevice { d in
@@ -737,8 +798,13 @@ final class CameraController: NSObject {
 
     var zoomRange: ClosedRange<CGFloat> { 1...10 }
 
+    /// The back camera is running as all lenses at once.
+    var allLensesActive: Bool { currentLens?.device.isVirtualDevice == true }
+
     /// Back to 1× when Bayer RAW turns on.
     private func enforceZoomLock() {
+        // The virtual device's 1.0 is the ultra wide: its zoom stays on the main camera.
+        guard !allLensesActive else { return }
         if let lens = currentLens, lens.zoom != 1, let base = baseLens(of: lens) {
             select(lens: base)   // same glass: ramps the crop back to 1×
             return
@@ -1176,6 +1242,12 @@ final class CameraController: NSObject {
             if let connection = self.photoOutput.connection(with: .video), connection.isVideoRotationAngleSupported(rotation) {
                 connection.videoRotationAngle = rotation
             }
+            if !burst, s.allLenses, device.isVirtualDevice, self.photoOutput.isVirtualDeviceConstituentPhotoDeliveryEnabled {
+                var plan = PhotoPlan()
+                plan.location = place
+                plan.look = look
+                if self.captureAllLenses(plan: plan, settings: s, device: device, stacking: stacking) { return }
+            }
             let (avSettings, basePlan) = self.makePhotoSettings(s, device: device, burst: burst)
             var plan = basePlan
             plan.location = place
@@ -1224,6 +1296,96 @@ final class CameraController: NSObject {
             self.inFlight[id] = processor
             self.photoOutput.capturePhoto(with: avSettings, delegate: processor)
         }
+    }
+
+    // MARK: - All lenses at once
+
+    /// One request, one photo from each back camera (constituent photo delivery), in the
+    /// best format that hasn't failed since the last reconfigure: ProRAW, then HEIF/JPEG.
+    /// Returns false, having fired nothing, if every format is refused, so the caller takes
+    /// an ordinary shot on the virtual device. Session queue.
+    private func captureAllLenses(plan: PhotoPlan, settings s: CameraSettings, device: AVCaptureDevice,
+                                  stacking: Bool) -> Bool {
+        let proRAWType = photoOutput.availableRawPhotoPixelFormatTypes.first { AVCapturePhotoOutput.isAppleProRAWPixelFormat($0) }
+        let hevc = photoOutput.availablePhotoCodecTypes.contains(.hevc)
+        let formats = AllLenses.formats(proRAW: proRAWType != nil && photoOutput.isAppleProRAWEnabled, hevc: hevc,
+                                        failed: allLensesFailed)
+        let constituents = device.constituentDevices
+        let zooms = constituentZooms()
+        Diag.log(.capture, Self.exposureReport(device))
+        for format in formats {
+            let photoSettings: AVCapturePhotoSettings
+            switch format {
+            case .proRAW:
+                guard let proRAWType else { continue }
+                photoSettings = AVCapturePhotoSettings(rawPixelFormatType: proRAWType)
+            case .heif:
+                photoSettings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.hevc])
+            case .jpeg:
+                photoSettings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
+            }
+            let processor = AllLensesCaptureProcessor(
+                plan: plan, format: format, zooms: zooms,
+                willCapture: { [weak self] in self?.shutterBlink += 1 },
+                thumbnail: { [weak self] image in
+                    self?.lastThumbnail = image
+                    self?.lastThumbnailDate = Date()
+                },
+                completion: { [weak self] message, ids, mainID, formatFailed in
+                    guard let self else { return }
+                    let id = photoSettings.uniqueID
+                    self.sessionQueue.async {
+                        self.inFlightAllLenses[id] = nil
+                        if formatFailed { self.allLensesFailed.insert(format) }
+                    }
+                    Diag.log(.save, "all lenses: saved \(ids.count)\(message.map { " · " + $0 } ?? "")")
+                    DispatchQueue.main.async {
+                        if let mainID {
+                            // The main lens's shot is the one the thumbnail opens.
+                            self.lastSavedShotID = mainID
+                            if s.autoExport {
+                                Task { @MainActor in
+                                    for id in ids { await ShotExporter.autoExport(id, store: ShotStore.shared, options: .init(s)) }
+                                }
+                            }
+                        } else {
+                            self.lastThumbnail = nil
+                            self.lastSavedShotID = nil
+                        }
+                        if stacking { self.stackBusy = false }
+                        self.captureFinished()
+                        if let message { self.toast = formatFailed ? message + "; next shot tries another format" : message }
+                    }
+                })
+            let refused = PSCatchException {
+                photoSettings.virtualDeviceConstituentPhotoDeliveryEnabledDevices = constituents
+                let wanted = AVCapturePhotoOutput.QualityPrioritization.balanced
+                let most = self.photoOutput.maxPhotoQualityPrioritization
+                photoSettings.photoQualityPrioritization = wanted.rawValue <= most.rawValue ? wanted : most
+                if #available(iOS 18.0, *), self.photoOutput.isShutterSoundSuppressionSupported {
+                    photoSettings.isShutterSoundSuppressionEnabled = !s.shutterSound
+                }
+                if let preview = photoSettings.availablePreviewPhotoPixelFormatTypes.first {
+                    photoSettings.previewPhotoFormat = [
+                        kCVPixelBufferPixelFormatTypeKey as String: preview,
+                        kCVPixelBufferWidthKey as String: 1440,
+                        kCVPixelBufferHeightKey as String: 1440,
+                    ]
+                }
+                self.inFlightAllLenses[photoSettings.uniqueID] = processor
+                self.photoOutput.capturePhoto(with: photoSettings, delegate: processor)
+            }
+            if let refused {
+                inFlightAllLenses[photoSettings.uniqueID] = nil
+                allLensesFailed.insert(format)
+                Diag.error(.capture, "all lenses: \(format.label) refused (\(refused.name.rawValue): \(refused.reason ?? "no reason"))")
+                continue
+            }
+            Diag.log(.capture, "all lenses: \(constituents.count) lenses as \(format.label)")
+            return true
+        }
+        Diag.error(.capture, "all lenses: every format refused; one ordinary photo")
+        return false
     }
 
     // MARK: - Stacked RAW

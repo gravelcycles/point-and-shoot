@@ -350,10 +350,12 @@ struct SettingsView: View {
                 .pickerStyle(.segmented)
                 .accessibilityIdentifier("settings.rawStackFrames")
             }
+            Toggle("All lenses at once", isOn: camera.binding(\.allLenses))
+                .accessibilityIdentifier("settings.allLenses")
         } header: {
             Text("Experimental")
         } footer: {
-            Text("Exposure warnings: ▲ by EV when highlights blow out, ▼ when the picture is mostly dark; hold EV to flash those areas. The viewer says when a photo's RAW clipped. The eyedropper on the WB dial sets white balance from a grey or white you tap. Plain live view shows a flatter picture, closer to how the RAW develops. Stacked RAW takes a quick burst of Bayer RAW frames and merges them into one cleaner RAW (8 frames ≈ 1½ stops less noise); hold still, 1× only, no flash.")
+            Text("Exposure warnings: ▲ by EV when highlights blow out, ▼ when the picture is mostly dark; hold EV to flash those areas. The viewer says when a photo's RAW clipped. The eyedropper on the WB dial sets white balance from a grey or white you tap. Plain live view shows a flatter picture, closer to how the RAW develops. Stacked RAW takes a quick burst of Bayer RAW frames and merges them into one cleaner RAW (8 frames ≈ 1½ stops less noise); hold still, 1× only, no flash. All lenses at once saves a photo from every back lens (0.5, 1×, 2…) with each press; they may come as HEIF rather than RAW.")
         }
     }
 

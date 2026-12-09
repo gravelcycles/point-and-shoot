@@ -116,6 +116,10 @@ Responsive capture and zero shutter lag are turned on wherever the hardware supp
   16 Bayer RAW frames at one exposure, aligned and merged into one cleaner RAW (8 frames ≈
   1½ stops less noise) that edits like any other. Hold still for a moment; it needs 1× and
   no flash, and says so when it takes a single frame instead. The viewer shows "RAW ×8".
+- **All lenses at once** (experimental, off by default): every press saves one photo from
+  each back lens (0.5, 1×, 2…) taken at the same instant. The lens picker shows ALL and
+  there's no zoom. Apple offers Bayer RAW only on single lenses, so these come as ProRAW if
+  the phone allows it, otherwise HEIF; the viewer says which lens each one is.
 - **Tap** to focus and meter. **Hold** to lock AE/AF. **Pinch** to zoom.
 - **Drag up/down on the viewfinder** for exposure compensation in ⅓-stop clicks, with a
   sun slider.
