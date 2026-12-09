@@ -30,7 +30,7 @@ ctl7b.recovery = 0.6
 
 var out: [String: Any] = [:]
 var timing: [String: [Double]] = [:]
-for id in ["print", "phromagraph", "punch", "portrait400", "threestrip", "blockbuster", "night800", "bleachbypass", "bleach", "noir"] {
+for id in ["print", "phromagraph", "punch", "portrait400", "golden200", "threestrip", "blockbuster", "night800", "bleachbypass", "bleach", "noir"] {
     let s = FilmStock.named(id)
     var neutral: [[Double]] = [], neutralCtl: [[Double]] = []
     for st in stride(from: -6.0, through: 6.0, by: 0.5) {

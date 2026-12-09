@@ -116,43 +116,40 @@ final class BayerStack {
 
     /// Level 0: the mosaic binned 2×2 (one grey per CFA cell); each next level halves it.
     static func pyramid(_ mosaic: [Float], width: Int, height: Int) -> ([[Float]], [(w: Int, h: Int)]) {
-        var levels: [[Float]] = []
-        var dims: [(w: Int, h: Int)] = []
-        let gw = width / 2, gh = height / 2
-        var grey = [Float](repeating: 0, count: gw * gh)
-        mosaic.withUnsafeBufferPointer { m in
-            grey.withUnsafeMutableBufferPointer { g in
-                for y in 0..<gh {
-                    let r0 = 2 * y * width, r1 = r0 + width
-                    for x in 0..<gw {
-                        let c = 2 * x
-                        g[y * gw + x] = 0.25 * (m[r0 + c] + m[r0 + c + 1] + m[r1 + c] + m[r1 + c + 1])
-                    }
-                }
-            }
-        }
-        levels.append(grey)
-        dims.append((gw, gh))
+        var levels: [[Float]] = [bin2x2(mosaic, width: width, height: height)]
+        var dims: [(w: Int, h: Int)] = [(width / 2, height / 2)]
         while levels.count < 4 {
             let (pw, ph) = dims[dims.count - 1]
             let w = pw / 2, h = ph / 2
             guard w >= alignTile * 2, h >= alignTile * 2 else { break }
-            var next = [Float](repeating: 0, count: w * h)
-            levels[levels.count - 1].withUnsafeBufferPointer { p in
-                next.withUnsafeMutableBufferPointer { n in
-                    for y in 0..<h {
-                        let r0 = 2 * y * pw, r1 = r0 + pw
-                        for x in 0..<w {
-                            let c = 2 * x
-                            n[y * w + x] = 0.25 * (p[r0 + c] + p[r0 + c + 1] + p[r1 + c] + p[r1 + c + 1])
-                        }
-                    }
-                }
-            }
-            levels.append(next)
+            levels.append(bin2x2(levels[levels.count - 1], width: pw, height: ph))
             dims.append((w, h))
         }
         return (levels, dims)
+    }
+
+    /// Averages each 2×2 block (spelled out step by step: one long expression here took
+    /// newer compilers longer than they allow to type-check).
+    static func bin2x2(_ source: [Float], width: Int, height: Int) -> [Float] {
+        let w = width / 2, h = height / 2
+        var out = [Float](repeating: 0, count: w * h)
+        source.withUnsafeBufferPointer { (src: UnsafeBufferPointer<Float>) -> Void in
+            out.withUnsafeMutableBufferPointer { (dst: inout UnsafeMutableBufferPointer<Float>) -> Void in
+                for y in 0..<h {
+                    let r0: Int = 2 * y * width
+                    let r1: Int = r0 + width
+                    for x in 0..<w {
+                        let c: Int = 2 * x
+                        var sum: Float = src[r0 + c]
+                        sum += src[r0 + c + 1]
+                        sum += src[r1 + c]
+                        sum += src[r1 + c + 1]
+                        dst[y * w + x] = 0.25 * sum
+                    }
+                }
+            }
+        }
+        return out
     }
 
     // MARK: - Alignment
