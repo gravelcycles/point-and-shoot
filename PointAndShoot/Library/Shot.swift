@@ -63,6 +63,10 @@ struct Shot: Codable, Identifiable, Hashable {
     /// The stacked shot this ProRAW was taken next to, to compare (Stacked RAW's "Also shoot
     /// ProRAW to compare"); nil for every other shot. The stack may since be deleted.
     var compareOf: UUID?
+    /// All lenses at once: the shots from one press share a group, each with its lens's
+    /// zoom relative to the main lens (0.5, 1, 2…).
+    var groupID: UUID?
+    var groupZoom: Double?
 
     init(id: UUID = UUID(), captured: Date = Date(), kind: Kind, original: String) {
         self.id = id
@@ -108,7 +112,7 @@ struct Shot: Codable, Identifiable, Hashable {
     private enum CodingKeys: String, CodingKey {
         case id, captured, kind, original, keep, trashedAt, exportedAt, revision, added, restoredAt
         case pixelWidth, pixelHeight, lens, focalLength35, exposureTime, fNumber, iso, kelvin, latitude, longitude
-        case rawClipped, rawStopsUnder, stackFrames, compareOf
+        case rawClipped, rawStopsUnder, stackFrames, groupID, groupZoom, compareOf
     }
 
     init(from decoder: Decoder) throws {
@@ -137,6 +141,8 @@ struct Shot: Codable, Identifiable, Hashable {
         rawStopsUnder = try c.decodeIfPresent(Double.self, forKey: .rawStopsUnder)
         stackFrames = try c.decodeIfPresent(Int.self, forKey: .stackFrames)
         compareOf = try? c.decodeIfPresent(UUID.self, forKey: .compareOf)
+        groupID = try c.decodeIfPresent(UUID.self, forKey: .groupID)
+        groupZoom = try c.decodeIfPresent(Double.self, forKey: .groupZoom)
     }
 
     /// The viewer's exposure note from the RAW check, when it found something.

@@ -89,17 +89,17 @@ final class ExtraControlsTests: XCTestCase {
                        pow(2, ExtraGrades.localToneLimit), accuracy: 1e-9)
         XCTAssertLessThan(ExtraGrades.localToneGain(region: d, average: average, amount: 1, sceneLinear: false),
                           ExtraGrades.localToneGain(region: d, average: average, amount: 1, sceneLinear: true))
-        // Through the whole edit, on a film look and on Original: it changes the picture.
+        // Through the whole edit, on a film look and on Original: older grades that used it
+        // still render with it (its slider left the editor in 2026-12).
         for start in [EditRecipe(), printRecipe] {
             var r = start
             r.localTone = 80
             XCTAssertGreaterThan(maxDiff(pixels(r), pixels(start)), 0.01)
         }
-        // It sits under the looks strip: trying another look keeps it, like Apple Tone.
+        // No slider any more: like Subject, a look change clears it, and a look never sets it.
         var r = EditRecipe()
         r.localTone = 60
-        for look in Look.all { XCTAssertEqual(r.withLook(look).localTone, 60, look.id) }
-        // A look on its own never sets it.
+        for look in Look.all { XCTAssertNil(r.withLook(look).localTone, look.id) }
         for look in Look.all { XCTAssertNil(look.recipe.localTone, look.id) }
     }
 
@@ -210,7 +210,7 @@ final class ExtraControlsTests: XCTestCase {
         XCTAssertEqual(ev, log2(1.6 * 1.6 * 4000) + 1, accuracy: 1e-9)
         XCTAssertEqual(EditPipeline.appleToneExposure(properties: exif), ViewfinderMatch.correction(ev100: ev), accuracy: 1e-9)
         XCTAssertLessThan(EditPipeline.appleToneExposure(properties: exif), EditRecipe.naturalBias, "a bright day comes down")
-        // Kept when the look changes, like the RAW tab's settings.
+        // Kept when the look changes, like the RAW develop's settings.
         let other = Look.all.first { $0.recipe.film != nil && $0.id != r.look }!
         XCTAssertEqual(r.withLook(other).appleTone, true)
         // Engine 1 (its un-render never saw a RAW) and Original ignore it.
@@ -377,12 +377,23 @@ final class ExtraControlsTests: XCTestCase {
         for a in all {
             XCTAssertNotNil(EditorHelp.controls[a.id], "\(a.id) has no ⓘ text")
         }
-        for id in ["mono", "pixelGrain", "mixerBands", "mixerChannel", "appleTone", "highlightRecovery", "localTone"] {
+        for id in ["mono", "pixelGrain", "mixerBands", "mixerChannel", "appleTone", "highlightRecovery"] {
             XCTAssertNotNil(EditorHelp.controls[id], id)
         }
-        for tab in ["contrast", "shadowHighlight", "grain", "printer", "process", "silver", "curveLights", "sky", "local", "raw", "recovery"] {
+        // Apple Tone reads differently on film looks (a gain map) and Original (Apple's own).
+        XCTAssertNotNil(EditorHelp.controls["appleTone"]?.film)
+        for tab in ["contrast", "shadowHighlight", "grain", "printer", "process", "silver", "curveLights", "sky", "local", "recovery"] {
             XCTAssertNotNil(EditorHelp.together(tab, isFilm: true), tab)
         }
+        XCTAssertNotNil(EditorHelp.together("local", isFilm: false))
+        // Local Tone and Tone → RAW (Apple Local Tone, Film Contrast) left the editor
+        // (2026-12, "remove our own local tone ... and remove the other RAW feature"): no
+        // slider, no text. Their recipe fields still decode and render.
+        for id in ["localTone", "rawLTM", "rawBoost"] {
+            XCTAssertNil(Adjustment.catalog[id], id)
+            XCTAssertNil(EditorHelp.controls[id], id)
+        }
+        XCTAssertNil(EditorHelp.together("raw", isFilm: true))
         // The Subject mask left the editor ("remove tone->subject"): no slider, no text.
         for id in ["subjectExposure", "subjectSaturation"] {
             XCTAssertNil(Adjustment.catalog[id], id)

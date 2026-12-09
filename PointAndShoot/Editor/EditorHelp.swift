@@ -46,13 +46,10 @@ enum EditorHelp {
             film: "Gives just the sky more or less light before the film sees it, like a graduated ND filter (±2 stops). Going down brings back the colour and clouds of a sky that prints white, because the RAW is developed with extra headroom. The sky is found by colour and position, with soft edges."),
         "skySaturation": Entry(text: "More or less colour in the sky only: deepen a blue sky, or take the colour out of a hazy one."),
         "highlightRecovery": Entry(text: "Brings back skies and other bright areas that print as plain white. The RAW is developed with extra headroom, then everything brighter than about a stop over mid-grey is compressed: at 100 a sky 4 stops over prints about where a 2-stop one did, clouds and all. Shadows and midtones stay put."),
-        "rawLTM": Entry(text: "How much of Apple's local tone mapping the RAW develop uses: the iPhone camera's trick of lifting shade and holding skies. 0 is a flat, honest develop; more looks more like the Camera app."),
-        "rawBoost": Entry(text: "How much of Apple's base tone curve the RAW develop applies: more is contrastier and brighter in the midtones, less is flatter and more neutral."),
         // Looks (under the looks strip)
-        "localTone": Entry(
-            text: "Dodges and burns: shaded areas come up and bright ones come down, region by region, while fine detail and texture stay. Like the iPhone's own processing (faces out of shade, skies holding their clouds), but you set how much. Stays as you try other looks.",
-            film: "Dodges and burns the light before the film sees it, like a printer holding back the shade and burning in the sky, so it still prints like film. At 100 an area 3 stops darker than the average comes up about 1.8 stops; high values can leave a soft glow along hard edges. Stays as you try other looks."),
-        "appleTone": Entry(text: "Prints Apple's own rendering of the RAW instead of its plain light, the way the viewfinder shows the film look: shade lifted, skies held, the viewfinder's brightness. Tone → RAW then sets how much of Apple's rendering is used. Stays as you try other looks."),
+        "appleTone": Entry(
+            text: "How much of the iPhone's own local tone mapping the RAW is developed with: shade lifted, skies and windows held, like the Camera app. 0 is the RAW's plain, even develop; the mark is the camera's own amount. Stays as you try other looks.",
+            film: "Borrows just the iPhone's local tone mapping, region by region, before the film sees the light: faces come up out of shade and skies hold, as the viewfinder shows them, while the film keeps its own curve and colour. 0 is the plain develop, 100 Apple's full amount. Stays as you try other looks."),
         // Color
         "warmth": Entry(
             text: "White balance, blue (−) to amber (+). On a RAW it changes the develop's colour temperature (about 40 K a step), the same as setting white balance in camera.",
@@ -116,18 +113,14 @@ enum EditorHelp {
             return "The curve's four points each bend one quarter of the tone scale, after the look; black and white never move. Lights + with Darks − is a classic S-curve. Use the main tone controls first."
         case "local":
             return isFilm
-                ? "Two ways to get what the iPhone's own processing does to a scene. Apple Tone prints Apple's rendering, as the viewfinder shows it (Tone → RAW tunes it); Local Tone is your own dodge and burn on the plain develop. Try one first; together they add up."
-                : "Local Tone evens out light and shade region by region. On a RAW, Tone → RAW → Apple Local Tone does something similar the Camera app's way; the two add up."
+                ? "Apple Tone changes only where the light falls, never the overall brightness: Exposure still sets that. It adds to Shadows and Highlights (Tone), which work on the whole tone scale; for a sky that still prints white, add Highlight Recovery or Sky Exposure. A photo edited with the earlier Apple Tone switch shows Classic until you move the slider."
+                : "Apple Tone is the Camera app's own way of evening out light and shade, in the RAW develop. Shadows and Highlights (Tone) then work on top of it, so with more Apple Tone you need less of them."
         case "recovery":
             return "Highlight Recovery compresses every bright area evenly. For just the sky, Sky Exposure (Tone → Sky) darkens it before the film. Together: some Recovery for the whole picture, then Sky Exposure − for a dramatic sky. Highlights − darkens nearly the whole picture instead."
         case "sky":
             return isFilm
                 ? "Sky Exposure changes the sky's light before the film, like a graduated ND filter, so darkening a bright sky brings its clouds back instead of turning white into grey. Sky Saturation applies after the film. Highlight Recovery (Tone) does the same for every bright area at once."
                 : "Both apply only where the sky is, on top of the rest of the edit: a darker, deeper sky, or a lighter, softer one."
-        case "raw":
-            return isFilm
-                ? "With Apple Tone on, these set how much of Apple's rendering the film prints: Apple Local Tone is the shade-lifting, sky-holding part, Film Contrast Apple's base curve. Lower both and it comes close to the plain develop."
-                : "These set how the RAW is developed before anything else. Apple Local Tone and Film Contrast together make up Apple's own rendering; at 0 you get the RAW's plain, flat data."
         case "balance":
             return "Warmth and Tint together set white balance: Warmth for daylight vs. tungsten, Tint for green vs. magenta casts. Set them before colour grading."
         case "saturation":

@@ -31,6 +31,7 @@ final class EditSession {
             // nil; rendered as nil, the preview came out ~2 stops darker than the save.)
             let settled = recipe.withFilmDevelopExposure(for: shot)
             if settled != recipe { recipe = settled }
+            if recipe.usesAppleToneMap { loadAppleToneMap() }
             if recipe != oldValue {
                 recipeRevision &+= 1
                 // The crop tool draws the photo before crop and straighten and places it
@@ -70,6 +71,10 @@ final class EditSession {
     private(set) var detailReady = false
     /// The canvas is zoomed in: render from the detail source once it's loaded.
     var zoomedIn = false
+    /// Apple Tone's gain map for this RAW (`AppleToneMap`), loaded off the main thread the
+    /// first time the slider is above 0. Until it arrives the preview renders without it.
+    private(set) var appleToneMap: CIImage?
+    @ObservationIgnored private var appleToneMapRequested = false
     private var useDetail: Bool { zoomedIn && detailReady }
 
     init(shot: Shot, store: ShotStore) {
@@ -147,6 +152,7 @@ final class EditSession {
 
         recipe = loaded
         savedRecipe = loaded
+        if loaded.usesAppleToneMap { loadAppleToneMap() }
         // A film photo from before film looks had a develop exposure (shot before
         // 2026-11-14) developed its RAW ~1.9 EV dark. Develop it like every film photo now,
         // from the RAW at the fixed exposure; it opens as an unsaved change, so Save keeps it.
@@ -223,7 +229,8 @@ final class EditSession {
     func cropBasePreview() -> CIImage? {
         // Not the placeholder: it's the saved preview, already cropped.
         guard let base = sourcePreview() else { return nil }
-        return EditPipeline.apply(Self.cropBase(recipe), to: base, developedFromRAW: developsFromRAW, applyCrop: false)
+        return EditPipeline.apply(Self.cropBase(recipe), to: base, developedFromRAW: developsFromRAW, applyCrop: false,
+                                  appleTone: appleToneMap)
     }
 
     /// The angle (degrees, clockwise, like `straighten`) that levels the horizon Vision finds
@@ -277,7 +284,7 @@ final class EditSession {
 
     func editedPreview() -> CIImage? {
         guard let base = sourcePreview() else { return placeholder }
-        return EditPipeline.apply(recipe, to: base, developedFromRAW: developsFromRAW)
+        return EditPipeline.apply(recipe, to: base, developedFromRAW: developsFromRAW, appleTone: appleToneMap)
     }
 
     private func sourcePreview() -> CIImage? {
@@ -286,6 +293,24 @@ final class EditSession {
             return raw.outputImage
         }
         return (useDetail ? detailBase : nil) ?? previewBase
+    }
+
+    /// Loads Apple Tone's gain map once (from the shot's folder, or measured from the RAW:
+    /// two small develops, a few hundred ms), then re-renders the canvas.
+    private func loadAppleToneMap() {
+        guard hasRAW, !appleToneMapRequested else { return }
+        appleToneMapRequested = true
+        let shot = self.shot
+        let dir = self.dir
+        Task {
+            let map = await Task.detached(priority: .userInitiated) { () -> GainBox in
+                GainBox(image: AppleToneMap.gain(for: shot, in: dir))
+            }.value.image
+            guard let map else { return }
+            appleToneMap = map
+            recipeRevision &+= 1
+            cropBaseRevision &+= 1
+        }
     }
 
     /// Aspect (w/h) of the oriented, straightened frame — for crop aspect presets.
@@ -418,6 +443,11 @@ final class EditSession {
         recipe = Self.blank(recipe)
         return await save()
     }
+}
+
+/// A gain map built off the main thread, handed back once.
+private struct GainBox: @unchecked Sendable {
+    let image: CIImage?
 }
 
 /// A RAW filter opened off the main thread, handed back once (never shared after).

@@ -215,6 +215,9 @@ struct CameraSettings: Codable, Equatable {
     /// next to the stack, to compare against Apple's own multi-frame merge. On while Stacked
     /// RAW is experimental; only where the phone has ProRAW (`stackComparesProRAW`).
     var rawStackCompare: Bool = true
+    /// All lenses at once: the back camera runs as the virtual multi-camera device and each
+    /// press saves one photo per lens (`AllLensesCaptureProcessor`). No zoom, no lens picker.
+    var allLenses: Bool = false
     var frameLines: FrameLines = .none
     var volumeShutter: Bool = true
     /// Geotag photos (GPS works offline / in airplane mode).

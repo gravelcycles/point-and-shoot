@@ -129,6 +129,10 @@ Responsive capture and zero shutter lag are turned on wherever the hardware supp
   own photo just before the stack, marked "ProRAW (compare)": swipe between the two to set
   the stack against Apple's own multi-frame merge. If the phone won't bracket with ProRAW
   on, the press keeps the ProRAW and says so.
+- **All lenses at once** (experimental, off by default): every press saves one photo from
+  each back lens (0.5, 1×, 2…) taken at the same instant. The lens picker shows ALL and
+  there's no zoom. Apple offers Bayer RAW only on single lenses, so these come as ProRAW if
+  the phone allows it, otherwise HEIF; the viewer says which lens each one is.
 - **Tap** to focus and meter. **Hold** to lock AE/AF. **Pinch** to zoom.
 - **Drag up/down on the viewfinder** for exposure compensation in ⅓-stop clicks, with a
   sun slider.
@@ -193,18 +197,19 @@ Chromagraph. Nothing reaches your camera roll until you tap Export, or turn on A
   sliders (double-tap one to reset it; every drag is one Undo step).
   - **Looks**: Phromagraph (Chromagraph, measured), Punch and Noir; Film Stocks;
     Movie; and Grades, with live thumbnails and a set menu. Every look develops from the
-    RAW. Under the looks:
-    - a **Local Tone** slider that dodges and burns: shade comes up, skies come down, and
-      detail stays;
-    - for film looks on a RAW, an **Apple Tone** switch: the film prints Apple's own
-      rendering of the RAW, its local tone mapping included, so the photo comes out the
-      way the viewfinder showed it.
-    Both stay as you try other looks.
+    RAW. Under the looks, on a RAW, an **Apple Tone** slider: how much of the iPhone's own
+    local tone mapping the photo gets (faces lifted out of shade, skies held, as the
+    viewfinder shows them). Under a film look it borrows only that, region by region, and
+    never changes the overall brightness or the film's colour: 0 is the plain develop, 100
+    Apple's full amount. On Original it's Apple's own local tone mapping in the develop,
+    starting at the camera's amount. It stays as you try other looks. (Photos edited with
+    the earlier Apple Tone switch keep looking the same and show "Apple Tone · Classic"
+    until you move the slider.)
   - **Optional controls** (each can be switched off in Preferences → Processing → Editor
     Controls): a **Film** tool for film looks (Printer Lights, Push/Pull, Flashing, Silver
     Retention, Grain Colour, Halation Size and Colour), plus **Colour Grading**, a **Tone
-    Curve**, **Dehaze**, a **Sky** mask with its own exposure and saturation, and Local
-    Tone & Apple Tone (Looks tool).
+    Curve**, **Dehaze**, a **Sky** mask with its own exposure and saturation, and Apple
+    Tone (Looks tool).
   - **Highlight Recovery** (Tone, film looks) brings back skies that print white: the RAW
     keeps its highlight headroom and the brightest parts of the scene are compressed before
     the film. Under a film look, **Sky Exposure** works like a graduated ND filter on the
