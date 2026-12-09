@@ -167,6 +167,11 @@ has `floor` 0, and split toning is gone or a trace.
 | Slide (`classicslide`) | Kodachrome | Dark key, hard contrast, dense crimson reds and gold against muted olive greens and deep skies |
 | Lush (`lush`) | Velvia | Lush greens, violet-leaning deep skies, warm hues pushed to red, hard white clip |
 | Golden 200 (`golden200`, 2026-12-08, v2 12-09, §1⅞) | Gold 200 / UltraMax, Frontier-scanned | Golden skin, hot yellows, colour in the mid-tones draining to cream highlights, pale cyan skies, open olive blacks, a top end that never clips |
+| Golden Neutral / +2 / Pushed / 400 (`goldenneutral`, `goldenover`, `goldenpush`, `golden400`, 2026-12-09, §1⅞) | Gold 200 on a Noritsu; two stops over; a stop under, pushed; UltraMax 400 | Variations designed over Golden 200 (set `golden`) |
+| Vivid 100 (`vivid100`, 2026-12-09) | Ektar 100 | Highest gamma, punchy saturated reds, deep blue skies, neutral greys, fine grain |
+| Metro 400 (`metro400`, 2026-12-09) | Superia X-TRA 400 | Lime-to-emerald greens, cool cyan-blue highlights over warmer shadows (blue gamma 0.75 vs red 0.57), soft toe |
+| Mint 400 (`mint400`, 2026-12-09) | Pro 400H | High key, pastel, mint greens, pink skin, pale cool skies |
+| Glow 800T (`glow800`, 2026-12-09) | CineStill 800T (Vision3 500T, no remjet) | Cool and teal by day, strong red halation, soft contrast into deep blacks; lighter and less pushed than Night 800 |
 | Three-Strip (`threestrip`) | Technicolor dye transfer | High key, pure dense primaries (key black), rosy skin, warm light |
 | Blockbuster (`blockbuster`) | Teal and orange, done by a colourist | Skin hue locked, greens and skies turned teal, purples muted, neutral blacks |
 | Night 800 (`night800`) | CineStill 800T | Cyan shadows under amber light, red halation, low key, grain |
@@ -308,6 +313,49 @@ were measured on the scans against Apple's own render of the same kind of scenes
 **Ask the owner on the device:** v1 photos keep v1 (pinned tuning); picking the look again
 brings v2. Side by side with the roll: are faces golden in full sun without going yellow?
 Do the shadows stay open? Is the key bright enough?
+
+### Variations and datasheet stocks (2026-12-09)
+
+The owner liked Golden 200 v2 and asked for variations, plus other popular films rebuilt
+from data online. Their rule for this phase: **"yes and" until the best ones are found**;
+overlap is fine if a look is better. So these are candidates, kept next to Golden 200 (the
+baseline), to retire with `Look.retired` once the owner has picked.
+
+**Data.** Kodak and Fuji datasheet curves as digitised in spektrafilm's profiles
+(https://github.com/andreavolpato/spektrafilm; profiles CC BY-SA 4.0, code GPLv3): read
+for summary numbers only, nothing copied, nothing of spektrafilm run. Per stock: gamma
+per layer (median slope of the straight line), latitude (stops where the slope is over 60%
+of its peak), spectral sensitivity peaks.
+
+| Stock | Gamma R / G / B | Latitude (stops) | Red peak | Reading |
+|---|---|---|---|---|
+| Gold 200 | 0.53 / 0.49 / 0.56 | 8.3 | 655 nm | the shortest latitude: the compressed top end |
+| UltraMax 400 | 0.51 / 0.47 / 0.54 | 10.1 | 655 nm | a longer top, broader sensitivities |
+| Ektar 100 | 0.57 / 0.50 / 0.57 | 10.1 | 650 nm (widest) | the most contrast: punchy |
+| Superia X-TRA 400 | 0.57 / 0.57 / 0.75 | 10.6 | 630 nm | blue far steeper than red: cool highlights over warm shadows |
+| Pro 400H | 0.47 / 0.45 / 0.57 | 9.9 | 610 nm (4th layer) | soft, pastel; the short red layer |
+| Vision3 500T (CineStill 800T) | 0.45 / 0.40 / 0.50 | 10.5 | 655 nm | the flattest |
+| Portra 800, pushed 2 stops | 0.69 / 0.59 / 0.71 (from 0.52 / 0.47 / 0.53) | 9.4 | | a push raises gamma ~33%: Golden Pushed uses ~15% for one stop |
+
+**Method.** Each look starts from Golden 200 v2, the one rendering we've matched to real
+scans (Frontier), and changes what the datasheet and the stock's documented rendering say
+differ: contrast and shoulder from gamma and latitude; crossover from the layers' gamma
+ratios relative to Gold's (about half the raw difference, since the scanner corrects some);
+hue twists, printer lights and grain from how each stock is described. The scanner
+variation (Golden Neutral) is from descriptions only: Noritsu flatter, more neutral, more
+highlight detail. Sheets were made on our own DNGs (sunny, overcast and a lamp-lit
+alley).
+
+**Spread** on the 12-DNG set, where the existing looks' median nearest neighbour is 0.045:
+Film Stocks' new looks land 0.038–0.050 from their nearest (Vivid 100–Punch 0.038, Metro
+400–Portrait 400 0.048, Mint 400–Portrait 400 0.050, Glow 800T–Evergreen 0.046). The Golden
+family is 0.031–0.055 apart by design (variations of one film).
+
+**Unverified:** none of these were matched to real scans of the stocks. A roll of scans
+(`roll-match.py`) or paired shots of any of them would turn a design into a fit. Pairs:
+the film frame plus an iPhone ProRAW of the same scene at 1×, with the film camera's
+aperture and shutter written down, a bracketed scene or two, and a grey card in a few
+frames.
 
 ## 2. The owner's taste (from their own words)
 

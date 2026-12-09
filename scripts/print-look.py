@@ -559,7 +559,7 @@ def parity():
     i_pr = [(0, 0, 0), (10, 20, 30), (24, 24, 24), (47, 47, 47), (40, 9, 25), (16, 17, 18), (3, 45, 23), (12, 30, 8)]
     colors = np.array([(0.9, 0.55, 0.3), (1.6, 0.4, 0.2), (0.2, 0.5, 1.2), (0.05, 0.3, 0.06)])
     worst = 0.0
-    for sid in ("print", "phromagraph", "punch", "portrait400", "golden200", "threestrip", "blockbuster", "night800", "bleachbypass", "bleach", "noir"):
+    for sid in ("print", "phromagraph", "punch", "portrait400", "golden200", "glow800", "threestrip", "blockbuster", "night800", "bleachbypass", "bleach", "noir"):
         st, s = stocks[sid], sw[sid]
         neg, negd = F.negative_cube(st, "sceneLinear", 48), F.negative_cube(st, "displayReferred", 48)
         negd1 = F.negative_cube(st, "displayReferred", 48, engine=1)

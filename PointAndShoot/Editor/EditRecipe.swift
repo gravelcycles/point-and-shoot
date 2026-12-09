@@ -670,13 +670,14 @@ struct Adjustment: Identifiable {
 /// picker and the editor's Looks tool show one set (or all), and the guide groups by set.
 /// Stored by id (`CameraSettings.lookSet`), so an unknown id just means "all".
 enum LookSet: String, CaseIterable, Identifiable {
-    case essentials, stocks, movie, grades
+    case essentials, stocks, golden, movie, grades
     var id: String { rawValue }
 
     var name: String {
         switch self {
         case .essentials: "Essentials"
         case .stocks: "Film Stocks"
+        case .golden: "Golden 200"
         case .movie: "Movie"
         case .grades: "Grades"
         }
@@ -687,6 +688,7 @@ enum LookSet: String, CaseIterable, Identifiable {
         switch self {
         case .essentials: "Phromagraph, Punch and Noir."
         case .stocks: "Real film stocks: each renders skin, foliage and skies its own way, with dense blacks and dye-dense color."
+        case .golden: "Golden 200, matched to a real roll, and its variations: the same film on a neutral scanner, two stops over, pushed, and its 400-speed sibling."
         case .movie: "Movie grades built like film: Technicolor, teal and orange, tungsten night, bleach bypass."
         case .grades: "An earlier pass at movie grades, kept to compare: neon night, seventies slide and a gritty bleach bypass."
         }
@@ -749,16 +751,42 @@ struct Look: Identifiable {
         // pinned tuning or `FilmStock.Legacy` (see `Look.retired`).
         Look(id: "portrait400", name: "Portrait 400", detail: "Portrait negative: soft contrast into real blacks, warm luminous skin, olive-leaning greens, pale cyan skies and a long, forgiving highlight roll-off.",
              set: .stocks, apply: film("portrait400") { $0.structure = -6 }),
+        // The owner liked Portrait 400 at Exposure −1 for its highlights, but not how dark it
+        // made the rest (2026-12-09). Measured: −1 cut the share near white from 14% to 5%
+        // and brought back highlight colour; Highlight Recovery 60 at 0 EV does the same
+        // (4.6%) and leaves shadows and mid-tones where they were. Same stock.
+        Look(id: "portrait400plus", name: "Portrait 400+", detail: "Portrait 400 with its highlights held back: skies, clouds and bright skin keep their colour and detail, and shadows and mid-tones stay just as bright.",
+             set: .stocks, apply: film("portrait400") { $0.structure = -6; $0.highlightRecovery = 60 }),
         Look(id: "evergreen", name: "Evergreen", detail: "Fuji-style negative: cool and crisp, emerald greens, pink-leaning skin, magenta highlights over green shadows.",
              set: .stocks, apply: film("evergreen") { $0.vignette = 8 }),
         Look(id: "classicslide", name: "Slide", detail: "Classic slide film: dense blacks, hard contrast, intense reds and golden yellows against muted olive greens and deep blue skies.",
              set: .stocks, apply: film("classicslide") { $0.vignette = 12 }),
         Look(id: "lush", name: "Lush", detail: "Vivid landscape slide: lush greens, deep violet-leaning skies, warm colors pushed toward red and a hard white clip.",
              set: .stocks, apply: film("lush") { $0.vignette = 14; $0.structure = 8 }),
+        // Designed from the stocks' datasheet curves (gamma per layer, latitude, spectral
+        // sensitivities) and how each is known to render, on Golden 200's lab rendering
+        // (docs/film-looks.md §1⅞). Names avoid the films' trademarks, like the rest.
+        Look(id: "vivid100", name: "Vivid 100", detail: "Fine-grain vivid negative: punchy, saturated reds and deep blue skies, neutral greys and dense blacks.",
+             set: .stocks, apply: film("vivid100") { $0.vignette = 8 }),
+        Look(id: "metro400", name: "Metro 400", detail: "Consumer 400 negative, Fuji-style: lime-to-emerald greens, cool cyan-blue highlights over warmer shadows, soft blacks.",
+             set: .stocks, apply: film("metro400") { $0.vignette = 10 }),
+        Look(id: "mint400", name: "Mint 400", detail: "Pastel pro negative: airy and soft, mint greens, pink skin, pale cool skies.",
+             set: .stocks, apply: film("mint400") { $0.vignette = 6 }),
+        Look(id: "glow800", name: "Glow 800T", detail: "Tungsten movie film without its anti-halation layer: cool and teal by day, warm lights glowing red, soft contrast into deep blacks.",
+             set: .stocks, apply: film("glow800") { $0.vignette = 15 }),
         // Matched to the owner's roll of consumer 200 film, lab-scanned (2026-12-08): no RAWs,
-        // so it was fitted to the scans' own statistics (scripts/roll-match.py).
+        // so it was fitted to the scans' own statistics (scripts/roll-match.py). The rest of
+        // its set are variations designed over it (2026-12-09).
         Look(id: "golden200", name: "Golden 200", detail: "Consumer daylight negative, lab-scanned: golden skin and hot yellows, colour that lives in the mid-tones and fades to cream in the highlights, pale cyan skies, open olive shadows and a top end that never clips.",
-             set: .stocks, apply: film("golden200") { $0.vignette = 10 }),
+             set: .golden, apply: film("golden200") { $0.vignette = 10 }),
+        Look(id: "goldenneutral", name: "Golden Neutral", detail: "Golden 200 on a neutral lab scanner: flatter, more highlight detail, less olive in the shadows, truer reds and greens.",
+             set: .golden, apply: film("goldenneutral") { $0.vignette = 10 }),
+        Look(id: "goldenover", name: "Golden +2", detail: "Golden 200 shot two stops over: airy and pastel, open shadows, soft cream highlights, finer grain.",
+             set: .golden, apply: film("goldenover") { $0.vignette = 8 }),
+        Look(id: "goldenpush", name: "Golden Pushed", detail: "Golden 200 a stop under, pushed a stop: more contrast, thin green-cyan shadows, punchy mid-tones, more grain.",
+             set: .golden, apply: film("goldenpush") { $0.vignette = 14 }),
+        Look(id: "golden400", name: "Golden 400", detail: "Golden 200's 400-speed sibling: a longer top end, less gold, bluer skies, strong reds and more grain.",
+             set: .golden, apply: film("golden400") { $0.vignette = 10 }),
         Look(id: "threestrip", name: "Three-Strip", detail: "Dye-transfer Technicolor: high key, pure dense primaries, rosy skin, warm light and solid blacks.",
              set: .movie, apply: film("threestrip") { $0.vignette = 10 }),
         Look(id: "blockbuster", name: "Blockbuster", detail: "Teal and orange done like a colorist: skin locked and warmed, greens and skies turned teal, purples muted, blacks kept clean.",

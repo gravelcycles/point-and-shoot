@@ -319,9 +319,314 @@
    "grain": 0.003,
    "huePreserve": 0.6
   },
+  "vivid100": {
+   "name": "Vivid 100",
+   "set": "stocks",
+   "about": "Fine-grain vivid negative (Ektar-style; datasheet: the highest gamma of the colour negatives measured, 0.57/0.50/0.57, and the widest red sensitivity): punchy, saturated reds and deep blue skies, neutral greys, dense blacks.",
+   "grey": 0.16,
+   "slope": 1.55,
+   "shoulder": 1.6,
+   "white": 0.94,
+   "floor": 0.0,
+   "printer": [
+    -0.04,
+    -0.012,
+    0.07
+   ],
+   "crossover": [
+    0.03,
+    0.13
+   ],
+   "interlayer": 1.3,
+   "crosstalk": 0.5,
+   "dye_saturation": 0.25,
+   "hue_twists": [
+    [
+     5,
+     30,
+     -3,
+     0.12,
+     0
+    ],
+    [
+     30,
+     25,
+     -3,
+     0.04,
+     0
+    ],
+    [
+     56,
+     30,
+     0,
+     0.1,
+     0
+    ],
+    [
+     130,
+     45,
+     0,
+     0.15,
+     0
+    ],
+    [
+     230,
+     40,
+     0,
+     0.2,
+     -0.08
+    ],
+    [
+     330,
+     40,
+     0,
+     0.12,
+     0
+    ]
+   ],
+   "halation": [
+    0.05,
+    0.012,
+    0.0
+   ],
+   "grain": 0.003,
+   "huePreserve": 0.45
+  },
+  "metro400": {
+   "name": "Metro 400",
+   "set": "stocks",
+   "about": "Consumer 400 negative, Fuji-style (Superia X-TRA 400 datasheet: blue-layer gamma 0.75 against red 0.57, a long soft toe): lime-to-emerald greens, cool cyan-blue highlights, warmer shadows and soft blacks.",
+   "grey": 0.2,
+   "slope": 1.35,
+   "shoulder": 1.3,
+   "white": 0.9,
+   "floor": 0.014,
+   "printer": [
+    0.0,
+    -0.03,
+    0.03
+   ],
+   "crossover": [
+    -0.06,
+    0.26
+   ],
+   "interlayer": 0.95,
+   "crosstalk": 0.5,
+   "dye_saturation": 0.1,
+   "hue_twists": [
+    [
+     5,
+     30,
+     -3,
+     0.1,
+     0
+    ],
+    [
+     30,
+     25,
+     -3,
+     0.0,
+     0
+    ],
+    [
+     56,
+     30,
+     4,
+     0.0,
+     0
+    ],
+    [
+     108,
+     40,
+     12,
+     0.15,
+     0
+    ],
+    [
+     215,
+     40,
+     5,
+     0.1,
+     0
+    ],
+    [
+     330,
+     40,
+     0,
+     0.1,
+     0
+    ]
+   ],
+   "highlight_tint": [
+    -0.006,
+    0.002,
+    0.006
+   ],
+   "halation": [
+    0.08,
+    0.02,
+    0.0
+   ],
+   "grain": 0.01,
+   "huePreserve": 0.3
+  },
+  "mint400": {
+   "name": "Mint 400",
+   "set": "stocks",
+   "about": "Pastel pro negative (Pro 400H-style; datasheet: low gamma 0.47/0.45/0.57 and a fourth, short red-sensitive layer at 610 nm): airy and soft, mint greens, pink skin, pale cool skies.",
+   "grey": 0.28,
+   "slope": 1.12,
+   "shoulder": 1.4,
+   "white": 0.93,
+   "floor": 0.015,
+   "printer": [
+    0.0,
+    -0.035,
+    -0.012
+   ],
+   "crossover": [
+    -0.04,
+    0.16
+   ],
+   "interlayer": 0.5,
+   "crosstalk": 0.5,
+   "dye_saturation": 0.05,
+   "hue_twists": [
+    [
+     5,
+     30,
+     -4,
+     0.0,
+     0
+    ],
+    [
+     30,
+     25,
+     -4,
+     -0.05,
+     0.05
+    ],
+    [
+     56,
+     30,
+     0,
+     -0.12,
+     0
+    ],
+    [
+     110,
+     45,
+     14,
+     -0.1,
+     0.05
+    ],
+    [
+     215,
+     40,
+     -6,
+     -0.15,
+     0.1
+    ],
+    [
+     330,
+     40,
+     0,
+     0.0,
+     0
+    ]
+   ],
+   "highlight_tint": [
+    -0.008,
+    0.004,
+    0.006
+   ],
+   "halation": [
+    0.08,
+    0.02,
+    0.0
+   ],
+   "grain": 0.008,
+   "huePreserve": 0.6
+  },
+  "glow800": {
+   "name": "Glow 800T",
+   "set": "stocks",
+   "about": "Motion-picture tungsten stock with the anti-halation layer removed (CineStill 800T-style, on Vision3 500T, the flattest negative measured: gamma 0.45/0.40/0.50): cool and teal by daylight, warm lights glowing red, soft contrast into deep blacks.",
+   "grey": 0.15,
+   "slope": 1.25,
+   "shoulder": 1.6,
+   "white": 0.95,
+   "floor": 0.004,
+   "printer": [
+    0.035,
+    0.0,
+    -0.06
+   ],
+   "crossover": [
+    0.1,
+    -0.12
+   ],
+   "interlayer": 0.6,
+   "crosstalk": 0.5,
+   "dye_saturation": 0.1,
+   "hue_twists": [
+    [
+     5,
+     30,
+     0,
+     0.15,
+     0
+    ],
+    [
+     30,
+     25,
+     0,
+     0.05,
+     0
+    ],
+    [
+     110,
+     50,
+     15,
+     -0.15,
+     0
+    ],
+    [
+     210,
+     40,
+     -10,
+     -0.05,
+     0
+    ]
+   ],
+   "halation": [
+    0.6,
+    0.15,
+    0.01
+   ],
+   "grain": 0.01,
+   "huePreserve": 0.3,
+   "shadow_tint": [
+    -0.01,
+    0.0,
+    0.01
+   ],
+   "halation_spread": {
+    "display_threshold": 0.55,
+    "display_boost": 5.0,
+    "sigmas": [
+     2.0,
+     8.0
+    ],
+    "weights": [
+     0.5,
+     0.5
+    ]
+   }
+  },
   "golden200": {
    "name": "Golden 200",
-   "set": "stocks",
+   "set": "golden",
    "about": "Consumer daylight negative, lab-scanned (matched to the owner's roll, scans only: scripts/roll-match.py): golden skin and hot yellows, colour that lives in the mid-tones and drains to cream in the highlights, pale cyan skies, black-but-open olive shadows and a compressed, never-clipped top end.",
    "grey": 0.195,
    "slope": 1.37,
@@ -396,6 +701,323 @@
    ],
    "grain": 0.007,
    "huePreserve": 0.1
+  },
+  "goldenneutral": {
+   "name": "Golden Neutral",
+   "set": "golden",
+   "about": "Golden 200 as a neutral lab scan (Noritsu-style, where the roll was Frontier-scanned): flatter, more highlight detail, less olive in the shadows, truer reds and greens. Designed over Golden 200 from how the two scanners are described.",
+   "grey": 0.2,
+   "slope": 1.2,
+   "shoulder": 1.45,
+   "white": 0.95,
+   "floor": 0.012,
+   "printer": [
+    -0.02,
+    -0.01,
+    0.02
+   ],
+   "crossover": [
+    0.0,
+    0.05
+   ],
+   "interlayer": 0.8,
+   "crosstalk": 0.5,
+   "dye_saturation": 0.06,
+   "hue_twists": [
+    [
+     5,
+     30,
+     0,
+     0.22,
+     0
+    ],
+    [
+     30,
+     25,
+     3,
+     0.03,
+     0.03
+    ],
+    [
+     56,
+     30,
+     0,
+     0.12,
+     0.05
+    ],
+    [
+     90,
+     40,
+     0,
+     0.05,
+     0
+    ],
+    [
+     210,
+     40,
+     -7,
+     -0.05,
+     0.05
+    ],
+    [
+     330,
+     40,
+     0,
+     0.18,
+     0
+    ]
+   ],
+   "highlight_tint": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "halation": [
+    0.08,
+    0.02,
+    0.0
+   ],
+   "grain": 0.007,
+   "huePreserve": 0.25
+  },
+  "goldenover": {
+   "name": "Golden +2",
+   "set": "golden",
+   "about": "Golden 200 shot two stops over and printed back to normal: airy and pastel, open shadows, soft cream highlights, finer grain. A negative's long latitude means overexposure costs contrast and colour, not detail.",
+   "grey": 0.25,
+   "slope": 1.12,
+   "shoulder": 1.25,
+   "white": 0.9,
+   "floor": 0.024,
+   "printer": [
+    -0.059,
+    -0.018,
+    0.087
+   ],
+   "crossover": [
+    -0.01,
+    0.09
+   ],
+   "interlayer": 0.75,
+   "crosstalk": 0.5,
+   "dye_saturation": 0.05,
+   "hue_twists": [
+    [
+     5,
+     30,
+     0.0,
+     0.09,
+     0
+    ],
+    [
+     30,
+     25,
+     8.0,
+     0.03,
+     0.05
+    ],
+    [
+     56,
+     30,
+     0.0,
+     0.12,
+     0.1
+    ],
+    [
+     90,
+     40,
+     -4.0,
+     0.072,
+     0
+    ],
+    [
+     210,
+     40,
+     -15.0,
+     -0.09,
+     0.1
+    ],
+    [
+     330,
+     40,
+     0.0,
+     0.09,
+     0
+    ]
+   ],
+   "highlight_tint": [
+    0.014,
+    0.006,
+    -0.012
+   ],
+   "halation": [
+    0.08,
+    0.02,
+    0.0
+   ],
+   "grain": 0.004,
+   "huePreserve": 0.15
+  },
+  "goldenpush": {
+   "name": "Golden Pushed",
+   "set": "golden",
+   "about": "Golden 200 a stop under, pushed a stop: contrast up ~15% (the datasheet push curves raise gamma ~33% for two stops), thin shadows that go green-cyan, punchy mid-tones, more grain.",
+   "grey": 0.17,
+   "slope": 1.58,
+   "shoulder": 1.5,
+   "white": 0.9,
+   "floor": 0.004,
+   "printer": [
+    -0.045,
+    -0.03,
+    0.07
+   ],
+   "crossover": [
+    0.07,
+    0.12
+   ],
+   "interlayer": 1.15,
+   "crosstalk": 0.5,
+   "dye_saturation": 0.16,
+   "hue_twists": [
+    [
+     5,
+     30,
+     0,
+     0.15,
+     0
+    ],
+    [
+     30,
+     25,
+     8,
+     0.05,
+     0.05
+    ],
+    [
+     56,
+     30,
+     0,
+     0.2,
+     0.1
+    ],
+    [
+     90,
+     40,
+     -4,
+     0.12,
+     0
+    ],
+    [
+     210,
+     40,
+     -15,
+     -0.15,
+     0.1
+    ],
+    [
+     330,
+     40,
+     0,
+     0.15,
+     0
+    ]
+   ],
+   "highlight_tint": [
+    0.012,
+    0.004,
+    -0.016
+   ],
+   "halation": [
+    0.08,
+    0.02,
+    0.0
+   ],
+   "grain": 0.013,
+   "huePreserve": 0.0,
+   "shadow_tint": [
+    -0.012,
+    0.006,
+    0.0
+   ]
+  },
+  "golden400": {
+   "name": "Golden 400",
+   "set": "golden",
+   "about": "The 400-speed sibling of Golden 200 (UltraMax-style; datasheet: slightly lower gamma, 10.1 stops of latitude vs 8.3, broader sensitivities): a longer top end, less gold, bluer skies, strong reds and more grain.",
+   "grey": 0.19,
+   "slope": 1.45,
+   "shoulder": 1.35,
+   "white": 0.92,
+   "floor": 0.008,
+   "printer": [
+    -0.04,
+    -0.015,
+    0.04
+   ],
+   "crossover": [
+    0.0,
+    0.1
+   ],
+   "interlayer": 1.35,
+   "crosstalk": 0.5,
+   "dye_saturation": 0.22,
+   "hue_twists": [
+    [
+     5,
+     30,
+     0,
+     0.3,
+     0
+    ],
+    [
+     30,
+     25,
+     4,
+     0.05,
+     0.03
+    ],
+    [
+     56,
+     30,
+     0,
+     0.2,
+     0.05
+    ],
+    [
+     90,
+     40,
+     -2,
+     0.1,
+     0
+    ],
+    [
+     210,
+     40,
+     -6,
+     0.15,
+     0.05
+    ],
+    [
+     330,
+     40,
+     0,
+     0.22,
+     0
+    ]
+   ],
+   "highlight_tint": [
+    0.003,
+    0.001,
+    -0.004
+   ],
+   "halation": [
+    0.08,
+    0.02,
+    0.0
+   ],
+   "grain": 0.011,
+   "huePreserve": 0.3
   },
   "threestrip": {
    "name": "Three-Strip",
