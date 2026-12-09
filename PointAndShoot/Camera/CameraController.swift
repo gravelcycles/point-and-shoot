@@ -598,6 +598,14 @@ final class CameraController: NSObject {
         }
         // All lenses at once: one photo per constituent camera from a single request.
         if device.isVirtualDevice {
+            // ProRAW can rule constituent delivery out (on the owner's 12 Pro the first try
+            // shot one 1× ProRAW: "i only see 1 photo and it's 1x proraw"). All lenses wins:
+            // ProRAW goes off for this mode, and each lens comes back as HEIF/JPEG instead.
+            if s.allLenses, !photoOutput.isVirtualDeviceConstituentPhotoDeliverySupported, photoOutput.isAppleProRAWEnabled {
+                photoOutput.isAppleProRAWEnabled = false
+                Diag.log(.session, "all lenses: constituent delivery needs ProRAW off: "
+                         + (photoOutput.isVirtualDeviceConstituentPhotoDeliverySupported ? "now supported" : "still not supported"))
+            }
             if photoOutput.isVirtualDeviceConstituentPhotoDeliverySupported {
                 photoOutput.isVirtualDeviceConstituentPhotoDeliveryEnabled = s.allLenses
             }
@@ -1247,6 +1255,12 @@ final class CameraController: NSObject {
                 plan.location = place
                 plan.look = look
                 if self.captureAllLenses(plan: plan, settings: s, device: device, stacking: stacking) { return }
+            } else if !burst, s.allLenses, device.isVirtualDevice {
+                // Say so instead of quietly taking one photo.
+                Diag.error(.capture, "all lenses: constituent delivery is off (supported "
+                           + "\(self.photoOutput.isVirtualDeviceConstituentPhotoDeliverySupported), ProRAW "
+                           + "\(self.photoOutput.isAppleProRAWEnabled)); one ordinary photo")
+                DispatchQueue.main.async { self.toast = "This iPhone can't shoot all lenses at once here: one photo" }
             }
             let (avSettings, basePlan) = self.makePhotoSettings(s, device: device, burst: burst)
             var plan = basePlan

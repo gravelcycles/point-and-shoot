@@ -1443,6 +1443,10 @@ to be wrong.
    all from the same instant. Note whether they're RAW or HEIF (the badge) and their size.
    Send Diagnostics: `all lenses: …` lines at the reconfigure (constituent delivery, RAW
    formats) and per shot. Turn it off: the usual lenses come back on the last one used.
+    The owner's first try on the 12 Pro gave one 1× ProRAW: with ProRAW on, constituent
+    delivery wasn't enabled, and the shot quietly fell back. All-lenses mode now turns ProRAW
+    off on the photo output when that's what blocks it (photos come back HEIF/JPEG), and says
+    so with a toast and an `all lenses: constituent delivery is off …` line if it's still off.
 
 1. **Launch & preview**
    - The camera permission prompt appears.
