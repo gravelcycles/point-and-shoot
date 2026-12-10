@@ -57,6 +57,10 @@ enum EditorHelp {
         "appleTone": Entry(
             text: "How much of the iPhone's own local tone mapping the RAW is developed with: shade lifted, skies and windows held, like the Camera app. 0 is the RAW's plain, even develop; the mark is the camera's own amount. Stays as you try other looks.",
             film: "Borrows just the iPhone's local tone mapping, region by region, before the film sees the light: faces come up out of shade and skies hold, as the viewfinder shows them, while the film keeps its own curve and colour. 0 is the plain develop, 100 Apple's full amount. Stays as you try other looks."),
+        "appleToneOn": Entry(
+            text: "Develops the RAW with the iPhone's own local tone mapping, as the Camera app does: shade lifted, skies and windows held. Off is the RAW's plain, even develop. Stays as you try other looks.",
+            film: "Prints the iPhone's own rendering of the RAW through the film, as the viewfinder shows it: faces lifted out of shade, skies held. Off is the plain develop. Stays as you try other looks."),
+        "appleToneAmount": Entry(text: "How much of the iPhone's local tone mapping, while Apple Tone is on. The mark is the camera's own amount; 0 keeps Apple's rendering without the region-by-region lift."),
         // Color
         "warmth": Entry(
             text: "White balance, blue (−) to amber (+). On a RAW it changes the develop's colour temperature (about 40 K a step), the same as setting white balance in camera.",
@@ -120,7 +124,7 @@ enum EditorHelp {
             return "The curve's four points each bend one quarter of the tone scale, after the look; black and white never move. Lights + with Darks − is a classic S-curve. Use the main tone controls first."
         case "local":
             return isFilm
-                ? "Apple Tone changes only where the light falls, never the overall brightness: Exposure still sets that. It adds to Shadows and Highlights (Tone), which work on the whole tone scale; for a sky that still prints white, add Highlight Recovery or Sky Exposure. A photo edited with the earlier Apple Tone switch shows Classic until you move the slider."
+                ? "Apple Tone on prints the photo as the viewfinder showed it, the iPhone's lift of shade and hold on skies included; Amount sets how much of that lift. Shadows and Highlights (Tone) work on top of it; for a sky that still prints white, add Highlight Recovery or Sky Exposure."
                 : "Apple Tone is the Camera app's own way of evening out light and shade, in the RAW develop. Shadows and Highlights (Tone) then work on top of it, so with more Apple Tone you need less of them."
         case "recovery":
             return "Highlight Recovery compresses every bright area evenly. For just the sky, Sky Exposure (Tone → Sky) darkens it before the film. Together: some Recovery for the whole picture, then Sky Exposure − for a dramatic sky. Highlights − darkens nearly the whole picture instead."

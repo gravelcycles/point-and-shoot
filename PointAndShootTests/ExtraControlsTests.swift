@@ -371,13 +371,52 @@ final class ExtraControlsTests: XCTestCase {
 
     /// Every slider and toggle has an ⓘ explanation (the colour mixer's per-band sliders are
     /// covered by the band picker's).
+    /// The owner: "it should be Apple tone on off and then a slider for it ... like the old
+    /// control. The old control used to work, the new control does not." The switch puts a
+    /// film look on Apple's own rendering (the classic path); Amount is its local tone mapping.
+    func testAppleToneSwitchAndAmount() {
+        var film = Look.all.first { $0.id == "phromagraph" }!.recipe
+        XCTAssertFalse(film.appleToneOn)
+        film.appleToneOn = true
+        XCTAssertTrue(film.printsAppleRender, "on prints Apple's rendering")
+        XCTAssertFalse(film.usesAppleToneMap)
+        film.appleToneAmount = 40
+        XCTAssertEqual(film.rawLocalTone, 40)
+        XCTAssertTrue(film.printsAppleRender)
+        film.appleToneOn = false
+        XCTAssertFalse(film.printsAppleRender)
+        XCTAssertFalse(film.appleToneOn)
+
+        // A gain-map edit (the strength) reads as on, at its strength; moving Amount moves it
+        // to the switch's render.
+        var mapped = Look.all.first { $0.id == "phromagraph" }!.recipe
+        mapped.appleToneStrength = 70
+        XCTAssertTrue(mapped.appleToneOn)
+        XCTAssertEqual(mapped.appleToneAmount, 70)
+        XCTAssertTrue(mapped.usesAppleToneMap, "it renders as before until touched")
+        mapped.appleToneAmount = 60
+        XCTAssertNil(mapped.appleToneStrength)
+        XCTAssertTrue(mapped.printsAppleRender)
+        XCTAssertEqual(mapped.rawLocalTone, 60)
+
+        // Original: Apple's local tone mapping in the develop.
+        var original = EditRecipe()
+        original.rawLocalTone = 80
+        XCTAssertTrue(original.appleToneOn)
+        original.appleToneOn = false
+        XCTAssertEqual(original.rawLocalTone, 0)
+        XCTAssertFalse(original.appleToneOn)
+        XCTAssertFalse(original.printsAppleRender, "Original never prints through the film")
+    }
+
     func testEveryControlIsExplained() {
         let all = Adjustment.tune + Adjustment.details + Adjustment.filmDetails + Adjustment.raw
             + Adjustment.filmTool + Adjustment.extras
         for a in all {
             XCTAssertNotNil(EditorHelp.controls[a.id], "\(a.id) has no ⓘ text")
         }
-        for id in ["mono", "pixelGrain", "mixerBands", "mixerChannel", "appleTone", "highlightRecovery"] {
+        for id in ["mono", "pixelGrain", "mixerBands", "mixerChannel", "appleTone", "appleToneOn", "appleToneAmount",
+                   "highlightRecovery"] {
             XCTAssertNotNil(EditorHelp.controls[id], id)
         }
         // Apple Tone reads differently on film looks (a gain map) and Original (Apple's own).
