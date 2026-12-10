@@ -356,6 +356,24 @@ final class EditSession {
         Diag.log(.editor, "grade pasted on \(shot.id.uuidString.prefix(8)) (\(shot.kind.rawValue)): \(recipe.developSummary)")
     }
 
+    /// Apple Tone's switch. On starts from the camera's own local tone mapping (if it was at
+    /// 0) and, under a film look, the camera's own tone curve, so the render is Apple's as the
+    /// Camera app makes it; off is the plain develop.
+    func setAppleTone(_ on: Bool) {
+        var r = recipe
+        r.appleToneOn = on
+        if on {
+            if r.rawLocalTone <= 0 {
+                let camera = rawDefault("rawLTM") ?? 0
+                r.rawLocalTone = camera > 0 ? camera : 100
+            }
+            if r.film != nil, let boost = rawDefault("rawBoost") { r.rawBoost = boost }
+        }
+        recipe = r
+        Diag.log(.editor, "Apple Tone \(on ? "on" : "off") on \(shot.id.uuidString.prefix(8)) (\(shot.kind.rawValue))"
+                 + (on ? String(format: ", amount %.0f", r.rawLocalTone) : ""))
+    }
+
     /// The camera's own value for a RAW develop slider (what its reset goes back to).
     func rawDefault(_ id: String) -> Double? {
         guard hasRAW else { return nil }
