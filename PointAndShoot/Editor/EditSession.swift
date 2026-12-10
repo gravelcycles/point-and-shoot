@@ -32,6 +32,7 @@ final class EditSession {
             let settled = recipe.withFilmDevelopExposure(for: shot)
             if settled != recipe { recipe = settled }
             if recipe.usesAppleToneMap { loadAppleToneMap() }
+            if recipe.usesPeopleMasks { loadPeopleMasks() }
             if recipe != oldValue {
                 recipeRevision &+= 1
                 // The crop tool draws the photo before crop and straighten and places it
@@ -75,6 +76,11 @@ final class EditSession {
     /// first time the slider is above 0. Until it arrives the preview renders without it.
     private(set) var appleToneMap: CIImage?
     @ObservationIgnored private var appleToneMapRequested = false
+    /// People and Foreground's masks (`PeopleMask`), found by Vision off the main thread the
+    /// first time either slider moves. Until they arrive People renders nothing and Foreground
+    /// uses the sky alone.
+    private(set) var peopleMasks: PeopleMask.Images?
+    @ObservationIgnored private var peopleMasksRequested = false
     private var useDetail: Bool { zoomedIn && detailReady }
 
     init(shot: Shot, store: ShotStore) {
@@ -153,6 +159,7 @@ final class EditSession {
         recipe = loaded
         savedRecipe = loaded
         if loaded.usesAppleToneMap { loadAppleToneMap() }
+        if loaded.usesPeopleMasks { loadPeopleMasks() }
         // A film photo from before film looks had a develop exposure (shot before
         // 2026-11-14) developed its RAW ~1.9 EV dark. Develop it like every film photo now,
         // from the RAW at the fixed exposure; it opens as an unsaved change, so Save keeps it.
@@ -230,7 +237,7 @@ final class EditSession {
         // Not the placeholder: it's the saved preview, already cropped.
         guard let base = sourcePreview() else { return nil }
         return EditPipeline.apply(Self.cropBase(recipe), to: base, developedFromRAW: developsFromRAW, applyCrop: false,
-                                  appleTone: appleToneMap)
+                                  appleTone: appleToneMap, people: peopleMasks)
     }
 
     /// The angle (degrees, clockwise, like `straighten`) that levels the horizon Vision finds
@@ -284,7 +291,8 @@ final class EditSession {
 
     func editedPreview() -> CIImage? {
         guard let base = sourcePreview() else { return placeholder }
-        return EditPipeline.apply(recipe, to: base, developedFromRAW: developsFromRAW, appleTone: appleToneMap)
+        return EditPipeline.apply(recipe, to: base, developedFromRAW: developsFromRAW, appleTone: appleToneMap,
+                                  people: peopleMasks)
     }
 
     private func sourcePreview() -> CIImage? {
@@ -308,6 +316,24 @@ final class EditSession {
             }.value.image
             guard let map else { return }
             appleToneMap = map
+            recipeRevision &+= 1
+            cropBaseRevision &+= 1
+        }
+    }
+
+    /// Loads People and Foreground's masks once (from the shot's folder, or Vision on the photo:
+    /// a few hundred ms), then re-renders the canvas.
+    private func loadPeopleMasks() {
+        guard !peopleMasksRequested else { return }
+        peopleMasksRequested = true
+        let shot = self.shot
+        let dir = self.dir
+        Task {
+            let masks = await Task.detached(priority: .userInitiated) { () -> PeopleBox in
+                PeopleBox(images: PeopleMask.masks(for: shot, in: dir))
+            }.value.images
+            guard let masks else { return }
+            peopleMasks = masks
             recipeRevision &+= 1
             cropBaseRevision &+= 1
         }
@@ -466,6 +492,11 @@ final class EditSession {
 /// A gain map built off the main thread, handed back once.
 private struct GainBox: @unchecked Sendable {
     let image: CIImage?
+}
+
+/// People and Foreground's masks built off the main thread, handed back once.
+private struct PeopleBox: @unchecked Sendable {
+    let images: PeopleMask.Images?
 }
 
 /// A RAW filter opened off the main thread, handed back once (never shared after).

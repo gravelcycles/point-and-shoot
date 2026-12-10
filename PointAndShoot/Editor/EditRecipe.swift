@@ -56,6 +56,12 @@ struct EditRecipe: Codable, Equatable {
     var skySaturation: Double?
     var subjectExposure: Double?
     var subjectSaturation: Double?
+    /// People and Foreground (Tone → Light): exposure, 50 per stop (±2), of the people in the
+    /// photo (the whole person, faces a quarter more) and of everything that isn't sky, with a
+    /// little more colour on a lift (`PeopleMask`). nil = 0, so older edits decode and render
+    /// unchanged. Like the sky's, a look change clears them.
+    var peopleExposure: Double?
+    var foregroundExposure: Double?
     /// Highlight Recovery, 0…100 (film looks): the RAW develops with headroom (nothing clips
     /// before the film) and the scene above ~1 stop over grey is compressed before printing,
     /// so skies keep their clouds instead of running into the print's white
@@ -262,9 +268,13 @@ struct EditRecipe: Codable, Equatable {
     /// with Sky Exposure, which darkens the sky before the film. Without it a bright sky is
     /// clipped to colourless white in the develop, and darkening it only gives flat grey (the
     /// owner: "sky just goes grey instead of getting its color back").
-    /// A protected stack (`rawHeadroom`) always keeps it.
+    /// A protected stack (`rawHeadroom`) always keeps it. People or Foreground below 0 keep it
+    /// too (darkening a bright shirt or deck brings back what the develop would have clipped);
+    /// lifting them never needs it: what's under the develop's white stays under it until the
+    /// film's own shoulder takes it, so a lift alone develops exactly as before.
     var recoversHighlights: Bool {
-        film != nil && (highlightRecoveryValue > 0 || skyExposureValue != 0 || rawHeadroom == true)
+        film != nil && (highlightRecoveryValue > 0 || skyExposureValue != 0 || rawHeadroom == true
+                        || peopleExposureValue < 0 || foregroundExposureValue < 0)
     }
 
     var localToneValue: Double {
@@ -343,6 +353,16 @@ struct EditRecipe: Codable, Equatable {
         get { skySaturation ?? 0 }
         set { skySaturation = newValue == 0 ? nil : newValue }
     }
+    var peopleExposureValue: Double {
+        get { peopleExposure ?? 0 }
+        set { peopleExposure = newValue == 0 ? nil : newValue }
+    }
+    var foregroundExposureValue: Double {
+        get { foregroundExposure ?? 0 }
+        set { foregroundExposure = newValue == 0 ? nil : newValue }
+    }
+    /// People or Foreground is on: the shot's people masks are needed (`PeopleMask.masks`).
+    var usesPeopleMasks: Bool { peopleExposureValue != 0 || foregroundExposureValue != 0 }
     var subjectExposureValue: Double {
         get { subjectExposure ?? 0 }
         set { subjectExposure = newValue == 0 ? nil : newValue }
@@ -719,8 +739,8 @@ struct Adjustment: Identifiable {
         .init(id: "halationColor", name: "Halation Colour", range: -100...100, keyPath: \.filmHalationColor),
     ]
 
-    /// Colour grading, tone curve, dehaze, Apple Tone (film looks), Highlight Recovery and
-    /// the sky mask.
+    /// Colour grading, tone curve, dehaze, Apple Tone (film looks), Highlight Recovery, the
+    /// people and foreground masks (Tone → Light) and the sky mask.
     static let extras: [Adjustment] = [
         .init(id: "gradeShadowHue", name: "Shadows Hue", range: 0...360, keyPath: \.gradeShadowHueValue, format: Adjustment.degrees),
         .init(id: "gradeShadowAmount", name: "Shadows Tint", range: 0...100, keyPath: \.gradeShadowAmountValue),
@@ -736,6 +756,9 @@ struct Adjustment: Identifiable {
         .init(id: "appleTone", name: "Apple Tone", range: 0...100, keyPath: \.appleToneSlider),
         .init(id: "highlightRecovery", name: "Highlight Recovery", range: 0...100, keyPath: \.highlightRecoveryValue),
         .init(id: "rawBlack", name: "Black Point", range: 0...100, keyPath: \.rawBlackPointValue),
+        .init(id: "peopleExposure", name: "People", range: -100...100, keyPath: \.peopleExposureValue, format: Adjustment.stops),
+        .init(id: "foregroundExposure", name: "Foreground", range: -100...100, keyPath: \.foregroundExposureValue,
+              format: Adjustment.stops),
         .init(id: "skyExposure", name: "Sky Exposure", range: -100...100, keyPath: \.skyExposureValue, format: Adjustment.stops),
         .init(id: "skySaturation", name: "Sky Saturation", range: -100...100, keyPath: \.skySaturationValue),
     ]

@@ -175,7 +175,8 @@ PointAndShoot/                    app target (synchronized folder: new files aut
   Camera/PhotoPlanner.swift       pure capture decisions (RAW kind, prioritization, flash, 12 MP) — unit-tested
   Camera/ViewfinderMatch.swift    pure viewfinder exposure correction from the meter (film looks) — unit-tested
   Camera/BayerStack.swift         Stacked RAW: align + robust merge of Bayer frames (pure CPU) — unit-tested
-  Camera/DNGPatcher.swift         puts a new Bayer mosaic into the camera's own DNG (keeps all metadata) — unit-tested
+  Camera/DNGPatcher.swift         puts a new Bayer mosaic into the camera's own DNG (keeps all metadata); finds a
+                                  ProRAW's semantic mattes (SubIFDs by SemanticName) — unit-tested
   Camera/StackCaptureProcessor.swift  fires the brackets, merges frames as they arrive, saves one shot
   Camera/StackCheck.swift         develops a merged stack beside frame 1 and fits their brightness (`fit` unit-tested)
   Camera/HighlightProtect.swift   Stacked RAW's Protect highlights: stops, frames, shutter/ISO split — unit-tested
@@ -223,6 +224,9 @@ PointAndShoot/                    app target (synchronized folder: new files aut
   Editor/ExtraGrades.swift        colour grading + parametric curve (one cube), dehaze, sky/subject masks
   Editor/AppleToneMap.swift       Apple Tone's gain map math (Foundation only) — unit-tested;
                                   +Image: building it from a RAW, the per-shot cache, applying it
+  Editor/PeopleMask.swift         People/Foreground masks: face ellipses, combining, lift colour,
+                                  cache file (Foundation only) — unit-tested; +Image: Vision
+                                  (person segmentation, faces), the per-shot cache, framing, applying
   Editor/RecipeBaker.swift        applies a recipe to a library asset (capture Looks; film looks from the DNG)
   Editor/FilmModel.swift          Print look math: film curves, LUT builders (Foundation only, testable anywhere)
   Editor/FilmStock+Stocks.swift   GENERATED film stocks: Print + every look (from scripts/*.json)
@@ -903,6 +907,9 @@ CLOUD_BUILD.md                    browser-only TestFlight setup for the owner
 | Film looks: RAW noise reduction | `RecipeBaker`, `EditPipeline.configure` | camera default, floored at 50 luminance / 0.5 chroma |
 | Viewfinder correction under film looks | `ViewfinderMatch.correction` | 0.03 − 0.122·(EV100 − 10), ±0.75 EV, ⅙-stop steps; fitted on 12 shots with Apple's still render standing in for the video |
 | Film looks: inverse of Apple's rendering (viewfinder, processed photos) | `FilmLUT.unrender*` (engine 2) | measured from CIRAWFilter's default render of 13 iPhone 12 Pro ProRAWs, a stand-in for the video feed; refit with real viewfinder frames when possible |
+| People / Foreground: colour per stop of lift, faces' extra, feather | `PeopleMask.saturationPerStop`, `faceExtra`, `featherPerMille`, `growX`/`growY`/`raise` | 15% per stop (lifts only), +25% on faces, final feather σ 2‰, face box ×1.35 × 1.55 raised 12%; untuned guesses |
+| People: matte edge (guided filter) and light falloff | `PeopleMask.guideRadiusPerMille`, `guideEps`, `glowDilatePerMille`, `glowBlurPerMille`, `glowWeight` | guide = the photo's luminance, radius 10‰ (1%), eps 1e-3; falloff: dilate 15‰, blur σ 40‰ (4%), 40%; untuned guesses |
+| People / Foreground: brightness shaping | `PeopleMask.taperFromStops`/`taperFullStops`/`taperPower`, `holdFrom`/`holdTo` | no lift at −7 stops from grey, full from −3 (on luminance^0.25); Original's lifts fade from 0.35 to white; untuned guesses |
 | Looks' tone, color, split toning and texture | `scripts/film-looks.json` (+ vignette/structure in `Look.all`) | designed on two RAW files and two Apple-processed photos, spaced with `print-look.py spread`; tune on device, keep nearest ≥ 0.06 |
 
 ---
@@ -1199,7 +1206,7 @@ CLOUD_BUILD.md                    browser-only TestFlight setup for the owner
   - Tools: Looks (15 plus Original, in named sets; the Apple Tone slider under the
     strip) · Tone (Exposure ±6 stops, Contrast +
     Pivot under film looks / + Fade otherwise, Shadow/Highlight, Whites/Blacks, Fade (film),
-    Highlight Recovery (film)) · Color (Balance, Saturation + B&W, Crossover, Mixer) · Texture (Grain amount 0–200
+    Highlight Recovery (film), Light (People, Foreground), Sky) · Color (Balance, Saturation + B&W, Crossover, Mixer) · Texture (Grain amount 0–200
     = up to 4× the look's + Grain Size 0.25–3×, Halation, Detail, Vignette, Noise) · Crop.
     Ranges follow Chromagraph's (the owner's screenshots, 2026-11-19); film engine 5 has
     the tone details.
@@ -1226,6 +1233,81 @@ CLOUD_BUILD.md                    browser-only TestFlight setup for the owner
       blurred. The Subject sub-tab was removed (2026-11-24, the owner: "remove
       tone->subject"); `subjectExposure` / `subjectSaturation` still decode and render
       (Vision's foreground mask, `ExtraGrades.subjectMask`) for grades that used them.
+    - **People and Foreground** (Tone → Light, the tab before Sky; same `EditorExtra.masks`
+      toggle, now "People, Foreground & Sky"; `EditRecipe.peopleExposure` /
+      `foregroundExposure`, 50 per stop, ±2, nil = off; slider ids `editor.slider.peopleExposure`
+      / `editor.slider.foregroundExposure`; `PeopleMask`). The owner, on a ferry photo of two
+      people against a bright sky: "any way to brighten the faces in this photo without the
+      sky?", then, on a faces-only mock-up, "looks a tad fake when it's just the face … the
+      whole people in the foreground, not just the face, in a very natural way". Light and
+      Sky are two tabs because the panel fits two sliders.
+      - Masks, measured once per shot (`PeopleMask.masks`, off the main thread: the editor's
+        `loadPeopleMasks`, `ShotRenderer.render`) on an upright image in the develop's frame
+        before the edit's geometry: the RAW at the camera's own develop (1536 px), else the
+        processed original or the camera's preview. 512 px long side, cached in
+        memory (4) and as `people.mask` in the shot's folder (keyed by the original's size and
+        date; not archived). `EditPipeline.apply(…, people:)` stretches them over the develop
+        and runs them through `orient` and `crop` like the photo (`PeopleMask.framed`), so they
+        follow rotation, flip, straighten and crop (Apple Tone's pattern). Until they arrive,
+        People renders nothing and Foreground uses the sky alone.
+        - **Apple's mattes first.** An iPhone ProRAW carries Apple's own mattes as SubIFDs of
+          IFD0 (half the photo's size, 8-bit, lossy JPEG: Compression 34892, Photometric
+          52527, NewSubfileType 65540), named by SemanticName (tag 52526):
+          `urn:com:apple:photo:2018:aux:portraiteffectsmatte` (people),
+          `…2019:aux:semanticskinmatte` (skin) and `…2020:aux:semanticskymatte` (sky). They're
+          far better than Vision's after the fact (the owner's ferry photo: whole bodies with
+          soft edges, a sky that follows the mast). `PeopleMask.appleMatte` tries ImageIO
+          (`CIImage(data:options:)` with the auxiliary matte options) and else finds the SubIFD
+          with `DNGPatcher.semanticImage(named:)` and decodes its JPEG strips or tiles
+          (`PeopleMask.decode`), then applies the DNG's Orientation (`DNGPatcher.orientation`)
+          so it matches CIRAWFilter's oriented develop. People = the portrait matte, faces' extra
+          = skin matte × people, Foreground's "not sky" = 1 − the sky matte (kept in the map's
+          `sky` channel; our colour-based sky isn't computed then). Bayer RAWs and processed
+          photos have none and fall back to Vision and our sky mask, below. Untested on a
+          device: whether ImageIO exposes them for DNG, and whether the matte frame matches the
+          develop's default crop exactly (both are stretched over the whole frame).
+        - Otherwise people: Vision's person matte (`VNGeneratePersonSegmentationRequest`, `.accurate`) at
+          full weight, then the faces (`VNDetectFaceRectanglesRequest` boxes grown 1.35 × 1.55,
+          raised 12% for the forehead, feathered ellipses, × the matte) get `faceExtra` (25%)
+          more of the amount, as a second pass.
+        - The matte's edge (the owner, on a mock-up: "can we smooth the edges somewhat? looks a
+          bit unnatural"): refined against the photo with a guided filter (He et al. 2010,
+          `PeopleMask.guidedFilter`, on the CPU at mask size: guide = the develop's sRGB
+          luminance, radius 1% of the long side, eps 1e-3), so it follows the real silhouette
+          and hair. People then lifts max(refined matte, 40% × the matte dilated 1.5% and
+          blurred σ 4%): a light falloff, so the lift fades into the surroundings instead of
+          stopping at the outline. Foreground's people and the faces use the refined matte
+          without the falloff (no halo into the sky). Then a 2‰ feather. ~100 ms at 512 px
+          (measured with -O on Linux).
+        - Foreground: max(1 − sky, person matte), softened 3‰. The sky is the same mask Sky
+          Exposure uses (computed once when both are on).
+      - A lift adds colour (`PeopleMask.saturationPerStop`, 15% per stop, inside the same
+        mask; darkening adds none), luminance-preserving in linear Rec.709
+        (`saturationMatrix`): a pure gain looked flat and grey.
+      - Shaped by brightness (`PeopleMask.liftWeight`, multiplied into the mask on the GPU by
+        `PeopleMask.weight`): none at 7 stops under 18% grey and below, all of it from 3 stops
+        under up, a smoothstep on luminance^0.25 between, so beards, caps and jacket shadows
+        stay near black while skin lifts (the owner: the AI edit looked crisp because of
+        that; a flat gain washed the blacks). On Original a lift also fades out from 0.35
+        linear luminance to white (`holdFrom`/`holdTo`); under film looks the film's
+        shoulder and Highlight Recovery hold the highlights. In between, the mask blends the
+        full lift (a weight of ½ is half the gain, not half the stops).
+      - Where: under film looks on scene light just before the film (after Sky Exposure, like
+        a graduated ND), so the film prints the lifted people with its own curve and colour.
+        On Original at the same point, before Shadows/Highlights and the tone curve, so those
+        shape the lift the same way (Original's Sky Exposure stays after the curve).
+        Never in the live viewfinder (`animateGrain`).
+      - Headroom: only darkening (either below 0) keeps the film develop's
+        `recoveryHeadroom` (`recoversHighlights`). A lift never needs it: what's under the
+        develop's white stays under it until the film's shoulder takes it, so a lift alone
+        develops exactly as before.
+      - A look change clears both, like the sky's; Copy/Paste and the Default Grade carry them.
+      - Diagnostics: `people mask <id>: built in N ms (512×384), people from Apple's portrait
+        matte | Vision, faces from Apple's skin matte | Vision (N found), sky from Apple's sky
+        matte | the colour-based sky mask, person x% of the frame (read portrait matte
+        2016×1512 via ImageIO | DNG SubIFD, …)` or `(no Apple mattes in the file)`; on failure
+        `people mask <id>: person segmentation failed …`. The develop report adds `People ±x,
+        Foreground ±y stops`.
     - **Black Point** (Tone → Black Point, RAW photos, any look; `EditRecipe.rawBlackPoint`
       0…100, nil = 0; `EditorExtra.blackPoint`; slider id `rawBlack`). The owner loved the
       colour of the first protected stacks and wanted it "cheaply". That look was
@@ -1668,13 +1750,27 @@ to be wrong.
    `Apple Tone map …: built in … ms (…), p5 …, p95 … stops` (once per photo; a "no local
    tone mapping to borrow" line on a Bayer RAW is worth knowing) and the develop lines'
    `Apple Tone N (gain map)`.
-16. ⚠️ **Stack shadows and Black Point (2026-12-10).** Shoot a protected stack (Auto or 2) with
+17. ⚠️ **Stack shadows and Black Point (2026-12-10).** Shoot a protected stack (Auto or 2) with
    its compare ProRAW in a room with a window: the stack's shadows should now be about as
    open and as neutral as a plain Bayer's (no longer crushed and orange); its log line `RAW
    develop …` says `shadow bias x (camera y ÷ 2^k)`. Older stacks look as they did. Then Edit
    → Tone → Black Point on the ProRAW: around 50 should give the old stacks' deep, warm,
    saturated shadows; try it on a Bayer RAW and under Original too. Check nothing odd at 100
    (the develop log shows `Black Point N`).
+18. ⚠️ **People and Foreground (2026-12-10).** On the ferry photo (two people against a
+   bright sky), Edit → Tone → Light: People +1.0, then Foreground +0.5…+1.0, under
+   Phromagraph and under Original. The people (jackets and hair too) should come up with a
+   little more colour, faces a touch more, the sky untouched. The edge should follow hair and
+   shoulders and fade softly into the surroundings (a deliberate 40% falloff); a visible
+   bright ring around them against the sky is too much (lower `glowWeight`). Beards, caps and dark jacket shadows should stay
+   near black (if they wash out, lower `taperFullStops`; if skin in shade barely lifts,
+   raise it). Then crop, rotate, flip and straighten: the lift
+   stays on the people. People −1 should darken without colour shifting. Export and compare
+   with the editor. On a ProRAW the masks should come from Apple's own mattes: send
+   Diagnostics' `people mask …: built in … ms (…), people from …, faces from …, sky from …
+   (read …)` line (once per photo; it says ImageIO or DNG SubIFD, and whether the mattes were
+   found at all), and check the lift sits exactly on the people on a turned (orientation 6)
+   portrait shot and the develop line's `People …, Foreground … stops`.
 
 1. **Launch & preview**
    - The camera permission prompt appears.

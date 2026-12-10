@@ -215,6 +215,32 @@ final class LibraryFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["viewer.edit"].waitForExistence(timeout: 6), "✓ didn't close the editor")
     }
 
+    /// Tone → Light holds People and Foreground (the owner: "lift the faces and maybe, the
+    /// foreground overall"); each slider edits, the ⓘ card explains them, and Sky is next to it.
+    func testToneLightTabHasPeopleAndForeground() {
+        openViewer()
+        app.buttons["viewer.edit"].tap()
+        XCTAssertTrue(app.buttons["editor.tool.tone"].waitForExistence(timeout: 8))
+        Thread.sleep(forTimeInterval: 1.5)
+        app.buttons["editor.tool.tone"].tap()
+        let light = app.buttons["editor.sub.light"]
+        XCTAssertTrue(light.waitForExistence(timeout: 3), "Tone has no Light tab")
+        light.tap()
+        let people = app.descendants(matching: .any).matching(identifier: "editor.slider.peopleExposure").firstMatch
+        XCTAssertTrue(people.waitForExistence(timeout: 3), "Light shows no People slider")
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "editor.slider.foregroundExposure").firstMatch.exists,
+                      "Light shows no Foreground slider")
+        people.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
+            .press(forDuration: 0.05, thenDragTo: people.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.75)))
+        XCTAssertTrue(app.buttons["editor.undo"].isEnabled, "dragging People made no edit")
+        app.buttons["editor.info"].tap()
+        XCTAssertTrue(app.navigationBars["Light"].waitForExistence(timeout: 3), "no ⓘ card for Light")
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["editor.sub.sky"].exists, "the Sky tab is gone")
+        app.buttons["editor.save"].tap()
+        XCTAssertTrue(app.buttons["viewer.edit"].waitForExistence(timeout: 6), "✓ didn't close the editor")
+    }
+
     /// Select → ⋯ → Apply Look puts one look on several photos at once.
     func testGridAppliesALookToSeveralPhotos() {
         openViewer()
