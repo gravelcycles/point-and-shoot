@@ -38,15 +38,11 @@ enum HighlightProtect {
         setting == auto ? autoStops(blown: blown ?? 0) : min(max(setting, 0), maxStops)
     }
 
-    /// Frames for a stack k stops under: darker frames need more of them to pay the noise
-    /// back (at least 8 for 1 stop, 16 for 2 or more), never over 16. k = 0: as chosen.
+    /// Frames for a stack k stops under: always the number chosen in Preferences. (It used to
+    /// go up to 8 for 1 stop and 16 for 2 or more; on the phone that read as "setting 8
+    /// doesn't work", and darker frames' noise is the trade-off the setting already says.)
     static func frames(chosen: Int, stops k: Int) -> Int {
-        let n = RawStackFrames.clamp(chosen)
-        switch k {
-        case ...0: return n
-        case 1: return min(max(n, 8), 16)
-        default: return 16
-        }
+        RawStackFrames.clamp(chosen)
     }
 
     /// One frame's exposure k stops under the metered one: the shutter first (shorter is

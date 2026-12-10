@@ -171,8 +171,14 @@ enum DNGPatcher {
     // MARK: - Writing
 
     /// A copy of `dng` whose raw image is `samples` (width × height, row-major).
+    ///
+    /// `identityLinearization`: a LinearizationTable on the raw image is replaced by the
+    /// identity (65,536 entries appended), for samples that are already linear. Whether the
+    /// camera's buffer is linear or holds the table's indices is unknown, so the stack tries
+    /// both and keeps the one that develops like the camera's own frame (`StackCheck`).
     static func replacingRaw(in dng: Data, samples: [UInt16], width: Int, height: Int,
-                             scale: Int = 1, noiseDivisor: Double = 1) throws -> Data {
+                             scale: Int = 1, noiseDivisor: Double = 1,
+                             identityLinearization: Bool = false) throws -> Data {
         let r = try reader(dng)
         let raw = try rawImage(in: dng)
         guard raw.width == width, raw.height == height else {
@@ -280,6 +286,15 @@ enum DNGPatcher {
             rewriteLongs(countsEntry, [UInt32(samples.count * 2)])
             if let rows = raw.entries[278] { rewriteLongs(rows, [UInt32(height)]) }
         }
+        if identityLinearization, let table = raw.entries[50712] {
+            pad()
+            let at = out.count
+            let identity = (0..<65_536).map { UInt16($0) }
+            identity.withUnsafeBufferPointer { append16($0) }
+            put16(3, at: table.entryOffset + 2)
+            put32(65_536, at: table.entryOffset + 4)
+            put32(UInt32(at), at: table.entryOffset + 8)
+        }
         put16(1, at: compressionEntry.valueOffset)      // uncompressed
         put16(16, at: bpsEntry.valueOffset)
         if let predictor = raw.entries[317], predictor.type == 3 { put16(1, at: predictor.valueOffset) }
@@ -350,6 +365,33 @@ enum DNGPatcher {
     // MARK: - Baseline exposure
 
     /// BaselineExposure (tag 50730, SRATIONAL, stops), from any directory; nil when absent.
+    /// The raw image's own BlackLevel (the mean of its values) and WhiteLevel, read from its
+    /// directory: ImageIO's DNG dictionary may describe another IFD or leave them out.
+    static func levels(in data: Data) -> (black: Double, white: Double)? {
+        guard let r = try? reader(data), let raw = try? rawImage(in: data) else { return nil }
+        func values(_ tag: UInt16) -> [Double] {
+            guard let e = raw.entries[tag] else { return [] }
+            return (0..<Int(min(e.count, 64))).compactMap { k -> Double? in
+                switch e.type {
+                case 3, 4: return r.uint(e, k).map(Double.init)
+                case 5:
+                    guard let n = r.u32(e.valueOffset + 8 * k), let d = r.u32(e.valueOffset + 8 * k + 4), d != 0 else { return nil }
+                    return Double(n) / Double(d)
+                default: return nil
+                }
+            }
+        }
+        let white = values(50717), black = values(50714)
+        guard !white.isEmpty else { return nil }
+        let b = black.isEmpty ? 0 : black.reduce(0, +) / Double(black.count)
+        return (b, white.reduce(0, +) / Double(white.count))
+    }
+
+    /// Entries in the raw image's LinearizationTable (0: none).
+    static func linearizationCount(in data: Data) -> Int {
+        (try? rawImage(in: data)).flatMap { $0.entries[50712].map { Int($0.count) } } ?? 0
+    }
+
     static func baselineExposure(in data: Data) throws -> Double? {
         let r = try reader(data)
         for entries in allIFDs(r) {

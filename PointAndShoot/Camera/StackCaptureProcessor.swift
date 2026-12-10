@@ -162,7 +162,7 @@ final class StackCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
             exposureCheck = RawExposureCheck.measure(photo, fileData: data)
             if let exposureCheck { Diag.log(.capture, exposureCheck.logLine + " (stack frame 1)") }
         }
-        if let data, let l = RawExposureCheck.dngLevels(data) { levels = l }
+        if let data, let l = DNGPatcher.levels(in: data) ?? RawExposureCheck.dngLevels(data) { levels = l }
 
         let format = CVPixelBufferGetPixelFormatType(buffer)
         guard AVCapturePhotoOutput.isBayerRAWPixelFormat(format), CVPixelBufferGetPlaneCount(buffer) == 0 else {
@@ -206,6 +206,58 @@ final class StackCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
             }
             if self?.stack == nil { self?.stackUnusable = "reference not stackable" }
         }
+    }
+
+    /// The merged DNG, checked against the camera's own frame 1 (`StackCheck`): developed
+    /// plainly, the two must be equally bright. A merge off by a power of two (the buffer in
+    /// other units than the DNG) is rescaled; with a LinearizationTable, the identity table is
+    /// tried too. The best match is kept, and every try is logged. If nothing develops (the
+    /// simulator), the first build is kept as before.
+    private func checkedMerge(_ stack: BayerStack, reference: Data, samples: [UInt16], scale: Int) throws -> Data {
+        let noise = Self.effectiveFrames(stack.reports)
+        func build(_ samples: [UInt16], identity: Bool) throws -> Data {
+            try DNGPatcher.replacingRaw(in: reference, samples: samples, width: stack.width, height: stack.height,
+                                        scale: scale, noiseDivisor: noise, identityLinearization: identity)
+        }
+        let first = try build(samples, identity: false)
+        let t = CFAbsoluteTimeGetCurrent()
+        guard let ref = StackCheck.luminance(of: reference) else {
+            Diag.log(.capture, "stack check: frame 1 didn't develop; kept the merge unchecked")
+            return first
+        }
+        func measure(_ dng: Data) -> StackCheck.Fit? {
+            StackCheck.luminance(of: dng).flatMap { StackCheck.fit(reference: ref, candidate: $0) }
+        }
+        let table = DNGPatcher.linearizationCount(in: reference)
+        var best: (data: Data, fit: StackCheck.Fit, name: String)?
+        func consider(_ data: Data, _ name: String) -> StackCheck.Fit? {
+            guard let fit = measure(data) else {
+                Diag.log(.capture, "stack check: \(name) didn't develop")
+                return nil
+            }
+            Diag.log(.capture, "stack check: \(name): \(fit.line)")
+            if best == nil || fit.error < best!.fit.error { best = (data, fit, name) }
+            return fit
+        }
+        var tries: [(identity: Bool, name: String)] = [(false, table > 0 ? "merge (camera's table)" : "merge")]
+        if table > 0 { tries.append((true, "merge (identity table)")) }
+        for (k, attempt) in tries.enumerated() {
+            let data = k == 0 ? first : try build(samples, identity: attempt.identity)
+            guard let fit = consider(data, attempt.name) else { continue }
+            if fit.isMatch { break }
+            // Off by a power of two: the buffer's units. Rescale and measure again.
+            let factor = StackCheck.unitFactor(slope: fit.slope)
+            if factor != 1 {
+                let rescaled = stack.result16(scale: Float(Double(scale) / factor))
+                let name = attempt.name + String(format: " ÷%g", factor)
+                if let again = consider(try build(rescaled, identity: attempt.identity), name), again.isMatch { break }
+            }
+        }
+        Diag.log(.capture, String(format: "stack check: frame 1 %@%@; kept %@ in %.0f ms",
+                                  table > 0 ? "has a \(table)-entry linearization table" : "has no linearization table",
+                                  best.map { $0.fit.isMatch ? "" : " (no match: \($0.fit.line))" } ?? "",
+                                  best?.name ?? "the unchecked merge", (CFAbsoluteTimeGetCurrent() - t) * 1000))
+        return best?.data ?? first
     }
 
     /// The buffer's samples, copied (row stride in samples).
@@ -254,9 +306,7 @@ final class StackCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
                 }
             }
             do {
-                original = try DNGPatcher.replacingRaw(in: reference, samples: samples, width: stack.width,
-                                                       height: stack.height, scale: scale,
-                                                       noiseDivisor: Self.effectiveFrames(stack.reports))
+                original = try checkedMerge(stack, reference: reference, samples: samples, scale: scale)
                 stacked = stack.frameCount
                 Diag.log(.capture, String(format: "stack: wrote %d frames (×%d precision, %.1f effective) in %.0f ms; %d KB → %d KB; total %.1f s",
                                           stacked, scale, Self.effectiveFrames(stack.reports),

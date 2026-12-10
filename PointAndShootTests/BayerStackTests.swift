@@ -207,6 +207,19 @@ final class BayerStackTests: XCTestCase {
         XCTAssertEqual(u32(out, white.valueOffset), 131_070)
     }
 
+    func testLevelsComeFromTheRawImage() throws {
+        let dng = TestDNG.make(width: 64, height: 48, bayer: true)
+        let levels = try XCTUnwrap(DNGPatcher.levels(in: dng))
+        XCTAssertEqual(levels.black, 0)
+        XCTAssertEqual(levels.white, 65_535)
+        XCTAssertEqual(DNGPatcher.linearizationCount(in: dng), 0)
+        // No table: asking for the identity changes nothing else.
+        let samples = [UInt16](repeating: 9, count: 64 * 48)
+        XCTAssertEqual(try DNGPatcher.replacingRaw(in: dng, samples: samples, width: 64, height: 48, identityLinearization: true),
+                       try DNGPatcher.replacingRaw(in: dng, samples: samples, width: 64, height: 48))
+        XCTAssertNil(DNGPatcher.levels(in: TestDNG.make(width: 64, height: 48, bayer: false)), "no CFA image")
+    }
+
     func testDNGPatchWorksOnASlice() throws {
         // Data sliced out of a bigger buffer has a non-zero startIndex.
         let dng = TestDNG.make(width: 64, height: 48, bayer: true)

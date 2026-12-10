@@ -60,7 +60,7 @@ enum PhotoPlanner {
     }
 
     /// `protect`: the stops Protect highlights asks for (`HighlightProtect.stops`); a stack
-    /// takes them, with more frames to pay the noise back (`HighlightProtect.frames`).
+    /// takes them, at the frame count chosen (`HighlightProtect.frames`).
     static func decide(_ s: CameraSettings, burst: Bool, caps: Capabilities, protect: Int = 0) -> PhotoDecision {
         var d = PhotoDecision()
         d.heif = caps.hevc
