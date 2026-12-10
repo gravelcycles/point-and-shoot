@@ -11,6 +11,10 @@ struct RAWDefaults {
     var boost: Float = 1
     var sharpness: Float = 0
     var detail: Float = 0
+    /// Core Image's black offset for this RAW (`CIRAWFilter.shadowBias`, sensor units: ~16
+    /// for the iPhone's Bayer DNGs, 0 for ProRAW), already divided by 2^`Shot.shadowBiasStops`
+    /// for a protected stack. `configure` always applies it.
+    var shadowBias: Float = 0
 }
 
 /// The whole edit as a Core Image graph. Building the graph is cheap; Core Image fuses it
@@ -26,7 +30,13 @@ enum EditPipeline {
 
     // MARK: RAW
 
-    static func readDefaults(_ raw: CIRAWFilter) -> RAWDefaults {
+    /// The develop's starting point, read from a fresh filter. `shadowBiasStops`: how many
+    /// stops the RAW's samples sit under a normal exposure (`Shot.shadowBiasStops`, a
+    /// protected stack). CIRAWFilter subtracts its shadow bias in sensor units, before the
+    /// DNG's baseline exposure brings the photo back up, so on samples k stops low it would
+    /// crush k stops more of the shadows; dividing it by 2^k gives the black a normal
+    /// exposure of the scene would have had (measured: within ~1–3% of the plain frame).
+    static func readDefaults(_ raw: CIRAWFilter, shadowBiasStops: Double = 0) -> RAWDefaults {
         RAWDefaults(
             temperature: raw.neutralTemperature,
             tint: raw.neutralTint,
@@ -35,7 +45,15 @@ enum EditPipeline {
             localTone: raw.isLocalToneMapSupported ? raw.localToneMapAmount : 0,
             boost: raw.boostAmount,
             sharpness: raw.isSharpnessSupported ? raw.sharpnessAmount : 0,
-            detail: raw.isDetailSupported ? raw.detailAmount : 0)
+            detail: raw.isDetailSupported ? raw.detailAmount : 0,
+            shadowBias: shadowBias(camera: raw.shadowBias, stops: shadowBiasStops))
+    }
+
+    /// Core Image's shadow bias for samples `stops` under a normal exposure: the camera's
+    /// divided by 2^stops (never multiplied: a negative or non-finite value is ignored).
+    static func shadowBias(camera: Float, stops: Double) -> Float {
+        guard stops.isFinite, stops > 0 else { return camera }
+        return camera / Float(pow(2, stops))
     }
 
     /// How far the RAW develop itself exposes; the slider goes to ±6 stops, and Apple
@@ -65,6 +83,7 @@ enum EditPipeline {
         // Tone, the viewfinder's correction for the scene instead.
         let appleBias = r.printsAppleRender ? appleToneExposure(properties: raw.properties) : 0
         raw.exposure = Float(min(max(rawExposureSplit(r).develop + appleBias, -rawExposureLimit), rawExposureLimit))
+        raw.shadowBias = d.shadowBias
         raw.neutralTemperature = max(2000, min(50000, d.temperature + Float(r.warmth) * 40))
         raw.neutralTint = max(-150, min(150, d.tint + Float(r.tint) * 1.2))
         if raw.isLuminanceNoiseReductionSupported { raw.luminanceNoiseReductionAmount = Float(r.rawNoiseReduction / 100) }
@@ -122,7 +141,8 @@ enum EditPipeline {
     /// for), the DNG's baseline exposure, and the develop exposure on top. Comparing it with
     /// another app's RAW of the same scene says whether a difference is the capture or the
     /// develop.
-    static func developReport(_ raw: CIRAWFilter, recipe r: EditRecipe, properties: [String: Any]?) -> String {
+    static func developReport(_ raw: CIRAWFilter, recipe r: EditRecipe, properties: [String: Any]?,
+                              shadowBiasStops: Double = 0) -> String {
         let exif = properties?[kCGImagePropertyExifDictionary as String] as? [String: Any]
         let iso = (exif?[kCGImagePropertyExifISOSpeedRatings as String] as? [Double])?.first
         let t = exif?[kCGImagePropertyExifExposureTime as String] as? Double
@@ -137,6 +157,10 @@ enum EditPipeline {
         }
         if let bias { parts.append(String(format: "bias %+.2f", bias)) }
         parts.append(String(format: "DNG baseline %+.2f", raw.baselineExposure))
+        parts.append(shadowBiasStops > 0
+            ? String(format: "shadow bias %.2f (camera %.2f ÷ 2^%.2f)", Double(raw.shadowBias) / pow(2, shadowBiasStops),
+                     Double(raw.shadowBias), shadowBiasStops)
+            : String(format: "shadow bias %.2f", Double(raw.shadowBias)))
         if r.printsAppleRender {
             parts.append(String(format: "classic Apple Tone develop %+.2f EV (viewfinder match %+.2f, slider %+.2f), local tone %.0f, boost %.0f",
                                 Double(raw.exposure), appleToneExposure(properties: raw.properties), r.exposure / 50,

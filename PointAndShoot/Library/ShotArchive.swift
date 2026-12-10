@@ -159,7 +159,8 @@ enum ShotArchive {
                                                stackFrames: record.stackFrames,
                                                group: record.groupID.map { (id: $0, zoom: record.groupZoom ?? 1) },
                                                compareOf: record.compareOf,
-                                               stackUnderexposure: record.stackUnderexposure)
+                                               stackUnderexposure: record.stackUnderexposure,
+                                               shadowBiasStops: record.shadowBiasStops)
                 if record.keep { store.setKeep(true, for: [shot.id]) }
                 result.imported += 1
             } catch {
