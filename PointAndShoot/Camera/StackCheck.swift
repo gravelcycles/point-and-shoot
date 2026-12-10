@@ -77,6 +77,11 @@ enum StackCheck {
         context.render(image, toBitmap: &px, rowBytes: w * 16,
                        bounds: CGRect(x: image.extent.minX, y: image.extent.minY, width: CGFloat(w), height: CGFloat(h)),
                        format: .RGBAf, colorSpace: space)
-        return (0..<(w * h)).map { 0.2126 * px[4 * $0] + 0.7152 * px[4 * $0 + 1] + 0.0722 * px[4 * $0 + 2] }
+        var luma = [Float](repeating: 0, count: w * h)
+        for i in 0..<(w * h) {
+            let r: Float = px[4 * i], g: Float = px[4 * i + 1], b: Float = px[4 * i + 2]
+            luma[i] = 0.2126 * r + 0.7152 * g + 0.0722 * b
+        }
+        return luma
     }
 }
