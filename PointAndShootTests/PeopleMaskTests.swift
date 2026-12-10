@@ -226,6 +226,48 @@ final class PeopleMaskTests: XCTestCase {
         XCTAssertEqual(luminance(pixel(b, 20, 220)) / luminance(pixel(a, 20, 220)), 2, accuracy: 0.05, "the midtones get the stop")
     }
 
+    /// The guided filter fits a coarse matte to the photo: Vision's edge 4 px out into a bright
+    /// sky comes back toward the dark person's real edge; flat areas stay as they were.
+    func testGuidedFilterFollowsThePhotosEdge() {
+        let w = 60, h = 20
+        var guide = [Float](repeating: 0.9, count: w * h), matte = [Float](repeating: 0, count: w * h)
+        for j in 0..<h { for i in 0..<w {
+            if i < 30 { guide[j * w + i] = 0.2 }
+            if i < 34 { matte[j * w + i] = 1 }
+        } }
+        let q = PeopleMask.guidedFilter(guide: guide, input: matte, width: w, height: h, radius: 5, eps: 1e-3)
+        let row = 10 * w
+        XCTAssertEqual(q[row + 10], 1, accuracy: 1e-3, "inside the person")
+        XCTAssertEqual(q[row + 55], 0, accuracy: 1e-3, "far out in the sky")
+        XCTAssertLessThan(q[row + 31], 0.8, "the coarse edge is pulled back to the photo's")
+        XCTAssertLessThan(q[row + 31], q[row + 29] - 0.2, "with a step where the photo has one")
+        XCTAssertTrue(q.allSatisfy { $0 >= 0 && $0 <= 1 })
+        // The box mean is a plain average, edges clamped.
+        let ramp = (0..<(5 * 4)).map { Float($0 % 5) }
+        let m = PeopleMask.boxMean(ramp, width: 5, height: 4, radius: 1)
+        XCTAssertEqual(m[1 * 5 + 2], 2, accuracy: 1e-6)
+        XCTAssertEqual(m[0], 0.5, accuracy: 1e-6)
+        XCTAssertEqual(PeopleMask.dilate([0, 0, 1, 0, 0], width: 5, height: 1, radius: 1), [0, 1, 1, 1, 0])
+    }
+
+    /// People's mask fades out around the person (the light falloff): full on the person,
+    /// at most `glowWeight` just outside, gone far away; Foreground's matte has no falloff.
+    func testPeopleMaskFadesOutAroundThePerson() {
+        let w = 200, h = 100
+        var matte = [Float](repeating: 0, count: w * h)
+        for j in 0..<h { for i in 0..<100 { matte[j * w + i] = 1 } }
+        let map = PeopleMask.compose(person: matte, faces: [], width: w, height: h)
+        let row = 50 * w
+        XCTAssertEqual(map.people[row + 50], 1, accuracy: 1e-3)
+        let near = map.people[row + 104], far = map.people[row + 190]
+        XCTAssertGreaterThan(near, 0.1, "the lift fades out past the silhouette")
+        XCTAssertLessThanOrEqual(near, PeopleMask.glowWeight + 1e-3)
+        XCTAssertLessThan(far, 0.01)
+        XCTAssertLessThan(map.person[row + 104], 0.01, "Foreground's matte stops at the person")
+        var last: Float = 2
+        for i in 100..<200 { XCTAssertLessThanOrEqual(map.people[row + i], last + 1e-4); last = map.people[row + i] }
+    }
+
     /// The faces mask stays inside the person; the matte is feathered (soft, never a step); the
     /// file round-trips and a replaced original invalidates it.
     func testComposeAndCache() {
@@ -247,6 +289,8 @@ final class PeopleMaskTests: XCTestCase {
         let back = PeopleMask.decode(data, stamp: stamp)
         XCTAssertEqual(back?.width, w); XCTAssertEqual(back?.faceCount, 1)
         XCTAssertLessThan(zip(back?.person ?? [], map.person).map { abs($0 - $1) }.max() ?? 1, 0.003)
+        XCTAssertLessThan(zip(back?.people ?? [], map.people).map { abs($0 - $1) }.max() ?? 1, 0.003)
+        XCTAssertLessThan(zip(back?.faces ?? [], map.faces).map { abs($0 - $1) }.max() ?? 1, 0.003)
         XCTAssertNil(PeopleMask.decode(data, stamp: AppleToneMap.FileStamp(size: 124, date: 456.5)))
         XCTAssertNil(PeopleMask.decode(Data(data.prefix(20)), stamp: stamp))
     }

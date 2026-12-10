@@ -906,7 +906,8 @@ CLOUD_BUILD.md                    browser-only TestFlight setup for the owner
 | Film looks: RAW noise reduction | `RecipeBaker`, `EditPipeline.configure` | camera default, floored at 50 luminance / 0.5 chroma |
 | Viewfinder correction under film looks | `ViewfinderMatch.correction` | 0.03 − 0.122·(EV100 − 10), ±0.75 EV, ⅙-stop steps; fitted on 12 shots with Apple's still render standing in for the video |
 | Film looks: inverse of Apple's rendering (viewfinder, processed photos) | `FilmLUT.unrender*` (engine 2) | measured from CIRAWFilter's default render of 13 iPhone 12 Pro ProRAWs, a stand-in for the video feed; refit with real viewfinder frames when possible |
-| People / Foreground: colour per stop of lift, faces' extra, feather | `PeopleMask.saturationPerStop`, `faceExtra`, `featherPerMille`, `growX`/`growY`/`raise` | 15% per stop (lifts only), +25% on faces, σ 6‰, face box ×1.35 × 1.55 raised 12%; untuned guesses |
+| People / Foreground: colour per stop of lift, faces' extra, feather | `PeopleMask.saturationPerStop`, `faceExtra`, `featherPerMille`, `growX`/`growY`/`raise` | 15% per stop (lifts only), +25% on faces, final feather σ 2‰, face box ×1.35 × 1.55 raised 12%; untuned guesses |
+| People: matte edge (guided filter) and light falloff | `PeopleMask.guideRadiusPerMille`, `guideEps`, `glowDilatePerMille`, `glowBlurPerMille`, `glowWeight` | guide = the photo's luminance, radius 10‰ (1%), eps 1e-3; falloff: dilate 15‰, blur σ 40‰ (4%), 40%; untuned guesses |
 | People / Foreground: brightness shaping | `PeopleMask.taperFromStops`/`taperFullStops`/`taperPower`, `holdFrom`/`holdTo` | no lift at −7 stops from grey, full from −3 (on luminance^0.25); Original's lifts fade from 0.35 to white; untuned guesses |
 | Looks' tone, color, split toning and texture | `scripts/film-looks.json` (+ vignette/structure in `Look.all`) | designed on two RAW files and two Apple-processed photos, spaced with `print-look.py spread`; tune on device, keep nearest ≥ 0.06 |
 
@@ -1242,7 +1243,7 @@ CLOUD_BUILD.md                    browser-only TestFlight setup for the owner
       - Masks, measured once per shot (`PeopleMask.masks`, off the main thread: the editor's
         `loadPeopleMasks`, `ShotRenderer.render`) on an upright image in the develop's frame
         before the edit's geometry: the RAW at the camera's own develop (1536 px), else the
-        processed original or the camera's preview. 512 px long side, feathered σ 6‰, cached in
+        processed original or the camera's preview. 512 px long side, cached in
         memory (4) and as `people.mask` in the shot's folder (keyed by the original's size and
         date; not archived). `EditPipeline.apply(…, people:)` stretches them over the develop
         and runs them through `orient` and `crop` like the photo (`PeopleMask.framed`), so they
@@ -1252,6 +1253,15 @@ CLOUD_BUILD.md                    browser-only TestFlight setup for the owner
           full weight, then the faces (`VNDetectFaceRectanglesRequest` boxes grown 1.35 × 1.55,
           raised 12% for the forehead, feathered ellipses, × the matte) get `faceExtra` (25%)
           more of the amount, as a second pass.
+        - The matte's edge (the owner, on a mock-up: "can we smooth the edges somewhat? looks a
+          bit unnatural"): refined against the photo with a guided filter (He et al. 2010,
+          `PeopleMask.guidedFilter`, on the CPU at mask size: guide = the develop's sRGB
+          luminance, radius 1% of the long side, eps 1e-3), so it follows the real silhouette
+          and hair. People then lifts max(refined matte, 40% × the matte dilated 1.5% and
+          blurred σ 4%): a light falloff, so the lift fades into the surroundings instead of
+          stopping at the outline. Foreground's people and the faces use the refined matte
+          without the falloff (no halo into the sky). Then a 2‰ feather. ~100 ms at 512 px
+          (measured with -O on Linux).
         - Foreground: max(1 − sky, person matte), softened 3‰. The sky is the same mask Sky
           Exposure uses (computed once when both are on).
       - A lift adds colour (`PeopleMask.saturationPerStop`, 15% per stop, inside the same
@@ -1708,8 +1718,9 @@ to be wrong.
 17. ⚠️ **People and Foreground (2026-12-10).** On the ferry photo (two people against a
    bright sky), Edit → Tone → Light: People +1.0, then Foreground +0.5…+1.0, under
    Phromagraph and under Original. The people (jackets and hair too) should come up with a
-   little more colour, faces a touch more, the sky untouched; no glow or halo around the
-   silhouettes, especially against the sky. Beards, caps and dark jacket shadows should stay
+   little more colour, faces a touch more, the sky untouched. The edge should follow hair and
+   shoulders and fade softly into the surroundings (a deliberate 40% falloff); a visible
+   bright ring around them against the sky is too much (lower `glowWeight`). Beards, caps and dark jacket shadows should stay
    near black (if they wash out, lower `taperFullStops`; if skin in shade barely lifts,
    raise it). Then crop, rotate, flip and straighten: the lift
    stays on the people. People −1 should darken without colour shifting. Export and compare

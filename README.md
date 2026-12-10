@@ -220,7 +220,8 @@ Chromagraph. Nothing reaches your camera roll until you tap Export, or turn on A
     its own exposure and saturation, and Apple Tone (Looks tool).
   - **People** (Tone → Light) brightens or darkens the people in the photo, found
     automatically (clothes and hair too, faces a touch more), with a little extra colour
-    as they lift, while the darkest parts stay deep; **Foreground** does the same for
+    as they lift, while the darkest parts stay deep, and fading softly into what's around
+    them; **Foreground** does the same for
     everything that isn't sky. The sky stays put. Under a film look both act on the light before the film, so the film prints them
     with its own curve and colour.
   - **Highlight Recovery** (Tone, film looks) brings back skies that print white: the RAW

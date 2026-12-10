@@ -9,12 +9,16 @@ extension PeopleMask {
     /// The two masks as Core Image masks: grey, opaque, unmanaged (no colour matching: the
     /// values are weights, not colours), in the develop's upright frame.
     struct Images {
+        /// The refined person matte (Foreground's people).
         let person: CIImage
+        /// The matte with its light falloff around it (what People lifts).
+        let people: CIImage
         let faces: CIImage
     }
 
     static func images(_ map: Map) -> Images {
         Images(person: grey(map.person, width: map.width, height: map.height),
+               people: grey(map.people, width: map.width, height: map.height),
                faces: grey(map.faces, width: map.width, height: map.height))
     }
 
@@ -48,6 +52,7 @@ extension PeopleMask {
 
     static func framed(_ images: Images, base: CGRect, recipe r: EditRecipe, applyCrop: Bool) -> Images {
         Images(person: framed(images.person, base: base, recipe: r, applyCrop: applyCrop),
+               people: framed(images.people, base: base, recipe: r, applyCrop: applyCrop),
                faces: framed(images.faces, base: base, recipe: r, applyCrop: applyCrop))
     }
 
@@ -80,8 +85,8 @@ extension PeopleMask {
         let original = r.film == nil
         let stops = r.peopleExposureValue / 50
         if stops != 0, let people {
-            // The whole person, then a little more on the faces.
-            out = lift(out, mask: people.person.cropped(to: e), stops: stops, original: original)
+            // The whole person (fading out around them), then a little more on the faces.
+            out = lift(out, mask: people.people.cropped(to: e), stops: stops, original: original)
             out = lift(out, mask: people.faces.cropped(to: e), stops: faceExtra * stops, original: original)
         }
         if r.foregroundExposureValue != 0, let sky {
@@ -204,6 +209,8 @@ extension PeopleMask {
             return nil
         }
         guard let matte = render(matte: buffer, width: size.width, height: size.height) else { return nil }
+        // The guided filter's guide: the photo's display luminance at the map's size.
+        let guide = luminance(of: image, width: size.width, height: size.height)
 
         var faces: [Face] = []
         let faceRequest = VNDetectFaceRectanglesRequest()
@@ -217,7 +224,26 @@ extension PeopleMask {
             // The people still get their lift; only the faces' extra is lost.
             Diag.error(.editor, "people mask \(name): face detection failed", error)
         }
-        return compose(person: matte, faces: faces, width: size.width, height: size.height)
+        return compose(person: matte, guide: guide, faces: faces, width: size.width, height: size.height)
+    }
+
+    /// The image's luminance (sRGB-encoded, 0…1) at `width` × `height`, row-major from the top.
+    private static func luminance(of image: CIImage, width: Int, height: Int) -> [Float]? {
+        let e = image.extent
+        guard e.width > 0, e.height > 0 else { return nil }
+        let t = CGAffineTransform(translationX: -e.minX, y: -e.minY)
+            .concatenating(CGAffineTransform(scaleX: CGFloat(width) / e.width, y: CGFloat(height) / e.height))
+        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        var px = [Float](repeating: 0, count: width * height * 4)
+        EditPipeline.context.render(image.clampedToExtent().transformed(by: t).cropped(to: bounds), toBitmap: &px,
+                                    rowBytes: width * 16, bounds: bounds, format: .RGBAf,
+                                    colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+        var y = [Float](repeating: 0, count: width * height)
+        for i in y.indices {
+            let v: Float = 0.2126 * px[4 * i] + 0.7152 * px[4 * i + 1] + 0.0722 * px[4 * i + 2]
+            y[i] = min(max(v, 0), 1)
+        }
+        return y
     }
 
     /// Vision's matte (one 8-bit channel, the whole image stretched over its own size)
