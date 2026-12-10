@@ -380,12 +380,23 @@ final class ExtraControlsTests: XCTestCase {
         film.appleToneOn = true
         XCTAssertTrue(film.printsAppleRender, "on prints Apple's rendering")
         XCTAssertFalse(film.usesAppleToneMap)
+        XCTAssertEqual(film.appleToneAmount, 100, "on starts at all of Apple Tone")
+        XCTAssertFalse(film.blendsAppleTone)
+        let localTone = film.rawLocalTone
         film.appleToneAmount = 40
-        XCTAssertEqual(film.rawLocalTone, 40)
+        XCTAssertEqual(film.appleToneMix, 40, "Amount blends off → on under a film look")
+        XCTAssertEqual(film.rawLocalTone, localTone, "it no longer moves Apple's local tone mapping")
         XCTAssertTrue(film.printsAppleRender)
+        XCTAssertTrue(film.blendsAppleTone)
+        XCTAssertFalse(film.withoutAppleTone.printsAppleRender)
+        XCTAssertNil(film.withoutAppleTone.appleToneMix)
+        film.appleToneAmount = 100
+        XCTAssertNil(film.appleToneMix, "100 is stored as nil: a classic edit")
+        film.appleToneAmount = 30
         film.appleToneOn = false
         XCTAssertFalse(film.printsAppleRender)
         XCTAssertFalse(film.appleToneOn)
+        XCTAssertNil(film.appleToneMix, "off forgets the Amount; on starts at 100 again")
 
         // A gain-map edit (the strength) reads as on, at its strength; moving Amount moves it
         // to the switch's render.
@@ -397,7 +408,7 @@ final class ExtraControlsTests: XCTestCase {
         mapped.appleToneAmount = 60
         XCTAssertNil(mapped.appleToneStrength)
         XCTAssertTrue(mapped.printsAppleRender)
-        XCTAssertEqual(mapped.rawLocalTone, 60)
+        XCTAssertEqual(mapped.appleToneMix, 60)
 
         // Original: Apple's local tone mapping in the develop.
         var original = EditRecipe()
@@ -407,6 +418,39 @@ final class ExtraControlsTests: XCTestCase {
         XCTAssertEqual(original.rawLocalTone, 0)
         XCTAssertFalse(original.appleToneOn)
         XCTAssertFalse(original.printsAppleRender, "Original never prints through the film")
+        original.appleToneAmount = 35
+        XCTAssertEqual(original.rawLocalTone, 35, "Original's Amount is Apple's local tone mapping")
+        XCTAssertNil(original.appleToneMix)
+        XCTAssertFalse(original.blendsAppleTone)
+    }
+
+    /// Apple Tone's Amount under a film look runs from the photo with Apple Tone off (0) to on
+    /// (100): the finished renders, blended (the owner: the slider "doesn't go b/w before apple
+    /// tone and after apple tone"). Two flat stand-ins for the two develops (the simulator
+    /// decodes no RAW).
+    func testAppleToneAmountBlendsOffAndOn() throws {
+        var r = Look.all.first { $0.id == "phromagraph" }!.recipe
+        r.appleToneOn = true
+        let rect = CGRect(x: 0, y: 0, width: 64, height: 64)
+        let offBase = CIImage(color: CIColor(red: 0.05, green: 0.05, blue: 0.05)).cropped(to: rect)
+        let onBase = CIImage(color: CIColor(red: 0.6, green: 0.6, blue: 0.6)).cropped(to: rect)
+        func luma(_ image: CIImage) -> Double {
+            var px = [Float](repeating: 0, count: 4)
+            let avg = image.applyingFilter("CIAreaAverage", parameters: [kCIInputExtentKey: CIVector(cgRect: image.extent)])
+            EditPipeline.context.render(avg, toBitmap: &px, rowBytes: 16, bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
+                                        format: .RGBAf, colorSpace: nil)
+            return Double(px[0] + px[1] + px[2]) / 3
+        }
+        let off = luma(EditPipeline.apply(r.withoutAppleTone, to: offBase, developedFromRAW: true))
+        let on = luma(EditPipeline.apply(r, to: onBase, developedFromRAW: true))
+        XCTAssertGreaterThan(on - off, 0.1, "the stand-ins differ")
+        // At 100 the off develop isn't used at all: the classic render.
+        XCTAssertEqual(luma(EditPipeline.apply(r, to: onBase, developedFromRAW: true, appleToneOff: offBase)), on, accuracy: 1e-4)
+        for amount in [0.0, 25, 50, 75] {
+            r.appleToneAmount = amount
+            let blended = luma(EditPipeline.apply(r, to: onBase, developedFromRAW: true, appleToneOff: offBase))
+            XCTAssertEqual(blended, off + (on - off) * amount / 100, accuracy: 0.01, "Amount \(amount)")
+        }
     }
 
     func testEveryControlIsExplained() {

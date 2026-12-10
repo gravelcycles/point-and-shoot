@@ -927,7 +927,10 @@ struct EditorView: View {
         // Original's Apple Tone is Apple's own local tone mapping: the camera's amount.
         case "appleTone" where session.recipe.film == nil:
             return session.rawDefault("rawLTM") ?? EditRecipe()[keyPath: adj.keyPath]
-        // Apple Tone's Amount: the camera's own local tone mapping.
+        // Apple Tone's Amount: all of Apple Tone under a film look (0 is the photo with it
+        // off); on Original, the camera's own local tone mapping.
+        case "appleToneAmount" where isFilm:
+            return 100
         case "appleToneAmount":
             let camera = session.rawDefault("rawLTM") ?? 0
             return camera > 0 ? camera : 100

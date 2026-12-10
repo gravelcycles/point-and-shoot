@@ -235,9 +235,9 @@ final class EditSession {
     /// crop (the canvas rotates, scales and moves it itself, so gestures never re-render).
     func cropBasePreview() -> CIImage? {
         // Not the placeholder: it's the saved preview, already cropped.
-        guard let base = sourcePreview() else { return nil }
-        return EditPipeline.apply(Self.cropBase(recipe), to: base, developedFromRAW: developsFromRAW, applyCrop: false,
-                                  appleTone: appleToneMap, people: peopleMasks)
+        guard let source = sourcePreview() else { return nil }
+        return EditPipeline.apply(Self.cropBase(recipe), to: source.image, developedFromRAW: developsFromRAW, applyCrop: false,
+                                  appleTone: appleToneMap, people: peopleMasks, appleToneOff: source.appleToneOff)
     }
 
     /// The angle (degrees, clockwise, like `straighten`) that levels the horizon Vision finds
@@ -290,17 +290,19 @@ final class EditSession {
     }
 
     func editedPreview() -> CIImage? {
-        guard let base = sourcePreview() else { return placeholder }
-        return EditPipeline.apply(recipe, to: base, developedFromRAW: developsFromRAW, appleTone: appleToneMap,
-                                  people: peopleMasks)
+        guard let source = sourcePreview() else { return placeholder }
+        return EditPipeline.apply(recipe, to: source.image, developedFromRAW: developsFromRAW, appleTone: appleToneMap,
+                                  people: peopleMasks, appleToneOff: source.appleToneOff)
     }
 
-    private func sourcePreview() -> CIImage? {
+    /// The image the grade applies to, and (while Apple Tone's Amount blends) the RAW
+    /// developed with Apple Tone off.
+    private func sourcePreview() -> (image: CIImage, appleToneOff: CIImage?)? {
         if developsFromRAW, let raw = (useDetail ? detailRAW : nil) ?? previewRAW {
-            EditPipeline.configure(raw, recipe: recipe, defaults: rawDefaults)
-            return raw.outputImage
+            let developed = EditPipeline.develop(raw, recipe: recipe, defaults: rawDefaults)
+            return developed.image.map { ($0, developed.appleToneOff) }
         }
-        return (useDetail ? detailBase : nil) ?? previewBase
+        return ((useDetail ? detailBase : nil) ?? previewBase).map { ($0, nil) }
     }
 
     /// Loads Apple Tone's gain map once (from the shot's folder, or measured from the RAW:

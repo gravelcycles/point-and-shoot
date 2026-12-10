@@ -18,6 +18,8 @@ enum ShotRenderer {
         var fromRAW: Bool
         var raw: CIRAWFilter?
         var defaults = RAWDefaults()
+        /// The RAW developed with Apple Tone off, while its Amount blends (`EditPipeline.develop`).
+        var appleToneOff: CIImage?
     }
 
     static func originalData(_ shot: Shot, in dir: URL) -> Data? {
@@ -43,9 +45,10 @@ enum ShotRenderer {
             let defaults = EditPipeline.readDefaults(raw, shadowBiasStops: shot.shadowBiasStops ?? 0)
             let native = raw.nativeSize
             if let maxSide { raw.scaleFactor = Float(min(1, maxSide / max(native.width, native.height))) }
-            EditPipeline.configure(raw, recipe: recipe, defaults: defaults)
-            if let image = raw.outputImage, image.extent.width > 1 {
-                return Source(image: image, fromRAW: true, raw: raw, defaults: defaults)
+            let developed = EditPipeline.develop(raw, recipe: recipe, defaults: defaults)
+            if let image = developed.image, image.extent.width > 1 {
+                return Source(image: image, fromRAW: true, raw: raw, defaults: defaults,
+                              appleToneOff: developed.appleToneOff)
             }
         }
         // A processed original, or the camera's quick preview where the RAW can't be decoded.
@@ -73,7 +76,7 @@ enum ShotRenderer {
         // People and Foreground: the people Vision finds (cached per shot, built here the first time).
         let people = recipe.usesPeopleMasks ? PeopleMask.masks(for: shot, in: dir) : nil
         return EditPipeline.apply(recipe, to: source.image, developedFromRAW: source.fromRAW, appleTone: appleTone,
-                                  people: people)
+                                  people: people, appleToneOff: source.appleToneOff)
     }
 
     /// Settles the RAW develop a fresh shot starts from, as the editor would: the camera's
