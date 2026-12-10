@@ -205,14 +205,11 @@ Chromagraph. Nothing reaches your camera roll until you tap Export, or turn on A
   sliders (double-tap one to reset it; every drag is one Undo step).
   - **Looks**: Phromagraph (Chromagraph, measured), Punch and Noir; Film Stocks;
     Movie; and Grades, with live thumbnails and a set menu. Every look develops from the
-    RAW. Under the looks, on a RAW, an **Apple Tone** slider: how much of the iPhone's own
-    local tone mapping the photo gets (faces lifted out of shade, skies held, as the
-    viewfinder shows them). Under a film look it borrows only that, region by region, and
-    never changes the overall brightness or the film's colour: 0 is the plain develop, 100
-    Apple's full amount. On Original it's Apple's own local tone mapping in the develop,
-    starting at the camera's amount. It stays as you try other looks. (Photos edited with
-    the earlier Apple Tone switch keep looking the same and show "Apple Tone · Classic"
-    until you move the slider.)
+    RAW. Under the looks, on a RAW, an **Apple Tone** switch, and while it's on an
+    **Amount** slider: the iPhone's own local tone mapping (faces lifted out of shade,
+    skies held, as the viewfinder shows them). Under a film look, on prints Apple's own
+    rendering of the RAW through the film; on Original it's Apple's local tone mapping in
+    the develop. Amount starts at the camera's own amount. It stays as you try other looks.
   - **Optional controls** (each can be switched off in Preferences → Processing → Editor
     Controls): a **Film** tool for film looks (Printer Lights, Push/Pull, Flashing, Silver
     Retention, Grain Colour, Halation Size and Colour), plus **Colour Grading**, a **Tone

@@ -674,8 +674,12 @@ struct EditorView: View {
     /// and burn, left the editor; older grades with it still render so.)
     private var localToneControls: [EditorControl] {
         guard shows(.localTone), session.hasRAW else { return [] }
-        if !isFilm { return [.slider(Adjustment.appleToneOriginal)] }
-        return [.slider(session.recipe.printsAppleRender ? Adjustment.appleToneClassic : adj("appleTone"))]
+        // A switch, then its Amount while it's on (the owner: "Apple tone on off and then a
+        // slider for it"). On under a film look prints Apple's own rendering (the classic
+        // path that worked on the phone); the gain-map strength is no longer offered.
+        var controls: [EditorControl] = [.toggle(id: "appleToneOn", name: "Apple Tone", keyPath: \.appleToneOn)]
+        if session.recipe.appleToneOn { controls.append(.slider(Adjustment.appleToneAmount)) }
+        return controls
     }
 
     private var looksPanel: some View {
@@ -691,7 +695,12 @@ struct EditorView: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text(name).font(.system(size: 12, weight: .semibold))
                                 Toggle(name, isOn: Binding(get: { session.recipe[keyPath: keyPath] },
-                                                           set: { v in pushUndo(); withAnimation(.snappy) { session.recipe[keyPath: keyPath] = v } }))
+                                                           set: { v in
+                                                               pushUndo()
+                                                               withAnimation(.snappy) {
+                                                                   if id == "appleToneOn" { session.setAppleTone(v) } else { session.recipe[keyPath: keyPath] = v }
+                                                               }
+                                                           }))
                                     .labelsHidden()
                                     .tint(.tan)
                                     .frame(height: 28)
@@ -913,6 +922,10 @@ struct EditorView: View {
         // Original's Apple Tone is Apple's own local tone mapping: the camera's amount.
         case "appleTone" where session.recipe.film == nil:
             return session.rawDefault("rawLTM") ?? EditRecipe()[keyPath: adj.keyPath]
+        // Apple Tone's Amount: the camera's own local tone mapping.
+        case "appleToneAmount":
+            let camera = session.rawDefault("rawLTM") ?? 0
+            return camera > 0 ? camera : 100
         default: return EditRecipe()[keyPath: adj.keyPath]
         }
     }

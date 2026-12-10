@@ -299,6 +299,38 @@ struct EditRecipe: Codable, Equatable {
         }
     }
 
+    /// Apple Tone's switch under the looks strip (the owner, 2026-12: "it should be Apple tone
+    /// on off and then a slider for it ... like the old control. The old control used to
+    /// work, the new control does not"). Film looks: on prints Apple's own rendering of the
+    /// RAW (`printsAppleRender`, the classic switch); an edit made with the gain-map strength
+    /// reads as on. Original: Apple's local tone mapping in the develop (`rawLocalTone` > 0;
+    /// turning it on again restores the camera's amount, `EditSession.setAppleTone`).
+    var appleToneOn: Bool {
+        get { film != nil ? (appleTone == true || appleToneStrengthValue > 0) : rawLocalTone > 0 }
+        set {
+            if film != nil {
+                appleTone = newValue ? true : nil
+                appleToneStrength = nil
+            } else if !newValue {
+                rawLocalTone = 0
+            }
+        }
+    }
+
+    /// Apple Tone's Amount, shown while it's on: Apple's local tone mapping in that render
+    /// (`rawLocalTone`, 0…100 of CIRAWFilter's amount; it starts at the camera's). A gain-map
+    /// edit shows its strength until this moves, which puts it on the switch's render.
+    var appleToneAmount: Double {
+        get { film != nil && appleTone != true && appleToneStrengthValue > 0 ? appleToneStrengthValue : rawLocalTone }
+        set {
+            if film != nil {
+                appleTone = true
+                appleToneStrength = nil
+            }
+            rawLocalTone = min(max(newValue, 0), 100)
+        }
+    }
+
     var dehazeValue: Double {
         get { dehaze ?? 0 }
         set { dehaze = newValue == 0 ? nil : newValue }
@@ -711,6 +743,8 @@ struct Adjustment: Identifiable {
     /// Apple Tone on Original: Apple's own local tone mapping in the RAW develop
     /// (`rawLocalTone`; its default is the camera's). Same id as the film one (one ⓘ entry).
     static let appleToneOriginal = Adjustment(id: "appleTone", name: "Apple Tone", range: 0...100, keyPath: \.rawLocalTone)
+    /// Apple Tone's Amount (under its switch, every look): Apple's local tone mapping.
+    static let appleToneAmount = Adjustment(id: "appleToneAmount", name: "Amount", range: 0...100, keyPath: \.appleToneAmount)
     /// A classic Apple Tone edit (`printsAppleRender`): the film slider, labelled so.
     static let appleToneClassic = Adjustment(id: "appleTone", name: "Apple Tone · Classic", range: 0...100, keyPath: \.appleToneSlider)
 
