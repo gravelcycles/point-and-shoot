@@ -31,7 +31,7 @@ enum EditorTool: String, CaseIterable, Identifiable {
 /// Controls (`@AppStorage("editor.hiddenControls")`, a comma-separated list of hidden ids;
 /// everything shows by default). The film ones live in the Film tool (film looks only).
 enum EditorExtra: String, CaseIterable, Identifiable {
-    case printer, process, silver, halation, grading, curve, dehaze, masks, localTone
+    case printer, process, silver, halation, grading, curve, dehaze, masks, localTone, blackPoint
     var id: String { rawValue }
     static let storageKey = "editor.hiddenControls"
 
@@ -48,6 +48,7 @@ enum EditorExtra: String, CaseIterable, Identifiable {
         case .masks: "Sky"
         // Stored as "localTone" (hidden ids in Preferences): Local Tone's slider was dropped.
         case .localTone: "Apple Tone"
+        case .blackPoint: "Black Point"
         }
     }
 
@@ -62,6 +63,7 @@ enum EditorExtra: String, CaseIterable, Identifiable {
         case .dehaze: "Texture: cut through haze, or add a soft one."
         case .masks: "Tone: darken or brighten just the sky, and change its colour."
         case .localTone: "Looks tool, under the looks strip (RAW photos): how much of the iPhone's own local tone mapping the photo gets, lifting shade and holding skies as the viewfinder shows them."
+        case .blackPoint: "Tone (RAW photos): where black sits in the RAW itself, for deep, rich, warm shadows."
         }
     }
 
@@ -197,6 +199,10 @@ struct EditorView: View {
             if shows(.masks) {
                 tabs.append(EditorSubTab(id: "sky", name: "Sky",
                                          controls: [.slider(adj("skyExposure")), .slider(adj("skySaturation"))]))
+            }
+            // The RAW develop's black (the look of the first protected stacks, on any RAW).
+            if session.hasRAW && shows(.blackPoint) {
+                tabs.append(EditorSubTab(id: "blackPoint", name: "Black Point", controls: [.slider(adj("rawBlack"))]))
             }
             // Tone → RAW (Apple Local Tone, Film Contrast) is gone: Apple Tone under the looks
             // strip took its place (the owner: "remove the other RAW feature we had").
