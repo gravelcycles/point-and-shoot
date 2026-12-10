@@ -194,8 +194,8 @@ final class PeopleMaskTests: XCTestCase {
         XCTAssertEqual(PeopleMask.liftWeight(luminance: 1, holdHighlights: true), 0, accuracy: 1e-9)
     }
 
-    /// The GPU weight matches `liftWeight` on a ramp of greys (CIToneCurve stands in for the
-    /// smoothstep), with and without the highlight hold.
+    /// The GPU weight matches `liftWeight` on a ramp of greys, with and without the highlight
+    /// hold. (A CIToneCurve smoothstep was ~0.15 off here: it works on sRGB-encoded values.)
     func testGPUWeightMatchesTheReference() {
         let stops = stride(from: -9.0, through: 2.4, by: 0.6).map { $0 }
         for hold in [false, true] {

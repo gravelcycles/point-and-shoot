@@ -137,11 +137,12 @@ extension PeopleMask {
             .cropped(to: image.extent)
     }
 
-    /// smoothstep(a, b, x) of a grey opaque image: (x − a)/(b − a), clamped to 0…1, then the
-    /// smoothstep curve (CIToneCurve through its five quarter points: within ~0.01 of it).
+    /// smoothstep(a, b, x) of a grey opaque image: (x − a)/(b − a), clamped to 0…1, then
+    /// 3u² − 2u³ exactly (CIColorPolynomial: plain arithmetic on the working values; CIToneCurve
+    /// measured as working in sRGB-encoded values on CI's simulator, ~0.15 off the reference).
     private static func ramp(_ image: CIImage, from a: Double, to b: Double) -> CIImage {
         let k = CGFloat(1 / (b - a)), c = CGFloat(-a / (b - a))
-        let points = [0, 0.25, 0.5, 0.75, 1.0].map { CIVector(x: CGFloat($0), y: CGFloat(smoothstep(0, 1, $0))) }
+        let cubic = CIVector(x: 0, y: 0, z: 3, w: -2)
         return image
             .applyingFilter("CIColorMatrix", parameters: [
                 "inputRVector": CIVector(x: k, y: 0, z: 0, w: 0),
@@ -154,9 +155,9 @@ extension PeopleMask {
                 "inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 1),
                 "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1),
             ])
-            .applyingFilter("CIToneCurve", parameters: [
-                "inputPoint0": points[0], "inputPoint1": points[1], "inputPoint2": points[2],
-                "inputPoint3": points[3], "inputPoint4": points[4],
+            .applyingFilter("CIColorPolynomial", parameters: [
+                "inputRedCoefficients": cubic, "inputGreenCoefficients": cubic, "inputBlueCoefficients": cubic,
+                "inputAlphaCoefficients": CIVector(x: 0, y: 1, z: 0, w: 0),
             ])
     }
 
