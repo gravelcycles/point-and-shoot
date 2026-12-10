@@ -125,7 +125,7 @@ final class EditSession {
             guard let raw = ShotRenderer.rawFilter(shot, in: dir) else { return nil }
             let native = raw.nativeSize
             raw.scaleFactor = Float(min(1, maxPixels / max(native.width, native.height, 1)))
-            return RAWBox(raw: raw, defaults: EditPipeline.readDefaults(raw),
+            return RAWBox(raw: raw, defaults: EditPipeline.readDefaults(raw, shadowBiasStops: shot.shadowBiasStops ?? 0),
                           size: raw.outputImage?.extent.size ?? .zero)
         }.value
         if let opened {

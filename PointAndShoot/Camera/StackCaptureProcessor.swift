@@ -346,7 +346,10 @@ final class StackCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
                 let shot = try await ShotStore.shared.add(original: original, fileExtension: "dng", kind: .bayerRAW,
                                                           capturePreview: preview, recipe: look, id: self.plan.shotID,
                                                           exposureCheck: check, stackFrames: frames > 1 ? frames : nil,
-                                                          stackUnderexposure: underexposure)
+                                                          stackUnderexposure: underexposure,
+                                                          // The develop's shadow bias follows the frames
+                                                          // down, so the shadows aren't crushed k stops.
+                                                          shadowBiasStops: underexposure)
                 self.completion(note, shot.id)
             } catch {
                 Diag.error(.save, "couldn't store the stacked shot", error)

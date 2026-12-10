@@ -66,6 +66,14 @@ struct Shot: Codable, Identifiable, Hashable {
     /// Stops a Protect-highlights stack was shot under (`HighlightProtect`); its DNG's
     /// baseline exposure carries them back. nil = shot at the metered exposure.
     var stackUnderexposure: Double?
+    /// Stops the RAW's samples sit below a normal exposure of the scene, that the develop
+    /// takes out of Core Image's shadow bias (`EditPipeline.readDefaults`): a protected
+    /// stack's frames were shot k stops under and its baseline brings them back, but
+    /// CIRAWFilter's black offset (`shadowBias`) is in sensor units, so without this it
+    /// crushes k stops more of the shadows (blue first: darker, more saturated, warmer).
+    /// Set on stacks saved from 2026-12-10; nil = the camera's own shadow bias, so older
+    /// stacks keep the look they were made with.
+    var shadowBiasStops: Double?
     /// All lenses at once: the shots from one press share a group, each with its lens's
     /// zoom relative to the main lens (0.5, 1, 2…).
     var groupID: UUID?
@@ -124,6 +132,7 @@ struct Shot: Codable, Identifiable, Hashable {
         case id, captured, kind, original, keep, trashedAt, exportedAt, revision, added, restoredAt
         case pixelWidth, pixelHeight, lens, focalLength35, exposureTime, fNumber, iso, kelvin, latitude, longitude
         case rawClipped, rawStopsUnder, stackFrames, groupID, groupZoom, compareOf, stackUnderexposure
+        case shadowBiasStops
     }
 
     init(from decoder: Decoder) throws {
@@ -153,6 +162,7 @@ struct Shot: Codable, Identifiable, Hashable {
         stackFrames = try c.decodeIfPresent(Int.self, forKey: .stackFrames)
         compareOf = try? c.decodeIfPresent(UUID.self, forKey: .compareOf)
         stackUnderexposure = try? c.decodeIfPresent(Double.self, forKey: .stackUnderexposure)
+        shadowBiasStops = try? c.decodeIfPresent(Double.self, forKey: .shadowBiasStops)
         groupID = try c.decodeIfPresent(UUID.self, forKey: .groupID)
         groupZoom = try c.decodeIfPresent(Double.self, forKey: .groupZoom)
     }

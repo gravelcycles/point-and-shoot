@@ -194,7 +194,8 @@ final class ShotStore {
              recipe: EditRecipe, captured: Date = Date(),
              id: UUID = UUID(), exposureCheck: RawExposureCheck? = nil,
              stackFrames: Int? = nil, group: (id: UUID, zoom: Double)? = nil,
-             compareOf: UUID? = nil, stackUnderexposure: Double? = nil) async throws -> Shot {
+             compareOf: UUID? = nil, stackUnderexposure: Double? = nil,
+             shadowBiasStops: Double? = nil) async throws -> Shot {
         var shot = Shot(id: id, captured: captured, kind: kind, original: "original.\(fileExtension)")
         shot.added = Date()
         shot.rawClipped = exposureCheck?.clipped
@@ -202,6 +203,7 @@ final class ShotStore {
         shot.stackFrames = stackFrames
         shot.compareOf = compareOf
         shot.stackUnderexposure = stackUnderexposure
+        shot.shadowBiasStops = shadowBiasStops
         shot.groupID = group?.id
         shot.groupZoom = group?.zoom
         // A grade made with older film math (an imported archive, a Default Grade) moves to

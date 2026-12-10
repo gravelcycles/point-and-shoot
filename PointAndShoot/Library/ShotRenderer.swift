@@ -40,7 +40,7 @@ enum ShotRenderer {
         // A RAW shot always develops from its RAW when it decodes: the only processed image
         // it has is the camera's 1440 px preview.
         if let raw = rawFilter(shot, in: dir) {
-            let defaults = EditPipeline.readDefaults(raw)
+            let defaults = EditPipeline.readDefaults(raw, shadowBiasStops: shot.shadowBiasStops ?? 0)
             let native = raw.nativeSize
             if let maxSide { raw.scaleFactor = Float(min(1, maxSide / max(native.width, native.height))) }
             EditPipeline.configure(raw, recipe: recipe, defaults: defaults)
@@ -90,8 +90,9 @@ enum ShotRenderer {
             // Brightness reports: how this RAW was exposed and is developed (first develop only).
             Diag.log(.bake, "RAW develop \(shot.id.uuidString.prefix(8)) (\(shot.kind.rawValue)): "
                      + EditPipeline.developReport(raw, recipe: r,
-                                                  properties: originalData(shot, in: dir).flatMap { CIImage(data: $0)?.properties }))
-            let defaults = EditPipeline.readDefaults(raw)
+                                                  properties: originalData(shot, in: dir).flatMap { CIImage(data: $0)?.properties },
+                                                  shadowBiasStops: shot.shadowBiasStops ?? 0))
+            let defaults = EditPipeline.readDefaults(raw, shadowBiasStops: shot.shadowBiasStops ?? 0)
             let nr = Double(defaults.noiseReduction * 100)
             r.rawNoiseReduction = r.film != nil ? max(nr, EditRecipe.filmMinimumNoiseReduction) : nr
             r.rawLocalTone = Double(defaults.localTone * 100)

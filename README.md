@@ -134,7 +134,9 @@ Responsive capture and zero shutter lag are turned on wherever the hardware supp
   shot darker so the window doesn't blow out (pick 16 frames to pay back the noise), and the RAW is marked to develop at normal brightness. Auto
   picks the stops from how much of the live view is blown out. Film looks keep the
   highlights' headroom and start with some Highlight Recovery. The viewer shows
-  "RAW ×16 · −2 EV".
+  "RAW ×16 · −2 EV". The shadows develop like a normal exposure's (the RAW converter's
+  own black offset is scaled down with the frames; stacks from before keep their deeper,
+  more saturated shadows).
 - **All lenses at once** (experimental, off by default): every press saves one photo from
   each back lens (0.5, 1×, 2…) taken at the same instant. The lens picker shows ALL and
   there's no zoom. Apple offers Bayer RAW only on single lenses, so these come as ProRAW if

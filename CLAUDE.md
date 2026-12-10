@@ -1047,6 +1047,24 @@ CLOUD_BUILD.md                    browser-only TestFlight setup for the owner
       SDR render is unknown until the device. The classic Apple Tone (`printsAppleRender`, older
       edits) still reads the EXIF EV100 in `appleToneExposure`, so a protected stack under it
       develops ~0.12 EV/stop darker (known, small); the Apple Tone strength doesn't.
+    - **Shadow bias follows the frames down** (`Shot.shadowBiasStops`, stacks saved from
+      2026-12-10). CIRAWFilter subtracts a black offset of its own, `shadowBias` (16 on the
+      12 Pro's Bayer DNGs at ISO 32, 13.75 at ISO 250, 0 on ProRAW), in sensor units,
+      *before* the DNG's baseline exposure. On frames k stops under, the baseline lifts the
+      picture back but the offset stays put, so it eats k more stops of shadow: blue goes
+      negative first, so the shadows come out darker, warmer and about twice as saturated.
+      That was the owner's first protected stacks' look (FDC1A6D5, k = 2, next to its compare
+      ProRAW: 25th percentile luminance ~0.006 vs 0.026, blue < 0 in 72% of the develop vs 0%).
+      Proven with no stacking at all: a plain Bayer's own samples, relabelled 2 stops under
+      (black 2112, white 16380, baseline +2: an ideal converter gives the same picture)
+      developed with everything below ~0.1 crushed and blue negative in 32% of the frame;
+      with `shadowBias` ÷ 4 it matched the plain frame within ~1–3% at every level. Not
+      the black level (the merged mosaic's floor sits at the declared 2112 and is linear
+      against the ProRAW per channel within ~3% from −4 to 0 stops), not the NoiseProfile
+      (no effect), not #87's units (slope 1 against frame 1: same exposure, same bias).
+      `EditPipeline.readDefaults(raw, shadowBiasStops:)` divides the camera's bias by
+      2^k and `configure` always applies `RAWDefaults.shadowBias`. Stacks saved before keep
+      the camera's bias, and their look.
     - Diagnostics: `RAW exposure: … (stack frame 1)` and `RAW exposure: … (merged stack, N
       frames)`: the clipping the protected frames recorded. The shot's viewer note uses the
       merged check, its "dark" measure less k.
