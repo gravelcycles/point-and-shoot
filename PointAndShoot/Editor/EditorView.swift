@@ -44,8 +44,9 @@ enum EditorExtra: String, CaseIterable, Identifiable {
         case .grading: "Colour Grading"
         case .curve: "Tone Curve"
         case .dehaze: "Dehaze"
-        // Stored as "masks" (hidden ids in Preferences): the Subject mask was dropped.
-        case .masks: "Sky"
+        // Stored as "masks" (hidden ids in Preferences): the Subject mask was dropped, and
+        // People and Foreground (Tone → Light) joined the sky.
+        case .masks: "People, Foreground & Sky"
         // Stored as "localTone" (hidden ids in Preferences): Local Tone's slider was dropped.
         case .localTone: "Apple Tone"
         case .blackPoint: "Black Point"
@@ -61,7 +62,7 @@ enum EditorExtra: String, CaseIterable, Identifiable {
         case .grading: "Color: tint the shadows, midtones and highlights each their own colour."
         case .curve: "Tone: a four-point curve for highlights, lights, darks and shadows."
         case .dehaze: "Texture: cut through haze, or add a soft one."
-        case .masks: "Tone: darken or brighten just the sky, and change its colour."
+        case .masks: "Tone: lift or darken the people, everything but the sky, or just the sky, and change the sky's colour."
         case .localTone: "Looks tool, under the looks strip (RAW photos): how much of the iPhone's own local tone mapping the photo gets, lifting shade and holding skies as the viewfinder shows them."
         case .blackPoint: "Tone (RAW photos): where black sits in the RAW itself, for deep, rich, warm shadows."
         }
@@ -197,6 +198,10 @@ struct EditorView: View {
                                          controls: [.slider(adj("curveDarks")), .slider(adj("curveShadows"))]))
             }
             if shows(.masks) {
+                // People and Foreground (the owner: "lift the faces and maybe, the foreground
+                // overall"), then the sky: two tabs, since the panel fits two sliders.
+                tabs.append(EditorSubTab(id: "light", name: "Light",
+                                         controls: [.slider(adj("peopleExposure")), .slider(adj("foregroundExposure"))]))
                 tabs.append(EditorSubTab(id: "sky", name: "Sky",
                                          controls: [.slider(adj("skyExposure")), .slider(adj("skySaturation"))]))
             }

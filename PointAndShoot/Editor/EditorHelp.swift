@@ -41,6 +41,12 @@ enum EditorHelp {
         "curveLights": Entry(text: "Tone curve, the upper midtones (around 60%): skin, bright walls, daylight foliage."),
         "curveDarks": Entry(text: "Tone curve, the lower midtones (around 40%): shaded faces, interiors."),
         "curveShadows": Entry(text: "Tone curve, the darkest quarter (around 15%), just above black."),
+        "peopleExposure": Entry(
+            text: "Brightens or darkens the people in the photo, in stops (±2): the whole person, clothes and hair too, faces a touch more, with a little extra colour as they lift. It keeps the darkest parts deep and the brightest from clipping; the background and sky stay put.",
+            film: "Gives the people more or less light before the film sees it, in stops (±2): the whole person, faces a touch more, with a little extra colour as they lift. It keeps the darkest parts deep, and the film prints the rest with its own curve and colour, so they look as if they caught more light; the background and sky stay put."),
+        "foregroundExposure": Entry(
+            text: "Brightens or darkens everything that isn't sky, in stops (±2), with a soft edge along the horizon and a little extra colour as it lifts. It keeps the darkest parts deep. People count as foreground even where they stand against the sky.",
+            film: "Gives everything that isn't sky more or less light before the film sees it, in stops (±2), with a little extra colour as it lifts, like a graduated filter on the ground instead of the sky. It keeps the darkest parts deep; people count as foreground even against the sky."),
         "skyExposure": Entry(
             text: "Darkens or brightens only the sky, in stops (±2). The sky is found by colour (bright, blue or grey, not skin or leaves) and position (the top of the frame), with soft edges.",
             film: "Gives just the sky more or less light before the film sees it, like a graduated ND filter (±2 stops). Going down brings back the colour and clouds of a sky that prints white, because the RAW is developed with extra headroom. The sky is found by colour and position, with soft edges."),
@@ -118,6 +124,10 @@ enum EditorHelp {
                 : "Apple Tone is the Camera app's own way of evening out light and shade, in the RAW develop. Shadows and Highlights (Tone) then work on top of it, so with more Apple Tone you need less of them."
         case "recovery":
             return "Highlight Recovery compresses every bright area evenly. For just the sky, Sky Exposure (Tone → Sky) darkens it before the film. Together: some Recovery for the whole picture, then Sky Exposure − for a dramatic sky. Highlights − darkens nearly the whole picture instead."
+        case "light":
+            return isFilm
+                ? "People lifts the people, Foreground everything below the sky, both before the film, so the sky keeps its colour and clouds. For a backlit scene try a little Foreground and a little more People; Sky (the next tab) then changes the sky on its own."
+                : "People lifts the people, Foreground everything that isn't sky, both before Shadows, Highlights and the curve. For a backlit scene try a little Foreground and a little more People; Sky (the next tab) then changes the sky on its own."
         case "sky":
             return isFilm
                 ? "Sky Exposure changes the sky's light before the film, like a graduated ND filter, so darkening a bright sky brings its clouds back instead of turning white into grey. Sky Saturation applies after the film. Highlight Recovery (Tone) does the same for every bright area at once."

@@ -216,8 +216,13 @@ Chromagraph. Nothing reaches your camera roll until you tap Export, or turn on A
   - **Optional controls** (each can be switched off in Preferences → Processing → Editor
     Controls): a **Film** tool for film looks (Printer Lights, Push/Pull, Flashing, Silver
     Retention, Grain Colour, Halation Size and Colour), plus **Colour Grading**, a **Tone
-    Curve**, **Dehaze**, a **Sky** mask with its own exposure and saturation, and Apple
-    Tone (Looks tool).
+    Curve**, **Dehaze**, **People** and **Foreground** (Tone → Light), a **Sky** mask with
+    its own exposure and saturation, and Apple Tone (Looks tool).
+  - **People** (Tone → Light) brightens or darkens the people in the photo, found
+    automatically (clothes and hair too, faces a touch more), with a little extra colour
+    as they lift, while the darkest parts stay deep; **Foreground** does the same for
+    everything that isn't sky. The sky stays put. Under a film look both act on the light before the film, so the film prints them
+    with its own curve and colour.
   - **Highlight Recovery** (Tone, film looks) brings back skies that print white: the RAW
     keeps its highlight headroom and the brightest parts of the scene are compressed before
     the film. Under a film look, **Sky Exposure** works like a graduated ND filter on the

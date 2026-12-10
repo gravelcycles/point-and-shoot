@@ -70,7 +70,10 @@ enum ShotRenderer {
         // Apple Tone's gain map, measured from the RAW (cached per shot; built here the first
         // time, off the main thread like every render).
         let appleTone = source.fromRAW && recipe.usesAppleToneMap ? AppleToneMap.gain(for: shot, in: dir) : nil
-        return EditPipeline.apply(recipe, to: source.image, developedFromRAW: source.fromRAW, appleTone: appleTone)
+        // People and Foreground: the people Vision finds (cached per shot, built here the first time).
+        let people = recipe.usesPeopleMasks ? PeopleMask.masks(for: shot, in: dir) : nil
+        return EditPipeline.apply(recipe, to: source.image, developedFromRAW: source.fromRAW, appleTone: appleTone,
+                                  people: people)
     }
 
     /// Settles the RAW develop a fresh shot starts from, as the editor would: the camera's

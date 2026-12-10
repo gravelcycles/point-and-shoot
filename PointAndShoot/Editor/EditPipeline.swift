@@ -190,6 +190,9 @@ enum EditPipeline {
             parts.append(String(format: "Highlight Recovery %.0f, Sky Exposure %+.2f (develop headroom %.0f stops)",
                                 r.highlightRecoveryValue, r.skyExposureValue / 50, r.printsAppleRender ? 0 : recoveryHeadroom))
         }
+        if r.usesPeopleMasks {
+            parts.append(String(format: "People %+.2f, Foreground %+.2f stops", r.peopleExposureValue / 50, r.foregroundExposureValue / 50))
+        }
         if r.rawBlackPointValue > 0 { parts.append(String(format: "Black Point %.0f", r.rawBlackPointValue)) }
         parts.append("look \(r.look ?? "none")")
         return parts.joined(separator: ", ")
@@ -241,8 +244,11 @@ enum EditPipeline {
     /// (the develop before rotation and crop). Used only under a film look on its plain RAW
     /// develop with a strength above 0 (`EditRecipe.usesAppleToneMap`); never in the live
     /// viewfinder, which already shows Apple's local tone mapping.
+    /// `people`: the shot's People/Foreground masks (`PeopleMask.masks`), in `base`'s frame like
+    /// `appleTone`; turned and cropped with the photo here. Never in the live viewfinder.
     static func apply(_ r: EditRecipe, to base: CIImage, developedFromRAW: Bool, applyCrop: Bool = true,
-                      animateGrain: Bool = false, appleTone: CIImage? = nil) -> CIImage {
+                      animateGrain: Bool = false, appleTone: CIImage? = nil,
+                      people: PeopleMask.Images? = nil) -> CIImage {
         // Apple Tone: Apple's local tone mapping as a gain on the scene light, before the
         // geometry (the map is measured on the unrotated develop, so it follows rotation,
         // flip, straighten and crop exactly), before Local Tone and the film, which prints it
@@ -281,6 +287,18 @@ enum EditPipeline {
             image = ExtraGrades.localTone(image, amount: r.localToneValue / 100, sceneLinear: sceneLight, unit: unit)
         }
 
+        // People and Foreground: the people (measured by Vision on the upright develop, turned
+        // and cropped here with the photo) and everything that isn't sky, given more or less
+        // light before the tone: before the film on scene light, so the film prints a lifted
+        // face with its own curve and colour, and before Original's tone controls, so
+        // Shadows/Highlights and the curve shape it the same way. Never in the live viewfinder.
+        let lights = !animateGrain && r.usesPeopleMasks
+        let framedPeople = lights ? people.map { PeopleMask.framed($0, base: base.extent, recipe: r, applyCrop: applyCrop) } : nil
+        if lights && r.film == nil {
+            let sky = r.foregroundExposureValue != 0 ? ExtraGrades.skyMask(image, unit: unit) : nil
+            image = PeopleMask.apply(image, recipe: r, people: framedPeople, sky: sky, unit: unit)
+        }
+
         // Tone: either the film model, or local highlight/shadow + a global curve.
         var curveRecipe = r
         if let film = r.film {
@@ -306,9 +324,15 @@ enum EditPipeline {
             // darkening a bright sky brings its clouds back through the film's curve instead
             // of turning flat white into flat grey. The mask is found in the film's own
             // rendering of the photo (small: the mask is soft anyway).
-            if r.skyExposureValue != 0 {
-                image = ExtraGrades.adjust(image, mask: filmSkyMask(image, settings: fs, unit: unit),
-                                           exposure: r.skyExposureValue / 50, saturation: 0)
+            // Foreground (everything but that sky) uses the same mask, found once on the light
+            // before any of these act.
+            let needsSky = r.skyExposureValue != 0 || (lights && r.foregroundExposureValue != 0)
+            let skyMask = needsSky ? filmSkyMask(image, settings: fs, unit: unit) : nil
+            if let skyMask, r.skyExposureValue != 0 {
+                image = ExtraGrades.adjust(image, mask: skyMask, exposure: r.skyExposureValue / 50, saturation: 0)
+            }
+            if lights {
+                image = PeopleMask.apply(image, recipe: r, people: framedPeople, sky: skyMask, unit: unit)
             }
             image = FilmPipeline.apply(image, settings: fs, unit: unit)
             // Whites, blacks and fade still apply on top, as a curve.
