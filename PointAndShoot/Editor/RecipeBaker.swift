@@ -41,7 +41,7 @@ enum RecipeBaker {
             // The photo comes from the RAW alone: developed at the look's fixed exposure
             // (picking the look sets it; pinned here too, so it's always in the saved edit).
             if recipe.rawFilmExposure == nil { recipe.rawFilmExposure = EditRecipe.filmRAWExposure(bayer: false, ev100: nil) }
-            EditPipeline.configure(raw, recipe: recipe, defaults: defaults)
+            let developed = EditPipeline.develop(raw, recipe: recipe, defaults: defaults)
             // The processed photo is the same capture: same exposure in its EXIF.
             Diag.log(.bake, "RAW develop: " + EditPipeline.developReport(raw, recipe: recipe,
                                                                           properties: CIImage(contentsOf: url)?.properties))
@@ -50,7 +50,8 @@ enum RecipeBaker {
             if recipe.usesAppleToneMap, let mapRAW = await rawFilter(rawData, asset: asset) {
                 appleTone = AppleToneMap.build(mapRAW)?.gainImage()
             }
-            output = raw.outputImage.map { EditPipeline.apply(recipe, to: $0, developedFromRAW: true, appleTone: appleTone) }
+            output = developed.image.map { EditPipeline.apply(recipe, to: $0, developedFromRAW: true, appleTone: appleTone,
+                                                              appleToneOff: developed.appleToneOff) }
                 ?? EditPipeline.apply(recipe, to: base, developedFromRAW: false)
         } else {
             output = EditPipeline.apply(recipe, to: base, developedFromRAW: false)

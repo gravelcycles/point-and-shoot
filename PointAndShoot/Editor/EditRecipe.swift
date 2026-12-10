@@ -91,6 +91,12 @@ struct EditRecipe: Codable, Equatable {
     /// out of shade and skies held, as the viewfinder shows them, without Apple's tone curve,
     /// colour or brightness. nil = 0: the plain develop. Kept when the look changes.
     var appleToneStrength: Double?
+    /// Apple Tone's Amount under a film look, 0…100: how far the photo goes from the plain
+    /// develop (0) to Apple's rendering printed through the film (100, `printsAppleRender`),
+    /// a blend of the two finished renders (`EditPipeline.apply`'s `appleToneOff`). The owner:
+    /// the slider has to go between before and after Apple Tone. nil = 100, so classic edits
+    /// render as they always did.
+    var appleToneMix: Double?
     var vignette: Double = 0
     var mono: Bool = false
     var look: String?
@@ -175,6 +181,7 @@ struct EditRecipe: Codable, Equatable {
         if film != nil {
             if printsAppleRender { parts.append("Apple Tone classic") }
             else if appleToneStrengthValue > 0 { parts.append(String(format: "Apple Tone %.0f", appleToneStrengthValue)) }
+            if printsAppleRender && appleToneMixValue < 100 { parts.append(String(format: "Apple Tone amount %.0f", appleToneMixValue)) }
         }
         parts.append(useRAW ? String(format: "RAW NR %.0f", rawNoiseReduction) : "processed")
         return parts.joined(separator: ", ")
@@ -321,24 +328,46 @@ struct EditRecipe: Codable, Equatable {
             if film != nil {
                 appleTone = newValue ? true : nil
                 appleToneStrength = nil
+                appleToneMix = nil
             } else if !newValue {
                 rawLocalTone = 0
             }
         }
     }
 
-    /// Apple Tone's Amount, shown while it's on: Apple's local tone mapping in that render
-    /// (`rawLocalTone`, 0…100 of CIRAWFilter's amount; it starts at the camera's). A gain-map
-    /// edit shows its strength until this moves, which puts it on the switch's render.
+    /// Apple Tone's Amount, shown while it's on. Film looks: from the plain photo (0) to Apple's
+    /// rendering through the film (100), `appleToneMix`. It used to be Apple's local tone
+    /// mapping inside that render (`rawLocalTone`), so 0 was still Apple's render, never the
+    /// photo with Apple Tone off, and on a Bayer RAW (no local tone mapping in Core Image) it
+    /// did nothing at all. A gain-map edit shows its strength until this moves, which puts it
+    /// on the switch's render. Original: Apple's local tone mapping in the develop, whose 0
+    /// is already the photo with it off.
     var appleToneAmount: Double {
-        get { film != nil && appleTone != true && appleToneStrengthValue > 0 ? appleToneStrengthValue : rawLocalTone }
+        get {
+            guard film != nil else { return rawLocalTone }
+            return appleTone != true && appleToneStrengthValue > 0 ? appleToneStrengthValue : appleToneMixValue
+        }
         set {
+            let v = min(max(newValue, 0), 100)
             if film != nil {
                 appleTone = true
                 appleToneStrength = nil
+                appleToneMix = v >= 100 ? nil : v
+            } else {
+                rawLocalTone = v
             }
-            rawLocalTone = min(max(newValue, 0), 100)
         }
+    }
+    var appleToneMixValue: Double { min(max(appleToneMix ?? 100, 0), 100) }
+    /// The film photo is a blend of Apple Tone off and on (Amount under 100).
+    var blendsAppleTone: Bool { printsAppleRender && appleToneMixValue < 100 }
+    /// The same edit with Apple Tone off: the plain develop the Amount blends from.
+    var withoutAppleTone: EditRecipe {
+        var r = self
+        r.appleTone = nil
+        r.appleToneStrength = nil
+        r.appleToneMix = nil
+        return r
     }
 
     var dehazeValue: Double {
@@ -551,6 +580,7 @@ struct EditRecipe: Codable, Equatable {
         // Apple Tone sits under the looks strip: it's the light the look prints, so trying
         // another look keeps it.
         appleToneStrength = keep.appleToneStrength
+        appleToneMix = keep.appleToneMix
         // Black Point is part of the RAW develop too: it stays as the look changes.
         rawBlackPoint = keep.rawBlackPoint
         // Local Tone has no slider any more (like Subject): a look change or a reset clears it.

@@ -209,7 +209,9 @@ Chromagraph. Nothing reaches your camera roll until you tap Export, or turn on A
     **Amount** slider: the iPhone's own local tone mapping (faces lifted out of shade,
     skies held, as the viewfinder shows them). Under a film look, on prints Apple's own
     rendering of the RAW through the film; on Original it's Apple's local tone mapping in
-    the develop. Amount starts at the camera's own amount. It stays as you try other looks.
+    the develop. Under a film look Amount goes from the photo with Apple Tone off (0) to
+    fully on (100); on Original it starts at the camera's own amount. It stays as you try
+    other looks.
   - **Optional controls** (each can be switched off in Preferences → Processing → Editor
     Controls): a **Film** tool for film looks (Printer Lights, Push/Pull, Flashing, Silver
     Retention, Grain Colour, Halation Size and Colour), plus **Colour Grading**, a **Tone

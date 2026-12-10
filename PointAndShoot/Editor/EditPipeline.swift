@@ -246,9 +246,39 @@ enum EditPipeline {
     /// viewfinder, which already shows Apple's local tone mapping.
     /// `people`: the shot's People/Foreground masks (`PeopleMask.masks`), in `base`'s frame like
     /// `appleTone`; turned and cropped with the photo here. Never in the live viewfinder.
+    /// The RAW developed for a recipe, and, while Apple Tone's Amount blends (`blendsAppleTone`),
+    /// the same RAW developed with Apple Tone off, for `apply`'s `appleToneOff`. One filter
+    /// gives both: a CIRAWFilter's output image keeps the settings it was made with
+    /// (checked on macOS: the first image renders the same after the filter is reconfigured).
+    /// The filter is left configured for the recipe itself.
+    static func develop(_ raw: CIRAWFilter, recipe r: EditRecipe, defaults d: RAWDefaults) -> (image: CIImage?, appleToneOff: CIImage?) {
+        var off: CIImage?
+        if r.blendsAppleTone {
+            configure(raw, recipe: r.withoutAppleTone, defaults: d)
+            off = raw.outputImage
+        }
+        configure(raw, recipe: r, defaults: d)
+        return (raw.outputImage, off)
+    }
+
+    /// The finished photo. `appleToneOff` is the RAW developed with Apple Tone off (`develop`):
+    /// with it, a film look's Apple Tone Amount under 100 blends the photo with Apple Tone off
+    /// (0) and on (100), so the slider runs between the two (the owner: it "doesn't go b/w
+    /// before apple tone and after apple tone").
     static func apply(_ r: EditRecipe, to base: CIImage, developedFromRAW: Bool, applyCrop: Bool = true,
                       animateGrain: Bool = false, appleTone: CIImage? = nil,
-                      people: PeopleMask.Images? = nil) -> CIImage {
+                      people: PeopleMask.Images? = nil, appleToneOff: CIImage? = nil) -> CIImage {
+        if let appleToneOff, developedFromRAW, r.blendsAppleTone {
+            let offPhoto = apply(r.withoutAppleTone, to: appleToneOff, developedFromRAW: true, applyCrop: applyCrop,
+                                 animateGrain: animateGrain, people: people)
+            let mix = r.appleToneMixValue / 100
+            guard mix > 0 else { return offPhoto }
+            let onPhoto = apply(r, to: base, developedFromRAW: true, applyCrop: applyCrop,
+                                animateGrain: animateGrain, people: people)
+            return onPhoto.applyingFilter("CIDissolveTransition", parameters: [
+                kCIInputImageKey: offPhoto, kCIInputTargetImageKey: onPhoto, kCIInputTimeKey: mix,
+            ]).cropped(to: onPhoto.extent)
+        }
         // Apple Tone: Apple's local tone mapping as a gain on the scene light, before the
         // geometry (the map is measured on the unrotated develop, so it follows rotation,
         // flip, straighten and crop exactly), before Local Tone and the film, which prints it

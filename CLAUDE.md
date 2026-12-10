@@ -1372,14 +1372,24 @@ CLOUD_BUILD.md                    browser-only TestFlight setup for the owner
       shown only while on). Under a film look, on = the classic path below
       (`printsAppleRender`: Apple's whole render, un-rendered by engine 2, at the viewfinder's
       brightness); turning it on restores the camera's local tone mapping (if it was 0) and
-      the camera's `rawBoost`. Amount = `rawLocalTone` (Apple's LTM in that render). On
-      Original, on/off = `rawLocalTone` > 0, Amount the same field. The gain-map strength
-      below is no longer offered: edits that have it read as on at their strength and render
-      as before until Amount moves, which puts them on the classic render
-      (`testAppleToneSwitchAndAmount`). Why the gain map did nothing on the phone is unknown
-      (its `Apple Tone map …` Diagnostics line would say); on a Bayer RAW (plain or a stack)
-      there's no Apple local tone mapping to borrow at all. ⚠️ Whether CIRAWFilter's local
-      tone mapping does anything on a Bayer DNG (Amount) is untested.
+      the camera's `rawBoost`. On Original, on/off = `rawLocalTone` > 0, Amount the same
+      field. The gain-map strength below is no longer offered: edits that have it read as on
+      at their strength and render as before until Amount moves, which puts them on the
+      classic render (`testAppleToneSwitchAndAmount`). Why the gain map did nothing on the
+      phone is unknown (its `Apple Tone map …` Diagnostics line would say).
+      - **Amount under a film look blends off → on** (`EditRecipe.appleToneMix`, nil = 100;
+        2026-12-10, the owner: the slider "doesn't go b/w before apple tone and after apple
+        tone"). It was `rawLocalTone`, Apple's LTM inside the Apple render, so 0 was still
+        Apple's tone curve and brightness, never the photo with Apple Tone off; and on a Bayer
+        DNG (plain or a stack) `CIRAWFilter.isLocalToneMapSupported` is false (checked on two
+        of the owner's DNGs), so it did nothing at all. Now `EditPipeline.develop` takes both
+        develops from one filter (a CIRAWFilter's output image keeps the settings it was made
+        with: checked on macOS), and `apply(…, appleToneOff:)` renders the photo with Apple
+        Tone off (`withoutAppleTone`) and on, and dissolves between them in linear light
+        (`testAppleToneAmountBlendsOffAndOn`). At 100 nothing extra is rendered; at 0 only the
+        off photo. Between, every render does both graphs (twice the work while dragging).
+        Turning Apple Tone off forgets the Amount. `rawLocalTone` stays at the camera's in
+        the Apple render, with no control.
     - **Apple Tone** (in the Looks tool, under the looks strip, on a RAW; `EditorExtra.localTone`
       (stored id kept) hides it; the row's ⓘ shows the `local` help; slider id
       `editor.appleTone`). The owner noticed the viewfinder under Phromagraph looked better
@@ -1735,9 +1745,11 @@ to be wrong.
     focus and white balance then follow the ultra wide.
 15. ⚠️ **Apple Tone switch + Amount (2026-12-10).** Under the looks on a RAW: turn Apple Tone
    on with Phromagraph on a face in shade under a bright sky: the photo looks like the
-   viewfinder did (shade lifted, sky held); Amount 0…100 scales the lift; off is the plain
-   photo. Same on Original. Then on a Bayer RAW and a stack: does on change anything, and
-   does Amount? Send the `Apple Tone on …` line and the develop line.
+   viewfinder did (shade lifted, sky held); Amount runs from the photo with it off (0) to
+   on (100), smoothly; off is the plain photo. Same on Original (there Amount is Apple's
+   local tone mapping, which a Bayer RAW doesn't have: on a Bayer, Original's Apple Tone
+   does nothing). Then on a Bayer RAW and a stack under Phromagraph: on changes the
+   rendering and Amount blends it. Send the `Apple Tone on …` line and the develop line.
    The gain-map version below is superseded:
 16. ⚠️ **Apple Tone strength (2026-12-09).** On a high-contrast RAW (a face in shade under a
    bright sky) with Phromagraph: Apple Tone 0, 50 and 100 under the looks strip. 0 is the

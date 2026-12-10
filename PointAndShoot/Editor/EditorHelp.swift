@@ -60,7 +60,9 @@ enum EditorHelp {
         "appleToneOn": Entry(
             text: "Develops the RAW with the iPhone's own local tone mapping, as the Camera app does: shade lifted, skies and windows held. Off is the RAW's plain, even develop. Stays as you try other looks.",
             film: "Prints the iPhone's own rendering of the RAW through the film, as the viewfinder shows it: faces lifted out of shade, skies held. Off is the plain develop. Stays as you try other looks."),
-        "appleToneAmount": Entry(text: "How much of the iPhone's local tone mapping, while Apple Tone is on. The mark is the camera's own amount; 0 keeps Apple's rendering without the region-by-region lift."),
+        "appleToneAmount": Entry(
+            text: "How much of the iPhone's local tone mapping, while Apple Tone is on. The mark is the camera's own amount; 0 is the same as Apple Tone off.",
+            film: "How much of Apple Tone: 0 is the photo with Apple Tone off, 100 (the mark) Apple's rendering through the film, and anything between a mix of the two."),
         // Color
         "warmth": Entry(
             text: "White balance, blue (−) to amber (+). On a RAW it changes the develop's colour temperature (about 40 K a step), the same as setting white balance in camera.",
