@@ -5,8 +5,13 @@ import Foundation
 /// "looks a tad fake when it's just the face … the whole people in the foreground, not just the
 /// face, in a very natural way").
 ///
-/// - **Person** `P`: Vision's person segmentation (`.accurate`): body, clothes and hair at full
-///   weight, refined against the photo itself with a guided filter (`guidedFilter`: the guide is
+/// Where the masks come from: an iPhone ProRAW carries Apple's own mattes as SubIFDs
+/// (portrait, sky and skin, `AppleMatte`), far better than anything we can find afterwards, so
+/// they're used when present; Bayer RAWs and processed photos fall back to Vision (people and
+/// face boxes) and our colour-based sky mask.
+///
+/// - **Person** `P`: Apple's portrait matte, else Vision's person segmentation (`.accurate`):
+///   body, clothes and hair at full weight, refined against the photo itself with a guided filter (`guidedFilter`: the guide is
 ///   the develop's luminance, radius `guideRadiusPerMille`, `guideEps`), so the edge follows the
 ///   real silhouette and hair instead of Vision's coarse outline (the owner: "can we smooth the
 ///   edges somewhat? looks a bit unnatural").
@@ -14,12 +19,12 @@ import Foundation
 ///   falloff around it, the matte dilated (`glowDilatePerMille`) and blurred wide
 ///   (`glowBlurPerMille`), so the lift fades out into the surroundings instead of stopping at
 ///   the silhouette.
-/// - **Faces** `F` = E · P: each face Vision finds (`VNDetectFaceRectanglesRequest`) as an ellipse
-///   grown from its box (more upward, for the forehead and hair) with a feathered rim, times the
-///   matte so it never reaches the sky around the head. It only adds `faceExtra` of the People
+/// - **Faces** `F` = skin · P: Apple's skin matte, else each face Vision finds
+///   (`VNDetectFaceRectanglesRequest`) as an ellipse grown from its box (more upward, for the
+///   forehead and hair) with a feathered rim; times the matte so it never reaches the sky. It only adds `faceExtra` of the People
 ///   amount on top, so a face is never much brighter than its own body.
-/// - **Foreground** = max(1 − sky, P): everything that isn't sky (`ExtraGrades.skyMask`, or the
-///   film's own sky under a film look), and the people even where they look like sky (a white
+/// - **Foreground** = max(1 − sky, P): everything that isn't sky (Apple's sky matte, else
+///   `ExtraGrades.skyMask`, or the film's own sky under a film look), and the people even where they look like sky (a white
 ///   shirt against the clouds). Made in the pipeline, where the sky mask is.
 ///
 /// A lift also adds colour (`liftSaturation`: a pure exposure gain looked flat and grey), with
@@ -80,7 +85,7 @@ enum PeopleMask {
     static let glowBlurPerMille: Float = 40
     static let glowWeight: Float = 0.4
     static let fileName = "people.mask"
-    static let magic: UInt32 = 0x324D_5350   // "PSM2", little-endian
+    static let magic: UInt32 = 0x334D_5350   // "PSM3", little-endian
 
     /// A face Vision found: its bounding box, normalized to the image, origin at the bottom
     /// left (Vision's convention).
@@ -110,8 +115,10 @@ enum PeopleMask {
         let people: [Float]
         /// The faces (ellipses × the matte), feathered: where the extra `faceExtra` goes.
         let faces: [Float]
-        /// How many faces Vision found (for the log).
+        /// How many faces Vision found (for the log; 0 when the faces came from a skin matte).
         let faceCount: Int
+        /// Apple's sky matte (feathered), when the photo has one: Foreground's "not sky".
+        var sky: [Float]? = nil
 
         /// The share of the frame that's person (the matte's mean).
         var coverage: Double {
@@ -284,7 +291,10 @@ enum PeopleMask {
     /// The masks from a person matte (row-major from the top row, 0…1), the photo's luminance
     /// at the same size (`guide`, 0…1, display-referred; nil = no refinement) and the faces
     /// found. The faces' ellipses are drawn y-up, so row j is y = height − j − ½.
-    static func compose(person raw: [Float], guide: [Float]? = nil, faces: [Face], width: Int, height: Int) -> Map {
+    /// `skin` (Apple's skin matte, 0…1) replaces the face ellipses when given; `sky` (Apple's sky
+    /// matte) is kept, lightly feathered, for Foreground.
+    static func compose(person raw: [Float], guide: [Float]? = nil, faces: [Face], skin: [Float]? = nil,
+                        sky: [Float]? = nil, width: Int, height: Int) -> Map {
         precondition(raw.count == width * height, "matte size")
         func clamp(_ v: [Float]) -> [Float] { v.map { min(max($0.isFinite ? $0 : 0, 0), 1) } }
         var matte = clamp(raw)
@@ -299,7 +309,11 @@ enum PeopleMask {
             for i in 0..<width {
                 let x = Double(i) + 0.5
                 var e: Float = 0
-                for el in ellipses { e = max(e, weight(el, x: x, y: y)) }
+                if let skin, skin.count == matte.count {
+                    e = skin[j * width + i]
+                } else {
+                    for el in ellipses { e = max(e, weight(el, x: x, y: y)) }
+                }
                 f[j * width + i] = facesWeight(person: matte[j * width + i], face: e)
             }
         }
@@ -308,24 +322,28 @@ enum PeopleMask {
         let fs = clamp(AppleToneMap.blur(f, width: width, height: height, sigma: sigma))
         let g = glow(matte, width: width, height: height)
         let people = zip(p, g).map { max($0, $1) }
-        return Map(width: width, height: height, person: p, people: people, faces: fs, faceCount: faces.count)
+        let skyMap = sky.flatMap { $0.count == matte.count ? clamp(AppleToneMap.blur(clamp($0), width: width, height: height, sigma: sigma)) : nil }
+        let skinUsed = skin?.count == matte.count
+        return Map(width: width, height: height, person: p, people: people, faces: fs,
+                   faceCount: skinUsed ? 0 : faces.count, sky: skyMap)
     }
 
     // MARK: The cached file
 
-    /// "PSM2", width, height, the original's size and date, the face count, then the person
-    /// matte, the people mask (with its falloff) and the faces mask as bytes.
+    /// "PSM3", width, height, the original's size and date, the face count, whether there's a
+    /// sky matte, then the person matte, the people mask (with its falloff), the faces mask and
+    /// the sky matte (if any) as bytes.
     static func encode(_ map: Map, stamp: AppleToneMap.FileStamp) -> Data {
         var d = Data()
         func put<T: FixedWidthInteger>(_ v: T) { withUnsafeBytes(of: v.littleEndian) { d.append(contentsOf: $0) } }
         put(magic); put(UInt32(map.width)); put(UInt32(map.height))
-        put(stamp.size); put(stamp.date.bitPattern); put(UInt32(map.faceCount))
-        for v in map.person + map.people + map.faces { d.append(UInt8((min(max(v, 0), 1) * 255).rounded())) }
+        put(stamp.size); put(stamp.date.bitPattern); put(UInt32(map.faceCount)); put(UInt32(map.sky == nil ? 0 : 1))
+        for v in map.person + map.people + map.faces + (map.sky ?? []) { d.append(UInt8((min(max(v, 0), 1) * 255).rounded())) }
         return d
     }
 
     static func decode(_ data: Data, stamp: AppleToneMap.FileStamp) -> Map? {
-        let header = 4 + 4 + 4 + 8 + 8 + 4
+        let header = 4 + 4 + 4 + 8 + 8 + 4 + 4
         guard data.count >= header else { return nil }
         func get<T: FixedWidthInteger>(_ at: Int, _: T.Type) -> T {
             var v: T = 0
@@ -335,13 +353,15 @@ enum PeopleMask {
         guard get(0, UInt32.self) == magic else { return nil }
         let w = Int(get(4, UInt32.self)), h = Int(get(8, UInt32.self))
         let n = w * h
+        let hasSky = get(32, UInt32.self) == 1
         guard get(12, UInt64.self) == stamp.size, Double(bitPattern: get(20, UInt64.self)) == stamp.date,
-              w > 0, h > 0, data.count == header + 3 * n else { return nil }
+              w > 0, h > 0, data.count == header + (hasSky ? 4 : 3) * n else { return nil }
         let faces = Int(get(28, UInt32.self))
         let bytes = [UInt8](data[(data.startIndex + header)...])
         let p = bytes[0..<n].map { Float($0) / 255 }
         let l = bytes[n..<(2 * n)].map { Float($0) / 255 }
         let f = bytes[(2 * n)..<(3 * n)].map { Float($0) / 255 }
-        return Map(width: w, height: h, person: p, people: l, faces: f, faceCount: faces)
+        let sky = hasSky ? bytes[(3 * n)..<(4 * n)].map { Float($0) / 255 } : nil
+        return Map(width: w, height: h, person: p, people: l, faces: f, faceCount: faces, sky: sky)
     }
 }

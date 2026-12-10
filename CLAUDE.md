@@ -175,7 +175,8 @@ PointAndShoot/                    app target (synchronized folder: new files aut
   Camera/PhotoPlanner.swift       pure capture decisions (RAW kind, prioritization, flash, 12 MP) — unit-tested
   Camera/ViewfinderMatch.swift    pure viewfinder exposure correction from the meter (film looks) — unit-tested
   Camera/BayerStack.swift         Stacked RAW: align + robust merge of Bayer frames (pure CPU) — unit-tested
-  Camera/DNGPatcher.swift         puts a new Bayer mosaic into the camera's own DNG (keeps all metadata) — unit-tested
+  Camera/DNGPatcher.swift         puts a new Bayer mosaic into the camera's own DNG (keeps all metadata); finds a
+                                  ProRAW's semantic mattes (SubIFDs by SemanticName) — unit-tested
   Camera/StackCaptureProcessor.swift  fires the brackets, merges frames as they arrive, saves one shot
   Camera/StackCheck.swift         develops a merged stack beside frame 1 and fits their brightness (`fit` unit-tested)
   Camera/HighlightProtect.swift   Stacked RAW's Protect highlights: stops, frames, shutter/ISO split — unit-tested
@@ -1249,7 +1250,23 @@ CLOUD_BUILD.md                    browser-only TestFlight setup for the owner
         and runs them through `orient` and `crop` like the photo (`PeopleMask.framed`), so they
         follow rotation, flip, straighten and crop (Apple Tone's pattern). Until they arrive,
         People renders nothing and Foreground uses the sky alone.
-        - People: Vision's person matte (`VNGeneratePersonSegmentationRequest`, `.accurate`) at
+        - **Apple's mattes first.** An iPhone ProRAW carries Apple's own mattes as SubIFDs of
+          IFD0 (half the photo's size, 8-bit, lossy JPEG: Compression 34892, Photometric
+          52527, NewSubfileType 65540), named by SemanticName (tag 52526):
+          `urn:com:apple:photo:2018:aux:portraiteffectsmatte` (people),
+          `…2019:aux:semanticskinmatte` (skin) and `…2020:aux:semanticskymatte` (sky). They're
+          far better than Vision's after the fact (the owner's ferry photo: whole bodies with
+          soft edges, a sky that follows the mast). `PeopleMask.appleMatte` tries ImageIO
+          (`CIImage(data:options:)` with the auxiliary matte options) and else finds the SubIFD
+          with `DNGPatcher.semanticImage(named:)` and decodes its JPEG strips or tiles
+          (`PeopleMask.decode`), then applies the DNG's Orientation (`DNGPatcher.orientation`)
+          so it matches CIRAWFilter's oriented develop. People = the portrait matte, faces' extra
+          = skin matte × people, Foreground's "not sky" = 1 − the sky matte (kept in the map's
+          `sky` channel; our colour-based sky isn't computed then). Bayer RAWs and processed
+          photos have none and fall back to Vision and our sky mask, below. Untested on a
+          device: whether ImageIO exposes them for DNG, and whether the matte frame matches the
+          develop's default crop exactly (both are stretched over the whole frame).
+        - Otherwise people: Vision's person matte (`VNGeneratePersonSegmentationRequest`, `.accurate`) at
           full weight, then the faces (`VNDetectFaceRectanglesRequest` boxes grown 1.35 × 1.55,
           raised 12% for the forehead, feathered ellipses, × the matte) get `faceExtra` (25%)
           more of the amount, as a second pass.
@@ -1285,9 +1302,12 @@ CLOUD_BUILD.md                    browser-only TestFlight setup for the owner
         develop's white stays under it until the film's shoulder takes it, so a lift alone
         develops exactly as before.
       - A look change clears both, like the sky's; Copy/Paste and the Default Grade carry them.
-      - Diagnostics: `people mask <id>: built in N ms (512×384), N faces, person x% of the
-        frame` (or `people mask <id>: person segmentation failed …`); the develop report adds
-        `People ±x, Foreground ±y stops`.
+      - Diagnostics: `people mask <id>: built in N ms (512×384), people from Apple's portrait
+        matte | Vision, faces from Apple's skin matte | Vision (N found), sky from Apple's sky
+        matte | the colour-based sky mask, person x% of the frame (read portrait matte
+        2016×1512 via ImageIO | DNG SubIFD, …)` or `(no Apple mattes in the file)`; on failure
+        `people mask <id>: person segmentation failed …`. The develop report adds `People ±x,
+        Foreground ±y stops`.
     - **Black Point** (Tone → Black Point, RAW photos, any look; `EditRecipe.rawBlackPoint`
       0…100, nil = 0; `EditorExtra.blackPoint`; slider id `rawBlack`). The owner loved the
       colour of the first protected stacks and wanted it "cheaply". That look was
@@ -1724,8 +1744,11 @@ to be wrong.
    near black (if they wash out, lower `taperFullStops`; if skin in shade barely lifts,
    raise it). Then crop, rotate, flip and straighten: the lift
    stays on the people. People −1 should darken without colour shifting. Export and compare
-   with the editor. Send Diagnostics: `people mask …: built in … ms (…), N faces, person x%`
-   (once per photo) and the develop line's `People …, Foreground … stops`.
+   with the editor. On a ProRAW the masks should come from Apple's own mattes: send
+   Diagnostics' `people mask …: built in … ms (…), people from …, faces from …, sky from …
+   (read …)` line (once per photo; it says ImageIO or DNG SubIFD, and whether the mattes were
+   found at all), and check the lift sits exactly on the people on a turned (orientation 6)
+   portrait shot and the develop line's `People …, Foreground … stops`.
 
 1. **Launch & preview**
    - The camera permission prompt appears.

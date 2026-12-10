@@ -295,6 +295,106 @@ final class PeopleMaskTests: XCTestCase {
         XCTAssertNil(PeopleMask.decode(Data(data.prefix(20)), stamp: stamp))
     }
 
+    // MARK: Apple's mattes (a ProRAW's SubIFDs)
+
+    private let portraitName = "urn:com:apple:photo:2018:aux:portraiteffectsmatte"
+    private let skyName = "urn:com:apple:photo:2020:aux:semanticskymatte"
+
+    /// The SubIFDs are found by SemanticName, with their strips; IFD0's orientation is read;
+    /// a DNG without them has none.
+    func testFindsAppleMattesBySemanticName() {
+        let a = Data([1, 2, 3, 4, 5]), b = Data([9, 8, 7]), c = Data([42, 43, 44])
+        let tiff = TestDNG.withSemanticImages([
+            (name: portraitName, width: 4, height: 2, rowsPerStrip: 1, strips: [a, b]),
+            (name: skyName, width: 4, height: 2, rowsPerStrip: 2, strips: [c]),
+        ], orientation: 6)
+        let portrait = DNGPatcher.semanticImage(named: portraitName, in: tiff)
+        XCTAssertEqual(portrait?.width, 4); XCTAssertEqual(portrait?.height, 2)
+        XCTAssertEqual(portrait?.rowsPerStrip, 1); XCTAssertEqual(portrait?.compression, 34892)
+        XCTAssertEqual(portrait?.pieces, [a, b])
+        XCTAssertNil(portrait?.tileWidth)
+        XCTAssertEqual(DNGPatcher.semanticImage(named: skyName, in: tiff)?.pieces, [c])
+        XCTAssertNil(DNGPatcher.semanticImage(named: "urn:com:apple:photo:2019:aux:semanticskinmatte", in: tiff))
+        XCTAssertEqual(DNGPatcher.semanticImages(in: tiff).count, 2)
+        XCTAssertEqual(DNGPatcher.orientation(in: tiff), 6)
+        XCTAssertTrue(DNGPatcher.semanticImages(in: TestDNG.make()).isEmpty, "a Bayer-style DNG has no mattes")
+        XCTAssertEqual(DNGPatcher.orientation(in: TestDNG.make(orientation: 3)), 3)
+        XCTAssertTrue(DNGPatcher.semanticImages(in: Data([1, 2, 3])).isEmpty)
+    }
+
+    private func jpeg(_ v: Double, width: Int, height: Int) throws -> Data {
+        let img = CIImage(color: CIColor(red: v, green: v, blue: v)).cropped(to: CGRect(x: 0, y: 0, width: width, height: height))
+        return try XCTUnwrap(EditPipeline.context.jpegRepresentation(of: img, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!))
+    }
+
+    /// A matte stored as two JPEG strips (white on top, black below) decodes in place, and the
+    /// DNG's orientation turns it like the develop (6: the top ends up on the right).
+    func testDecodesAMatteFromItsStripsAndOrientsIt() throws {
+        let strips = [try jpeg(1, width: 16, height: 8), try jpeg(0, width: 16, height: 8)]
+        for orientation: UInt16 in [1, 6] {
+            let tiff = TestDNG.withSemanticImages([(name: portraitName, width: 16, height: 16, rowsPerStrip: 8, strips: strips)],
+                                                  orientation: orientation)
+            let found = try XCTUnwrap(PeopleMask.appleMatte(.person, in: tiff), "orientation \(orientation)")
+            XCTAssertTrue(["ImageIO", "DNG SubIFD"].contains(found.source), found.source)
+            let m = found.image
+            XCTAssertEqual(m.extent, CGRect(x: 0, y: 0, width: 16, height: 16))
+            if orientation == 1 {
+                XCTAssertGreaterThan(pixel(m, 8, 13)[0], 0.9, "the top strip is at the top")
+                XCTAssertLessThan(pixel(m, 8, 2)[0], 0.1)
+            } else {
+                XCTAssertGreaterThan(pixel(m, 13, 8)[0], 0.9, "orientation 6: the stored top is on the right")
+                XCTAssertLessThan(pixel(m, 2, 8)[0], 0.1)
+            }
+        }
+        XCTAssertNil(PeopleMask.appleMatte(.sky, in: TestDNG.make()), "no matte, no mask")
+    }
+
+    /// With Apple's mattes the masks come from them (no Vision): people from the portrait matte,
+    /// faces from skin × people, and the sky matte kept for Foreground.
+    func testBuildUsesApplesMattes() throws {
+        let rect = CGRect(x: 0, y: 0, width: 320, height: 240)
+        let img = flat(0.3, 0.3, 0.3, rect)
+        func half(_ left: Bool, top: Bool = false) -> CIImage {
+            let white = CIImage(color: CIColor(red: 1, green: 1, blue: 1))
+            let r = top ? CGRect(x: 0, y: 60, width: 160, height: 60) : CGRect(x: left ? 0 : 80, y: 0, width: 80, height: 120)
+            return white.cropped(to: r).composited(over: CIImage(color: CIColor(red: 0, green: 0, blue: 0)))
+                .cropped(to: CGRect(x: 0, y: 0, width: 160, height: 120))
+        }
+        let built = try XCTUnwrap(PeopleMask.build(from: img, mattes: [.person: half(true), .skin: half(true), .sky: half(false, top: true)]))
+        XCTAssertTrue(built.sources.contains("people from Apple's portrait matte"), built.sources)
+        XCTAssertTrue(built.sources.contains("faces from Apple's skin matte"), built.sources)
+        XCTAssertTrue(built.sources.contains("sky from Apple's sky matte"), built.sources)
+        let map = built.map
+        let w = map.width
+        XCTAssertEqual(map.width, PeopleMask.longSide)
+        XCTAssertGreaterThan(map.person[(map.height / 2) * w + w / 8], 0.9, "the portrait matte's person")
+        XCTAssertLessThan(map.person[(map.height / 2) * w + w * 7 / 8], 0.05)
+        XCTAssertGreaterThan(map.faces[(map.height / 2) * w + w / 8], 0.9, "skin × people")
+        let sky = try XCTUnwrap(map.sky)
+        XCTAssertGreaterThan(sky[(map.height / 8) * w + w / 2], 0.9, "the sky matte, top")
+        XCTAssertLessThan(sky[(map.height * 7 / 8) * w + w / 2], 0.05)
+        let st = AppleToneMap.FileStamp(size: 9, date: 1)
+        XCTAssertEqual(PeopleMask.decode(PeopleMask.encode(map, stamp: st), stamp: st)?.sky?.count, sky.count)
+    }
+
+    /// Foreground uses the photo's own sky matte when it has one: on a flat grey picture (where
+    /// the colour-based sky finds nothing) the matte's sky stays and the rest lifts.
+    func testForegroundUsesTheOwnSkyMatte() {
+        let rect = CGRect(x: 0, y: 0, width: 400, height: 300)
+        let img = flat(0.1, 0.1, 0.1, rect)
+        var skyRows = [Float](repeating: 0, count: 40 * 30)
+        for j in 0..<10 { for i in 0..<40 { skyRows[j * 40 + i] = 1 } }   // the top third
+        var map = leftPerson()
+        map.sky = skyRows
+        let images = PeopleMask.images(map)
+        var up = EditRecipe()
+        up.foregroundExposureValue = 50
+        let a = EditPipeline.apply(EditRecipe(), to: img, developedFromRAW: false)
+        let b = EditPipeline.apply(up, to: img, developedFromRAW: false, people: images)
+        XCTAssertEqual(luminance(pixel(b, 300, 280)), luminance(pixel(a, 300, 280)), accuracy: 0.005, "the matte's sky stays")
+        XCTAssertGreaterThan(luminance(pixel(b, 300, 40)), luminance(pixel(a, 300, 40)) * 1.5, "the rest lifts")
+    }
+
     // MARK: On the GPU
 
     /// The masks follow the photo: a person on the left of the develop is on the right after a
@@ -390,9 +490,12 @@ final class PeopleMaskTests: XCTestCase {
             "inputColor0": CIColor(red: 0.2, green: 0.3, blue: 0.2),
             "inputColor1": CIColor(red: 0.6, green: 0.75, blue: 0.95),
         ])!.outputImage!.cropped(to: CGRect(x: 0, y: 0, width: 640, height: 480))
-        guard let map = PeopleMask.build(from: img, log: "test") else {
+        guard let built = PeopleMask.build(from: img, log: "test") else {
             throw XCTSkip("Vision's person segmentation doesn't run here (the Diagnostics log has the error)")
         }
+        let map = built.map
+        XCTAssertTrue(built.sources.contains("people from Vision"), built.sources)
+        XCTAssertNil(map.sky, "no sky matte without Apple's")
         XCTAssertEqual(map.width, PeopleMask.longSide)
         XCTAssertEqual(map.height, 384)
         XCTAssertEqual(map.faceCount, 0)

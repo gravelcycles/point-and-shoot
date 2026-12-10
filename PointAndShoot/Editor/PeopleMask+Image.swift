@@ -3,8 +3,9 @@ import CoreVideo
 import Foundation
 import Vision
 
-/// The People and Foreground masks in Core Image: finding the people with Vision, caching the
-/// masks per shot, and applying the two sliders in the edit (the math is in PeopleMask.swift).
+/// The People and Foreground masks in Core Image: reading Apple's mattes from a ProRAW or
+/// finding the people with Vision, caching the masks per shot, and applying the two sliders in
+/// the edit (the math is in PeopleMask.swift).
 extension PeopleMask {
     /// The two masks as Core Image masks: grey, opaque, unmanaged (no colour matching: the
     /// values are weights, not colours), in the develop's upright frame.
@@ -14,12 +15,15 @@ extension PeopleMask {
         /// The matte with its light falloff around it (what People lifts).
         let people: CIImage
         let faces: CIImage
+        /// Apple's sky matte, when the photo had one (Foreground's "not sky").
+        var sky: CIImage? = nil
     }
 
     static func images(_ map: Map) -> Images {
         Images(person: grey(map.person, width: map.width, height: map.height),
                people: grey(map.people, width: map.width, height: map.height),
-               faces: grey(map.faces, width: map.width, height: map.height))
+               faces: grey(map.faces, width: map.width, height: map.height),
+               sky: map.sky.map { grey($0, width: map.width, height: map.height) })
     }
 
     private static func grey(_ values: [Float], width: Int, height: Int) -> CIImage {
@@ -53,7 +57,8 @@ extension PeopleMask {
     static func framed(_ images: Images, base: CGRect, recipe r: EditRecipe, applyCrop: Bool) -> Images {
         Images(person: framed(images.person, base: base, recipe: r, applyCrop: applyCrop),
                people: framed(images.people, base: base, recipe: r, applyCrop: applyCrop),
-               faces: framed(images.faces, base: base, recipe: r, applyCrop: applyCrop))
+               faces: framed(images.faces, base: base, recipe: r, applyCrop: applyCrop),
+               sky: images.sky.map { framed($0, base: base, recipe: r, applyCrop: applyCrop) })
     }
 
     // MARK: Applying
@@ -78,7 +83,8 @@ extension PeopleMask {
     /// People and Foreground on `image` (scene light under a film look, before the film; the
     /// develop before the tone controls on Original). `people`: the masks already framed like
     /// `image` (nil until they're built: People waits, Foreground uses the sky alone). `sky`:
-    /// the sky mask in `image`'s frame (needed only for Foreground).
+    /// our sky mask in `image`'s frame, for Foreground when the photo has no sky matte of its
+    /// own (`people.sky`, Apple's, wins).
     static func apply(_ image: CIImage, recipe r: EditRecipe, people: Images?, sky: CIImage?, unit: CGFloat) -> CIImage {
         var out = image
         let e = image.extent
@@ -89,7 +95,7 @@ extension PeopleMask {
             out = lift(out, mask: people.people.cropped(to: e), stops: stops, original: original)
             out = lift(out, mask: people.faces.cropped(to: e), stops: faceExtra * stops, original: original)
         }
-        if r.foregroundExposureValue != 0, let sky {
+        if r.foregroundExposureValue != 0, let sky = people?.sky?.cropped(to: e) ?? sky {
             out = lift(out, mask: foregroundMask(sky: sky, person: people?.person, unit: unit),
                        stops: r.foregroundExposureValue / 50, original: original)
         }
@@ -177,55 +183,143 @@ extension PeopleMask {
         ])
     }
 
+    // MARK: Apple's mattes
+
+    /// The mattes an iPhone ProRAW carries (DNG 1.6 semantic masks, SubIFDs of IFD0, half the
+    /// photo's size, 8-bit JPEG): their SemanticNames, and Core Image's option for reading them.
+    enum AppleMatte: String, CaseIterable {
+        case person = "urn:com:apple:photo:2018:aux:portraiteffectsmatte"
+        case skin = "urn:com:apple:photo:2019:aux:semanticskinmatte"
+        case sky = "urn:com:apple:photo:2020:aux:semanticskymatte"
+
+        var option: CIImageOption {
+            switch self {
+            case .person: .auxiliaryPortraitEffectsMatte
+            case .skin: .auxiliarySemanticSegmentationSkinMatte
+            case .sky: .auxiliarySemanticSegmentationSkyMatte
+            }
+        }
+        var label: String {
+            switch self {
+            case .person: "portrait matte"
+            case .skin: "skin matte"
+            case .sky: "sky matte"
+            }
+        }
+    }
+
+    /// One of Apple's mattes in a DNG, upright (the DNG's Orientation applied, as CIRAWFilter
+    /// applies it to the develop), unmanaged, or nil when the file has none. ImageIO first
+    /// (`source` "ImageIO"), else the SubIFD found by SemanticName with its JPEG strips or tiles
+    /// decoded ("DNG SubIFD").
+    static func appleMatte(_ kind: AppleMatte, in dng: Data) -> (image: CIImage, source: String)? {
+        let orientation = DNGPatcher.orientation(in: dng).flatMap { CGImagePropertyOrientation(rawValue: UInt32($0)) } ?? .up
+        if let m = CIImage(data: dng, options: [kind.option: true, .colorSpace: NSNull()]),
+           m.extent.width > 1, m.extent.height > 1, !m.extent.isInfinite {
+            return (upright(m, orientation), "ImageIO")
+        }
+        guard let stored = DNGPatcher.semanticImage(named: kind.rawValue, in: dng), let m = decode(stored) else { return nil }
+        return (upright(m, orientation), "DNG SubIFD")
+    }
+
+    private static func upright(_ m: CIImage, _ orientation: CGImagePropertyOrientation) -> CIImage {
+        let o = m.oriented(orientation)
+        return o.transformed(by: CGAffineTransform(translationX: -o.extent.minX, y: -o.extent.minY))
+    }
+
+    /// A stored semantic image's strips (or tiles) decoded and put together, y up like Core
+    /// Image (strip 0 is the top), cropped to its size. nil when a piece won't decode.
+    static func decode(_ stored: DNGPatcher.SemanticImage) -> CIImage? {
+        let w = CGFloat(stored.width), h = CGFloat(stored.height)
+        var canvas = CIImage(color: CIColor(red: 0, green: 0, blue: 0)).cropped(to: CGRect(x: 0, y: 0, width: w, height: h))
+        let across = stored.tileWidth.map { max(1, (stored.width + $0 - 1) / $0) } ?? 1
+        for (k, data) in stored.pieces.enumerated() {
+            guard let piece = CIImage(data: data, options: [.colorSpace: NSNull()]), piece.extent.height > 0 else { return nil }
+            let pe = piece.extent
+            let x: CGFloat, top: CGFloat
+            if let tw = stored.tileWidth, let th = stored.tileHeight {
+                x = CGFloat((k % across) * tw)
+                top = CGFloat((k / across) * th)
+            } else {
+                x = 0
+                top = CGFloat(k * stored.rowsPerStrip)
+            }
+            let placed = piece.transformed(by: CGAffineTransform(translationX: x - pe.minX, y: h - top - pe.height - pe.minY))
+            canvas = placed.composited(over: canvas)
+        }
+        return canvas.cropped(to: CGRect(x: 0, y: 0, width: w, height: h))
+    }
+
     // MARK: Finding the people
 
-    /// The masks of an upright image (the develop's frame), or nil where Vision's person
-    /// segmentation fails. No people found is a map of zeros, not nil.
-    static func build(from image: CIImage, log name: String = "") -> Map? {
+    /// The masks of an upright image (the develop's frame), from Apple's mattes where `mattes`
+    /// has them, else Vision (people, face boxes) and our sky mask in the pipeline. nil where
+    /// there's no person matte at all (Vision's segmentation failed). No people found is a map
+    /// of zeros. `sources` says where each mask came from, for the log.
+    static func build(from image: CIImage, mattes: [AppleMatte: CIImage] = [:], log name: String = "")
+        -> (map: Map, sources: String)? {
         let e = image.extent
         guard e.width > 1, e.height > 1, !e.isInfinite else { return nil }
         let size = mapSize(width: Double(e.width), height: Double(e.height))
-        let s = min(1, CGFloat(visionLongSide) / max(e.width, e.height))
-        let small = image.transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY))
-            .transformed(by: CGAffineTransform(scaleX: s, y: s))
-        let rect = CGRect(x: 0, y: 0, width: (e.width * s).rounded(), height: (e.height * s).rounded())
-        guard let cg = EditPipeline.context.createCGImage(small, from: rect, format: .RGBA8,
-                                                          colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
-        else { return nil }
-        let handler = VNImageRequestHandler(cgImage: cg, orientation: .up)
-
-        let segmentation = VNGeneratePersonSegmentationRequest()
-        segmentation.qualityLevel = .accurate
-        segmentation.outputPixelFormat = kCVPixelFormatType_OneComponent8
-        let buffer: CVPixelBuffer
-        do {
-            try handler.perform([segmentation])
-            guard let b = segmentation.results?.first?.pixelBuffer else {
-                Diag.error(.editor, "people mask \(name): person segmentation returned nothing")
-                return nil
-            }
-            buffer = b
-        } catch {
-            Diag.error(.editor, "people mask \(name): person segmentation failed", error)
-            return nil
+        func sampled(_ kind: AppleMatte) -> [Float]? {
+            mattes[kind].flatMap { render(grey: $0, width: size.width, height: size.height) }
         }
-        guard let matte = render(matte: buffer, width: size.width, height: size.height) else { return nil }
+        let applePerson = sampled(.person), skin = sampled(.skin), sky = sampled(.sky)
+        var faces: [Face] = []
+        var handler: VNImageRequestHandler?
+        if applePerson == nil || skin == nil {
+            let s = min(1, CGFloat(visionLongSide) / max(e.width, e.height))
+            let small = image.transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY))
+                .transformed(by: CGAffineTransform(scaleX: s, y: s))
+            let rect = CGRect(x: 0, y: 0, width: (e.width * s).rounded(), height: (e.height * s).rounded())
+            if let cg = EditPipeline.context.createCGImage(small, from: rect, format: .RGBA8,
+                                                           colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!) {
+                handler = VNImageRequestHandler(cgImage: cg, orientation: .up)
+            }
+        }
+
+        var matte = applePerson
+        if matte == nil, let handler {
+            let segmentation = VNGeneratePersonSegmentationRequest()
+            segmentation.qualityLevel = .accurate
+            segmentation.outputPixelFormat = kCVPixelFormatType_OneComponent8
+            do {
+                try handler.perform([segmentation])
+                if let b = segmentation.results?.first?.pixelBuffer {
+                    matte = render(grey: CIImage(cvPixelBuffer: b, options: [.colorSpace: NSNull()]),
+                                   width: size.width, height: size.height)
+                } else {
+                    Diag.error(.editor, "people mask \(name): person segmentation returned nothing")
+                }
+            } catch {
+                Diag.error(.editor, "people mask \(name): person segmentation failed", error)
+            }
+        }
+        guard let matte else { return nil }
+
+        if skin == nil, let handler {
+            let faceRequest = VNDetectFaceRectanglesRequest()
+            do {
+                try handler.perform([faceRequest])
+                faces = (faceRequest.results ?? []).map { (o: VNFaceObservation) -> Face in
+                    let b = o.boundingBox
+                    return Face(x: Double(b.minX), y: Double(b.minY), width: Double(b.width), height: Double(b.height))
+                }
+            } catch {
+                // The people still get their lift; only the faces' extra is lost.
+                Diag.error(.editor, "people mask \(name): face detection failed", error)
+            }
+        }
         // The guided filter's guide: the photo's display luminance at the map's size.
         let guide = luminance(of: image, width: size.width, height: size.height)
-
-        var faces: [Face] = []
-        let faceRequest = VNDetectFaceRectanglesRequest()
-        do {
-            try handler.perform([faceRequest])
-            faces = (faceRequest.results ?? []).map { (o: VNFaceObservation) -> Face in
-                let b = o.boundingBox
-                return Face(x: Double(b.minX), y: Double(b.minY), width: Double(b.width), height: Double(b.height))
-            }
-        } catch {
-            // The people still get their lift; only the faces' extra is lost.
-            Diag.error(.editor, "people mask \(name): face detection failed", error)
-        }
-        return compose(person: matte, guide: guide, faces: faces, width: size.width, height: size.height)
+        let map = compose(person: matte, guide: guide, faces: faces, skin: skin, sky: sky,
+                          width: size.width, height: size.height)
+        let sources = [
+            "people from " + (applePerson != nil ? "Apple's portrait matte" : "Vision"),
+            "faces from " + (skin != nil ? "Apple's skin matte" : "Vision (\(faces.count) found)"),
+            "sky from " + (sky != nil ? "Apple's sky matte" : "the colour-based sky mask"),
+        ].joined(separator: ", ")
+        return (map, sources)
     }
 
     /// The image's luminance (sRGB-encoded, 0…1) at `width` × `height`, row-major from the top.
@@ -247,12 +341,11 @@ extension PeopleMask {
         return y
     }
 
-    /// Vision's matte (one 8-bit channel, the whole image stretched over its own size)
-    /// resampled to the map's size, 0…1, row-major from the top row.
-    private static func render(matte buffer: CVPixelBuffer, width: Int, height: Int) -> [Float]? {
-        let m = CIImage(cvPixelBuffer: buffer, options: [.colorSpace: NSNull()])
+    /// A one-channel matte (Vision's, or one of Apple's: the whole image stretched over its own
+    /// size; the value in red) resampled to the map's size, 0…1, row-major from the top row.
+    private static func render(grey m: CIImage, width: Int, height: Int) -> [Float]? {
         let me = m.extent
-        guard me.width > 0, me.height > 0 else { return nil }
+        guard me.width > 0, me.height > 0, !me.isInfinite else { return nil }
         let grey = m.applyingFilter("CIColorMatrix", parameters: [
             "inputRVector": CIVector(x: 1, y: 0, z: 0, w: 0),
             "inputGVector": CIVector(x: 1, y: 0, z: 0, w: 0),
@@ -268,7 +361,7 @@ extension PeopleMask {
         EditPipeline.context.render(scaled.cropped(to: bounds), toBitmap: &px, rowBytes: width * 16, bounds: bounds,
                                     format: .RGBAf, colorSpace: nil)
         var out = [Float](repeating: 0, count: width * height)
-        for i in out.indices { out[i] = px[4 * i] }
+        for i in out.indices { out[i] = min(max(px[4 * i], 0), 1) }
         return out
     }
 
@@ -312,14 +405,28 @@ extension PeopleMask {
         }
         let name = String(shot.id.uuidString.prefix(8))
         let start = Date()
-        guard let source = visionSource(shot, in: dir), let map = build(from: source, log: name) else {
+        // A ProRAW's own mattes, where it has them.
+        var mattes: [AppleMatte: CIImage] = [:]
+        var read: [String] = []
+        if shot.isRAW, let dng = ShotRenderer.originalData(shot, in: dir) {
+            for kind in AppleMatte.allCases {
+                if let found = appleMatte(kind, in: dng) {
+                    mattes[kind] = found.image
+                    read.append(String(format: "%@ %.0f×%.0f via %@", kind.label, found.image.extent.width,
+                                       found.image.extent.height, found.source))
+                }
+            }
+        }
+        guard let source = visionSource(shot, in: dir), let built = build(from: source, mattes: mattes, log: name) else {
             // Not again this run (the failure is logged); a later launch tries once more.
             memory.setObject(Entry(nil), forKey: key)
             return nil
         }
-        Diag.log(.bake, String(format: "people mask %@: built in %ld ms (%ld×%ld), %ld face%@, person %.1f%% of the frame",
+        let map = built.map
+        Diag.log(.bake, String(format: "people mask %@: built in %ld ms (%ld×%ld), %@, person %.1f%% of the frame%@",
                                name, Int(Date().timeIntervalSince(start) * 1000), map.width, map.height,
-                               map.faceCount, map.faceCount == 1 ? "" : "s", map.coverage * 100))
+                               built.sources, map.coverage * 100,
+                               read.isEmpty ? " (no Apple mattes in the file)" : " (read " + read.joined(separator: ", ") + ")"))
         do {
             try encode(map, stamp: stamp).write(to: file, options: .atomic)
         } catch {

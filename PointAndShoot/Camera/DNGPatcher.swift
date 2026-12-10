@@ -85,6 +85,13 @@ enum DNGPatcher {
             return out
         }
 
+        /// An ASCII value, without its trailing NULs.
+        func ascii(_ e: Entry) -> String? {
+            guard e.type == 2, e.count > 0, e.valueOffset >= 0, e.valueOffset + Int(e.count) <= data.count else { return nil }
+            let bytes = data[(data.startIndex + e.valueOffset)..<(data.startIndex + e.valueOffset + Int(e.count))]
+            return String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
+        }
+
         /// An unsigned integer value (BYTE, SHORT, LONG) at `index`.
         func uint(_ e: Entry, _ index: Int = 0) -> Int? {
             guard index < Int(e.count) else { return nil }
@@ -360,6 +367,69 @@ enum DNGPatcher {
             }
         }
         return out
+    }
+
+    // MARK: - Semantic mattes
+
+    /// An auxiliary image stored in its own IFD (DNG 1.6 semantic masks, which iPhone ProRAWs
+    /// carry as SubIFDs of IFD0: Apple's portrait, sky and skin mattes), named by tag 52526
+    /// (SemanticName). `pieces` are its strips (rows `rowsPerStrip` each) or tiles, in order,
+    /// as stored: each a standalone JPEG for Compression 7 / 34892.
+    struct SemanticImage: Equatable {
+        var name: String
+        var width: Int
+        var height: Int
+        var compression: Int
+        var rowsPerStrip: Int
+        /// Tile size when the image is tiled (nil: strips).
+        var tileWidth: Int?
+        var tileHeight: Int?
+        var pieces: [Data]
+    }
+
+    /// Every IFD that has a SemanticName, with its strips or tiles.
+    static func semanticImages(in data: Data) -> [SemanticImage] {
+        guard let r = try? reader(data) else { return [] }
+        var out: [SemanticImage] = []
+        for entries in allIFDs(r) {
+            var map: [UInt16: Entry] = [:]
+            for e in entries { map[e.tag] = e }
+            guard let nameEntry = map[52526], let name = r.ascii(nameEntry),
+                  let w = map[256].flatMap({ r.uint($0) }), let h = map[257].flatMap({ r.uint($0) }), w > 0, h > 0
+            else { continue }
+            let tiled = map[324] != nil && map[325] != nil
+            guard let offsets = map[tiled ? 324 : 273], let counts = map[tiled ? 325 : 279],
+                  offsets.count == counts.count, offsets.count > 0, offsets.count < 100_000 else { continue }
+            var pieces: [Data] = []
+            for k in 0..<Int(offsets.count) {
+                guard let o = r.uint(offsets, k), let n = r.uint(counts, k), n > 0, o >= 0, o + n <= data.count else {
+                    pieces = []
+                    break
+                }
+                pieces.append(data.subdata(in: (data.startIndex + o)..<(data.startIndex + o + n)))
+            }
+            guard !pieces.isEmpty else { continue }
+            out.append(SemanticImage(name: name, width: w, height: h,
+                                     compression: map[259].flatMap { r.uint($0) } ?? 1,
+                                     rowsPerStrip: map[278].flatMap { r.uint($0) } ?? h,
+                                     tileWidth: tiled ? map[322].flatMap { r.uint($0) } : nil,
+                                     tileHeight: tiled ? map[323].flatMap { r.uint($0) } : nil,
+                                     pieces: pieces))
+        }
+        return out
+    }
+
+    /// The semantic image named `name` (exactly, or as a prefix of a longer name), or nil.
+    static func semanticImage(named name: String, in data: Data) -> SemanticImage? {
+        let all = semanticImages(in: data)
+        return all.first { $0.name == name } ?? all.first { $0.name.hasPrefix(name) }
+    }
+
+    /// IFD0's Orientation (tag 274; 1…8), or nil.
+    static func orientation(in data: Data) -> Int? {
+        guard let r = try? reader(data), let first = r.u32(4), let entries = r.entries(at: Int(first)),
+              let e = entries.first(where: { $0.tag == 274 }), let v = r.uint(e), (1...8).contains(v) else { return nil }
+        return v
     }
 
     // MARK: - Baseline exposure

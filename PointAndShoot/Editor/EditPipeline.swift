@@ -294,8 +294,10 @@ enum EditPipeline {
         // Shadows/Highlights and the curve shape it the same way. Never in the live viewfinder.
         let lights = !animateGrain && r.usesPeopleMasks
         let framedPeople = lights ? people.map { PeopleMask.framed($0, base: base.extent, recipe: r, applyCrop: applyCrop) } : nil
+        // A ProRAW's own sky matte (in the people masks) beats our colour-based one for Foreground.
+        let ownSky = framedPeople?.sky != nil
         if lights && r.film == nil {
-            let sky = r.foregroundExposureValue != 0 ? ExtraGrades.skyMask(image, unit: unit) : nil
+            let sky = r.foregroundExposureValue != 0 && !ownSky ? ExtraGrades.skyMask(image, unit: unit) : nil
             image = PeopleMask.apply(image, recipe: r, people: framedPeople, sky: sky, unit: unit)
         }
 
@@ -326,7 +328,7 @@ enum EditPipeline {
             // rendering of the photo (small: the mask is soft anyway).
             // Foreground (everything but that sky) uses the same mask, found once on the light
             // before any of these act.
-            let needsSky = r.skyExposureValue != 0 || (lights && r.foregroundExposureValue != 0)
+            let needsSky = r.skyExposureValue != 0 || (lights && r.foregroundExposureValue != 0 && !ownSky)
             let skyMask = needsSky ? filmSkyMask(image, settings: fs, unit: unit) : nil
             if let skyMask, r.skyExposureValue != 0 {
                 image = ExtraGrades.adjust(image, mask: skyMask, exposure: r.skyExposureValue / 50, saturation: 0)
