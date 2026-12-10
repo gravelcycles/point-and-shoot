@@ -1750,14 +1750,14 @@ to be wrong.
    `Apple Tone map …: built in … ms (…), p5 …, p95 … stops` (once per photo; a "no local
    tone mapping to borrow" line on a Bayer RAW is worth knowing) and the develop lines'
    `Apple Tone N (gain map)`.
-16. ⚠️ **Stack shadows and Black Point (2026-12-10).** Shoot a protected stack (Auto or 2) with
+17. ⚠️ **Stack shadows and Black Point (2026-12-10).** Shoot a protected stack (Auto or 2) with
    its compare ProRAW in a room with a window: the stack's shadows should now be about as
    open and as neutral as a plain Bayer's (no longer crushed and orange); its log line `RAW
    develop …` says `shadow bias x (camera y ÷ 2^k)`. Older stacks look as they did. Then Edit
    → Tone → Black Point on the ProRAW: around 50 should give the old stacks' deep, warm,
    saturated shadows; try it on a Bayer RAW and under Original too. Check nothing odd at 100
    (the develop log shows `Black Point N`).
-17. ⚠️ **People and Foreground (2026-12-10).** On the ferry photo (two people against a
+18. ⚠️ **People and Foreground (2026-12-10).** On the ferry photo (two people against a
    bright sky), Edit → Tone → Light: People +1.0, then Foreground +0.5…+1.0, under
    Phromagraph and under Original. The people (jackets and hair too) should come up with a
    little more colour, faces a touch more, the sky untouched. The edge should follow hair and
