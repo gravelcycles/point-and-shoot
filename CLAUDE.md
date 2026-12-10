@@ -1226,6 +1226,25 @@ CLOUD_BUILD.md                    browser-only TestFlight setup for the owner
       blurred. The Subject sub-tab was removed (2026-11-24, the owner: "remove
       tone->subject"); `subjectExposure` / `subjectSaturation` still decode and render
       (Vision's foreground mask, `ExtraGrades.subjectMask`) for grades that used them.
+    - **Black Point** (Tone → Black Point, RAW photos, any look; `EditRecipe.rawBlackPoint`
+      0…100, nil = 0; `EditorExtra.blackPoint`; slider id `rawBlack`). The owner loved the
+      colour of the first protected stacks and wanted it "cheaply". That look was
+      CIRAWFilter's own black offset (`shadowBias`) eating k more stops of shadow (fixed for
+      new stacks by #88, see Stacked RAW → "Shadow bias follows the frames down"), so this
+      is that offset as a control: `EditPipeline.shadowBias(defaults:recipe:)` = the
+      camera's bias (scaled for a protected stack) + Black Point × the same scale, set in
+      `configure` before white balance and the colour matrix. It works on ProRAW too (its
+      bias is 0 by default; same units).
+      - Matched on the owner's scene: its ProRAW best matches the stack at +50 (mean encoded
+        error 0.029 vs 0.126 at 0). Through the film pipeline, ProRAW + 50: saturation 0.52,
+        25th-percentile luminance 0.0023; the stack as shot 0.51 and 0.0023; ProRAW plain
+        0.20 and 0.051.
+      - It's a sensor-level black, so a darker or underexposed scene is affected more, and
+        a Bayer RAW (camera bias ~16) crushes a little more at the same setting than ProRAW.
+        Past ~1000 Core Image breaks (the picture goes white), so it's clamped to 0…100.
+      - Kept through a look change (`resetTone`), like the rest of the RAW develop.
+      - `scripts/film-render` takes `--bias`, `--headroom`, `--recovery` and `--nr` to render
+        a DNG the way the app does.
     - **Highlight Recovery** (Tone → Highlight Recovery, film looks; `EditRecipe.highlightRecovery`,
       `FilmControls.recovery`; not an optional extra). The owner: "the sky oftentimes goes
       white... I haven't really found a group of settings that works to fix this consistently".
@@ -1627,6 +1646,13 @@ to be wrong.
    `Apple Tone map …: built in … ms (…), p5 …, p95 … stops` (once per photo; a "no local
    tone mapping to borrow" line on a Bayer RAW is worth knowing) and the develop lines'
    `Apple Tone N (gain map)`.
+16. ⚠️ **Stack shadows and Black Point (2026-12-10).** Shoot a protected stack (Auto or 2) with
+   its compare ProRAW in a room with a window: the stack's shadows should now be about as
+   open and as neutral as a plain Bayer's (no longer crushed and orange); its log line `RAW
+   develop …` says `shadow bias x (camera y ÷ 2^k)`. Older stacks look as they did. Then Edit
+   → Tone → Black Point on the ProRAW: around 50 should give the old stacks' deep, warm,
+   saturated shadows; try it on a Bayer RAW and under Original too. Check nothing odd at 100
+   (the develop log shows `Black Point N`).
 
 1. **Launch & preview**
    - The camera permission prompt appears.

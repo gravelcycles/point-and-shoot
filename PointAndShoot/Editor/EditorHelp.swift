@@ -46,6 +46,7 @@ enum EditorHelp {
             film: "Gives just the sky more or less light before the film sees it, like a graduated ND filter (±2 stops). Going down brings back the colour and clouds of a sky that prints white, because the RAW is developed with extra headroom. The sky is found by colour and position, with soft edges."),
         "skySaturation": Entry(text: "More or less colour in the sky only: deepen a blue sky, or take the colour out of a hazy one."),
         "highlightRecovery": Entry(text: "Brings back skies and other bright areas that print as plain white. The RAW is developed with extra headroom, then everything brighter than about a stop over mid-grey is compressed: at 100 a sky 4 stops over prints about where a 2-stop one did, clouds and all. Shadows and midtones stay put."),
+        "rawBlack": Entry(text: "Sets where black sits in the RAW itself, before colour: higher sends the darkest tones to black, which deepens and warms the shadows and makes colours richer. Around 50 gives the look of the first Protect-highlights stacks. A darker scene is affected more."),
         // Looks (under the looks strip)
         "appleTone": Entry(
             text: "How much of the iPhone's own local tone mapping the RAW is developed with: shade lifted, skies and windows held, like the Camera app. 0 is the RAW's plain, even develop; the mark is the camera's own amount. Stays as you try other looks.",

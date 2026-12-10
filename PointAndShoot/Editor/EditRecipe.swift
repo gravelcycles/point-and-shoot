@@ -61,6 +61,12 @@ struct EditRecipe: Codable, Equatable {
     /// so skies keep their clouds instead of running into the print's white
     /// (`FilmControls.recovery`). nil = 0, so older edits decode and render unchanged.
     var highlightRecovery: Double?
+    /// Black Point, 0…100 (RAW photos, any look): added to Core Image's own black offset in
+    /// the RAW develop (`CIRAWFilter.shadowBias`, sensor units), before white balance and the
+    /// colour matrix. The deepest tones go to black, blue first, so shadows come out darker,
+    /// warmer and more saturated: a protected stack's look before #88 (about 50 on the
+    /// owner's ProRAW of the same scene). nil = 0, so older edits decode and render unchanged.
+    var rawBlackPoint: Double?
     /// Local Tone, 0…100: dodging and burning (dark areas lifted, bright ones held back,
     /// region by region, fine detail untouched; `ExtraGrades.localTone`). Every look.
     /// nil = 0, so older edits decode and render unchanged. Its slider left the editor
@@ -246,6 +252,10 @@ struct EditRecipe: Codable, Equatable {
     var highlightRecoveryValue: Double {
         get { highlightRecovery ?? 0 }
         set { highlightRecovery = newValue == 0 ? nil : newValue }
+    }
+    var rawBlackPointValue: Double {
+        get { rawBlackPoint ?? 0 }
+        set { rawBlackPoint = newValue == 0 ? nil : newValue }
     }
     /// The film's RAW develop keeps `recoveryHeadroom` stops for the highlights (applied
     /// after the develop instead), so nothing clips at its white: with Highlight Recovery, and
@@ -489,6 +499,8 @@ struct EditRecipe: Codable, Equatable {
         // Apple Tone sits under the looks strip: it's the light the look prints, so trying
         // another look keeps it.
         appleToneStrength = keep.appleToneStrength
+        // Black Point is part of the RAW develop too: it stays as the look changes.
+        rawBlackPoint = keep.rawBlackPoint
         // Local Tone has no slider any more (like Subject): a look change or a reset clears it.
     }
 }
@@ -691,6 +703,7 @@ struct Adjustment: Identifiable {
         .init(id: "dehaze", name: "Dehaze", range: -100...100, keyPath: \.dehazeValue),
         .init(id: "appleTone", name: "Apple Tone", range: 0...100, keyPath: \.appleToneSlider),
         .init(id: "highlightRecovery", name: "Highlight Recovery", range: 0...100, keyPath: \.highlightRecoveryValue),
+        .init(id: "rawBlack", name: "Black Point", range: 0...100, keyPath: \.rawBlackPointValue),
         .init(id: "skyExposure", name: "Sky Exposure", range: -100...100, keyPath: \.skyExposureValue, format: Adjustment.stops),
         .init(id: "skySaturation", name: "Sky Saturation", range: -100...100, keyPath: \.skySaturationValue),
     ]

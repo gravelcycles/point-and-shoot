@@ -222,6 +222,11 @@ Chromagraph. Nothing reaches your camera roll until you tap Export, or turn on A
     keeps its highlight headroom and the brightest parts of the scene are compressed before
     the film. Under a film look, **Sky Exposure** works like a graduated ND filter on the
     light, so darkening the sky brings back its clouds.
+  - **Black Point** (Tone, RAW photos, any look) sets where black sits in the RAW itself:
+    the darkest tones go to black, blue first, so shadows come out deep, warm and rich.
+    Around 50 is the look of the first Protect-highlights stacks, on any ProRAW or Bayer
+    RAW; put it in a Default Grade to shoot with it. Switch it off in Preferences →
+    Processing → Editor Controls.
   - Ranges like Chromagraph's: **Exposure ±6 stops**; under a film look **Highlights** and
     **Shadows** re-expose whole regions of the scene (up to ±3 stops) and **Contrast** goes
     to ×2 around a **Pivot**; **Grain** up to 4× with its own **Grain Size**.

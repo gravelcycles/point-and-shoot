@@ -15,6 +15,9 @@ struct RAWDefaults {
     /// for the iPhone's Bayer DNGs, 0 for ProRAW), already divided by 2^`Shot.shadowBiasStops`
     /// for a protected stack. `configure` always applies it.
     var shadowBias: Float = 0
+    /// 2^−`Shot.shadowBiasStops`: Black Point's offset is scaled the same way, so it looks the
+    /// same on a protected stack as on a normal exposure.
+    var shadowBiasScale: Float = 1
 }
 
 /// The whole edit as a Core Image graph. Building the graph is cheap; Core Image fuses it
@@ -46,11 +49,18 @@ enum EditPipeline {
             boost: raw.boostAmount,
             sharpness: raw.isSharpnessSupported ? raw.sharpnessAmount : 0,
             detail: raw.isDetailSupported ? raw.detailAmount : 0,
-            shadowBias: shadowBias(camera: raw.shadowBias, stops: shadowBiasStops))
+            shadowBias: shadowBias(camera: raw.shadowBias, stops: shadowBiasStops),
+            shadowBiasScale: shadowBias(camera: 1, stops: shadowBiasStops))
     }
 
     /// Core Image's shadow bias for samples `stops` under a normal exposure: the camera's
     /// divided by 2^stops (never multiplied: a negative or non-finite value is ignored).
+    /// The develop's shadow bias: the camera's (scaled for a protected stack) plus the
+    /// recipe's Black Point, scaled the same way.
+    static func shadowBias(defaults d: RAWDefaults, recipe r: EditRecipe) -> Float {
+        d.shadowBias + Float(min(max(r.rawBlackPointValue, 0), 100)) * d.shadowBiasScale
+    }
+
     static func shadowBias(camera: Float, stops: Double) -> Float {
         guard stops.isFinite, stops > 0 else { return camera }
         return camera / Float(pow(2, stops))
@@ -83,7 +93,7 @@ enum EditPipeline {
         // Tone, the viewfinder's correction for the scene instead.
         let appleBias = r.printsAppleRender ? appleToneExposure(properties: raw.properties) : 0
         raw.exposure = Float(min(max(rawExposureSplit(r).develop + appleBias, -rawExposureLimit), rawExposureLimit))
-        raw.shadowBias = d.shadowBias
+        raw.shadowBias = shadowBias(defaults: d, recipe: r)
         raw.neutralTemperature = max(2000, min(50000, d.temperature + Float(r.warmth) * 40))
         raw.neutralTint = max(-150, min(150, d.tint + Float(r.tint) * 1.2))
         if raw.isLuminanceNoiseReductionSupported { raw.luminanceNoiseReductionAmount = Float(r.rawNoiseReduction / 100) }
@@ -180,6 +190,7 @@ enum EditPipeline {
             parts.append(String(format: "Highlight Recovery %.0f, Sky Exposure %+.2f (develop headroom %.0f stops)",
                                 r.highlightRecoveryValue, r.skyExposureValue / 50, r.printsAppleRender ? 0 : recoveryHeadroom))
         }
+        if r.rawBlackPointValue > 0 { parts.append(String(format: "Black Point %.0f", r.rawBlackPointValue)) }
         parts.append("look \(r.look ?? "none")")
         return parts.joined(separator: ", ")
     }
