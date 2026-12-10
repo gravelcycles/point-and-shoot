@@ -177,6 +177,7 @@ PointAndShoot/                    app target (synchronized folder: new files aut
   Camera/BayerStack.swift         Stacked RAW: align + robust merge of Bayer frames (pure CPU) — unit-tested
   Camera/DNGPatcher.swift         puts a new Bayer mosaic into the camera's own DNG (keeps all metadata) — unit-tested
   Camera/StackCaptureProcessor.swift  fires the brackets, merges frames as they arrive, saves one shot
+  Camera/StackCheck.swift         develops a merged stack beside frame 1 and fits their brightness (`fit` unit-tested)
   Camera/HighlightProtect.swift   Stacked RAW's Protect highlights: stops, frames, shutter/ISO split — unit-tested
   Camera/AllLensesCapture.swift   All lenses at once: format order (pure, unit-tested) + the processor
   App/ObjCExceptionCatcher.{h,m}  `PSCatchException`: AVFoundation's ObjC exceptions → a fallback, not a crash
@@ -961,6 +962,20 @@ CLOUD_BUILD.md                    browser-only TestFlight setup for the owner
     ×2–4 to keep the average's precision (`usableScale`), and NoiseProfile divided by the
     effective frame count. Everything else (matrices, opcodes, EXIF, GPS, preview) is
     Apple's. The old compressed data stays unreferenced in the file (~+24 MB a shot).
+  - **Checked against frame 1 before saving** (`StackCheck`, `checkedMerge`). On the phone
+    stacks came out stops too bright, washed out to pale pink, mostly in dark scenes (the
+    owner's first tries, 2026-12-10). Nothing says the camera's pixel buffer is in the DNG's
+    units (the old test divided only when the buffer peaked above the white level, which a
+    dark scene never does) or linear when the DNG has a LinearizationTable. So the merged DNG
+    and the camera's own frame 1 are both developed plainly (CIRAWFilter draft, ~192 px,
+    no boost/tone map/NR) and fitted pixel by pixel (linear luminance, least squares):
+    - a slope off by a power of two → the samples are rescaled by it and measured again;
+    - with a LinearizationTable, the identity table (`replacingRaw(identityLinearization:)`)
+      is tried too; the best fit is kept;
+    - each try logs `stack check: … slope … (±x EV), offset …`, and the last line says
+      which was kept and whether the DNG has a table. Levels come from the raw IFD itself
+      (`DNGPatcher.levels`), ImageIO's DNG dictionary only as a fallback.
+    - ⚠️ The cause is still unconfirmed: the log will say which try matched.
   - Falls back to the first frame, with a toast, if the buffer and the DNG disagree on size,
     the buffer isn't a plain mosaic, or fewer than two frames arrive. `Shot.stackFrames`
     records it; the viewer's badge reads "RAW ×8".
@@ -1006,8 +1021,9 @@ CLOUD_BUILD.md                    browser-only TestFlight setup for the owner
       untuned; the video's tone mapping hides highlights the RAW clips). Logged at each
       press: `protect highlights: Auto → k stops (live view x% blown)`. k = 0 is the stack
       exactly as before.
-    - Frames (`HighlightProtect.frames`, through `PhotoPlanner.decide(…, protect:)`): at
-      least 8 for k = 1, 16 for k ≥ 2, never over 16; still split by the bracket limit.
+    - Frames: always the count chosen in Preferences (`HighlightProtect.frames`). It used
+      to force 8 for k = 1 and 16 for k ≥ 2; the owner: "it only does 16 frames. setting
+      to 8 doesn't work".
     - Exposure (`HighlightProtect.split`): the metered shutter shortened first, then the ISO
       lowered once the shutter hits the format's minimum; `achieved` (≤ k at the limits) is
       what's recorded and paid back. Logged: `stack: protect highlights k stops: metered … →

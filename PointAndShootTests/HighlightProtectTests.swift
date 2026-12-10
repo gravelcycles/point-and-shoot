@@ -38,21 +38,20 @@ final class HighlightProtectTests: XCTestCase {
 
     // MARK: Frames
 
-    func testDarkerStacksTakeMoreFrames() {
+    /// The phone: "it only does 16 frames. setting to 8 doesn't work". The setting wins.
+    func testFramesAreAlwaysTheSetting() {
         for chosen in RawStackFrames.choices {
-            XCTAssertEqual(HighlightProtect.frames(chosen: chosen, stops: 0), chosen, "k = 0 is today's stack")
-            XCTAssertEqual(HighlightProtect.frames(chosen: chosen, stops: 1), max(chosen, 8))
-            XCTAssertEqual(HighlightProtect.frames(chosen: chosen, stops: 2), 16)
-            XCTAssertEqual(HighlightProtect.frames(chosen: chosen, stops: 3), 16)
+            for k in 0...3 {
+                XCTAssertEqual(HighlightProtect.frames(chosen: chosen, stops: k), chosen, "\(chosen) frames at \(k) stops")
+            }
         }
-        XCTAssertEqual(HighlightProtect.frames(chosen: 40, stops: 1), 16, "Never over 16")
     }
 
     func testPlannerTakesTheStopsOnlyWhenItStacks() {
         var s = CameraSettings()
         s.rawMode = .bayer
         s.rawStack = true
-        s.rawStackFrames = 4
+        s.rawStackFrames = 16
         var caps = PhotoPlanner.Capabilities(bayerRAW: true, proRAW: true, hevc: true, flash: true, zoomed: false)
         caps.bracketMax = 3
         let d = PhotoPlanner.decide(s, burst: false, caps: caps, protect: 2)
@@ -60,7 +59,8 @@ final class HighlightProtectTests: XCTestCase {
         XCTAssertEqual(d.stackFrames, 16)
         XCTAssertEqual(RawStackFrames.brackets(frames: d.stackFrames, max: caps.bracketMax), [3, 3, 3, 3, 2, 2],
                        "Still split by the bracket limit")
-        XCTAssertEqual(PhotoPlanner.decide(s, burst: false, caps: caps).stackFrames, 4, "No protection: as chosen")
+        s.rawStackFrames = 4
+        XCTAssertEqual(PhotoPlanner.decide(s, burst: false, caps: caps, protect: 2).stackFrames, 4, "Protected: still as chosen")
         // Not stacking (zoomed): nothing to protect.
         caps.zoomed = true
         XCTAssertEqual(PhotoPlanner.decide(s, burst: false, caps: caps, protect: 2).protectStops, 0)
