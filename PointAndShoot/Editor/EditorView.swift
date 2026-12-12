@@ -169,49 +169,59 @@ struct EditorView: View {
         Adjustment.catalog[id]!
     }
 
+    /// The Tone tool's sub-tabs in order. Black Point sits right after Contrast so RAW shadow
+    /// shaping is next to Contrast rather than at the far end of the strip.
+    static func toneSubTabs(isFilm: Bool, hasRAW: Bool, hidden: Set<EditorExtra>) -> [EditorSubTab] {
+        let adj: (String) -> Adjustment = { Adjustment.catalog[$0]! }
+        let shows: (EditorExtra) -> Bool = { !hidden.contains($0) }
+        var tabs = [
+            EditorSubTab(id: "exposure", name: "Exposure", controls: [.slider(adj("exposure"))]),
+            // Film looks: Contrast turns about a Pivot (like Chromagraph's), so Fade
+            // gets its own tab (the panel fits two sliders).
+            EditorSubTab(id: "contrast", name: "Contrast",
+                         controls: [.slider(adj("contrast")), .slider(adj(isFilm ? "pivot" : "fade"))]),
+        ]
+        // The RAW develop's black (the look of the first protected stacks, on any RAW).
+        if hasRAW && shows(.blackPoint) {
+            tabs.append(EditorSubTab(id: "blackPoint", name: "Black Point", controls: [.slider(adj("rawBlack"))]))
+        }
+        tabs.append(EditorSubTab(id: "shadowHighlight", name: "Shadow/Highlight",
+                                 controls: [.slider(adj("highlights")), .slider(adj("shadows"))]))
+        if isFilm {
+            // Skies that run to white (the owner: "the sky oftentimes goes white").
+            tabs.append(EditorSubTab(id: "recovery", name: "Highlight Recovery",
+                                     controls: [.slider(adj("highlightRecovery"))]))
+        }
+        tabs.append(EditorSubTab(id: "whitesBlacks", name: "Whites/Blacks",
+                                 controls: [.slider(adj("whites")), .slider(adj("blacks"))]))
+        if isFilm {
+            tabs.append(EditorSubTab(id: "fade", name: "Fade", controls: [.slider(adj("fade"))]))
+        }
+        if shows(.curve) {
+            tabs.append(EditorSubTab(id: "curveLights", name: "Curve Lights",
+                                     controls: [.slider(adj("curveHighlights")), .slider(adj("curveLights"))]))
+            tabs.append(EditorSubTab(id: "curveDarks", name: "Curve Darks",
+                                     controls: [.slider(adj("curveDarks")), .slider(adj("curveShadows"))]))
+        }
+        if shows(.masks) {
+            // People and Foreground (the owner: "lift the faces and maybe, the foreground
+            // overall"), then the sky: two tabs, since the panel fits two sliders.
+            tabs.append(EditorSubTab(id: "light", name: "Light",
+                                     controls: [.slider(adj("peopleExposure")), .slider(adj("foregroundExposure"))]))
+            tabs.append(EditorSubTab(id: "sky", name: "Sky",
+                                     controls: [.slider(adj("skyExposure")), .slider(adj("skySaturation"))]))
+        }
+        // Tone → RAW (Apple Local Tone, Film Contrast) is gone: Apple Tone under the looks
+        // strip took its place (the owner: "remove the other RAW feature we had").
+        return tabs
+    }
+
     private func subTabs(_ tool: EditorTool) -> [EditorSubTab] {
         switch tool {
         case .looks, .crop:
             return []
         case .tone:
-            var tabs = [
-                EditorSubTab(id: "exposure", name: "Exposure", controls: [.slider(adj("exposure"))]),
-                // Film looks: Contrast turns about a Pivot (like Chromagraph's), so Fade
-                // gets its own tab (the panel fits two sliders).
-                EditorSubTab(id: "contrast", name: "Contrast",
-                             controls: [.slider(adj("contrast")), .slider(adj(isFilm ? "pivot" : "fade"))]),
-                EditorSubTab(id: "shadowHighlight", name: "Shadow/Highlight",
-                             controls: [.slider(adj("highlights")), .slider(adj("shadows"))]),
-                EditorSubTab(id: "whitesBlacks", name: "Whites/Blacks",
-                             controls: [.slider(adj("whites")), .slider(adj("blacks"))]),
-            ]
-            if isFilm {
-                tabs.insert(EditorSubTab(id: "fade", name: "Fade", controls: [.slider(adj("fade"))]), at: 4)
-                // Skies that run to white (the owner: "the sky oftentimes goes white").
-                tabs.insert(EditorSubTab(id: "recovery", name: "Highlight Recovery",
-                                         controls: [.slider(adj("highlightRecovery"))]), at: 3)
-            }
-            if shows(.curve) {
-                tabs.append(EditorSubTab(id: "curveLights", name: "Curve Lights",
-                                         controls: [.slider(adj("curveHighlights")), .slider(adj("curveLights"))]))
-                tabs.append(EditorSubTab(id: "curveDarks", name: "Curve Darks",
-                                         controls: [.slider(adj("curveDarks")), .slider(adj("curveShadows"))]))
-            }
-            if shows(.masks) {
-                // People and Foreground (the owner: "lift the faces and maybe, the foreground
-                // overall"), then the sky: two tabs, since the panel fits two sliders.
-                tabs.append(EditorSubTab(id: "light", name: "Light",
-                                         controls: [.slider(adj("peopleExposure")), .slider(adj("foregroundExposure"))]))
-                tabs.append(EditorSubTab(id: "sky", name: "Sky",
-                                         controls: [.slider(adj("skyExposure")), .slider(adj("skySaturation"))]))
-            }
-            // The RAW develop's black (the look of the first protected stacks, on any RAW).
-            if session.hasRAW && shows(.blackPoint) {
-                tabs.append(EditorSubTab(id: "blackPoint", name: "Black Point", controls: [.slider(adj("rawBlack"))]))
-            }
-            // Tone → RAW (Apple Local Tone, Film Contrast) is gone: Apple Tone under the looks
-            // strip took its place (the owner: "remove the other RAW feature we had").
-            return tabs
+            return Self.toneSubTabs(isFilm: isFilm, hasRAW: session.hasRAW, hidden: EditorExtra.hidden(hiddenExtras))
         case .color:
             var tabs = [
                 EditorSubTab(id: "balance", name: "Balance", controls: [.slider(adj("warmth")), .slider(adj("tint"))]),

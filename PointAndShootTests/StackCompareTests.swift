@@ -224,4 +224,24 @@ final class StackCompareTests: XCTestCase {
         XCTAssertEqual(clock.comparison(CMTime(seconds: 5.5, preferredTimescale: 1_000_000)),
                        "stack compare: ProRAW captured 500 ms after the stack's first frame (250 ms after its last)")
     }
+
+    // MARK: Format summary & labels
+
+    func testFormatPillSummaryReflectsStackedRAW() {
+        var s = CameraSettings()
+        XCTAssertEqual(CameraFormat.summary(s), "ProRAW")
+        XCTAssertTrue(CameraFormat.isPro(s))
+        s.rawMode = .bayer
+        XCTAssertEqual(CameraFormat.summary(s), "RAW")
+        XCTAssertFalse(CameraFormat.isPro(s))
+        s.rawStack = true
+        s.rawStackFrames = 8
+        XCTAssertEqual(CameraFormat.summary(s), "RAW ×8")
+        XCTAssertTrue(CameraFormat.isPro(s))
+        s.rawStackFrames = 16
+        s.captureLook = "phromagraph"
+        XCTAssertEqual(CameraFormat.summary(s), "RAW ×16 · Phromagraph")
+        XCTAssertEqual(HighlightProtect.choices.map(CaptureFormatPanel.protectChoiceLabel),
+                       ["Auto", "Off", "−1", "−2", "−3"])
+    }
 }
