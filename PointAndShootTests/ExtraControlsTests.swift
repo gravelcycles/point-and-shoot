@@ -199,8 +199,9 @@ final class ExtraControlsTests: XCTestCase {
         r.appleToneValue = true
         XCTAssertTrue(r.printsAppleRender)
         XCTAssertEqual(EditPipeline.rawExposureSplit(r).develop, 0.5, accuracy: 1e-9, "no film develop exposure")
-        // Without EXIF the scene counts as EV 10, where the viewfinder sits 0.2 under Apple.
-        XCTAssertEqual(EditPipeline.appleToneExposure(properties: nil), EditRecipe.naturalBias, accuracy: 1e-9)
+        // Without EXIF the scene counts as EV 10, where the viewfinder sits a touch under Apple.
+        XCTAssertEqual(EditPipeline.appleToneExposure(properties: nil), ViewfinderMatch.correction(ev100: 10), accuracy: 1e-9)
+        XCTAssertLessThan(EditPipeline.appleToneExposure(properties: nil), 0)
         let exif: [AnyHashable: Any] = [kCGImagePropertyExifDictionary as String: [
             kCGImagePropertyExifISOSpeedRatings as String: [50.0],
             kCGImagePropertyExifExposureTime as String: 1.0 / 4000,

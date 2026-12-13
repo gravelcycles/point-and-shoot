@@ -18,10 +18,12 @@ import Foundation
 enum ViewfinderMatch {
     /// Viewfinder exposure correction (stops) for a scene of this EV100: how far the photo's
     /// develop sits from Apple's rendering, which the viewfinder shows. The photo follows
-    /// Apple's per-scene brightness (`EditRecipe.filmRAWExposure(bayer:ev100:)`), so from
-    /// EV 3 to ~11.9 this is its `naturalBias` (−0.2); brighter, the develop is capped at
-    /// +1.86 while Apple keeps brightening, and the preview comes down with the photo. A Bayer photo develops to
-    /// the same brightness as a ProRAW one, so the RAW type doesn't matter.
+    /// Apple's per-scene brightness halfway to Chromagraph's +1.86
+    /// (`EditRecipe.filmRAWExposure(bayer:ev100:)`), so this is how far that sits from
+    /// Apple's: brighter than Apple in dim scenes (+0.3 at EV 3.4), a touch under around
+    /// EV 10, and down with the photo on bright days, where the develop is capped at +1.86
+    /// while Apple keeps brightening. A Bayer photo develops to the same brightness as a
+    /// ProRAW one, so the RAW type doesn't matter.
     static func correction(ev100: Double) -> Double {
         let photo = EditRecipe.filmRAWExposure(bayer: false, ev100: ev100)
         return min(max(photo - EditRecipe.appleMatchedExposure(ev100: ev100), -maxCorrection), maxCorrection)

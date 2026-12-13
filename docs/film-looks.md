@@ -811,6 +811,16 @@ viewfinder correction follows from the same function: −0.2 up to ~EV 11.9, dar
 The Bayer scale (0.63) is an estimate from Apple's renderings; a ProRAW and a Bayer shot of
 one scene should look equally bright, and the owner's side-by-side will check it.
 
+**Halfway back to Chromagraph (2026-12-13).** One of the owner's ProRAWs (a dim train,
+EV100 7.4) rendered by both apps with Phromagraph / grain 1.25: ours developed at +1.31,
+Chromagraph at +1.86. Shifting the Phromagraph curve 0.55 EV predicts our tones from
+Chromagraph's within ±0.02 encoded at every level; after converting ours from Display P3
+(Chromagraph's file is untagged), colour agrees within a few levels (ours ~5/255 cooler on
+skin, ~8% less saturated: the fit's own residual). The window kept more detail in ours only
+because the darker develop keeps it off the shoulder. The owner: "let's get 50% closer to
+chromagraph on exposure": `EditRecipe.chromagraphPull` = 0.5, so the develop is halfway
+from the natural rule to +1.86 (this shot: +1.59).
+
 ## 6. Grain and noise: what's known and what isn't
 
 **Chromagraph's grain, measured (film engine 7, 2026-11-20).** The owner exported one of
