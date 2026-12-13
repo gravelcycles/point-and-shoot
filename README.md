@@ -252,6 +252,9 @@ Chromagraph. Nothing reaches your camera roll until you tap Export, or turn on A
 - **Preferences** (⚙︎, or double-tap the viewfinder): General (storage, Auto Export,
   location, Import RAW Photos, Import Archive, Diagnostics), Camera (RAW format, shooting,
   viewfinder, controls) and Processing (Default Grade, export format, size and quality).
+  The Default Grade is for the look the camera is on. Without a film look, new photos start
+  without grain; the editor's **Grain** adds fine, neutral grain to any photo, the same
+  size and strength as the film looks' at the same setting.
 - **Import & archive**: bring RAW files in from Photos, archive RAWs to Photos or to a zip
   (with each photo's grade), and import that zip back later.
 
