@@ -104,9 +104,8 @@ enum EditPipeline {
             if raw.isLocalToneMapSupported { raw.localToneMapAmount = Float(r.rawLocalTone / 100) }
             raw.boostAmount = Float(r.rawBoost / 100)
             raw.extendedDynamicRangeAmount = 0
-            if raw.isSharpnessSupported { raw.sharpnessAmount = 0 }
             if raw.isColorNoiseReductionSupported { raw.colorNoiseReductionAmount = max(d.colorNoiseReduction, 0.5) }
-            if raw.isDetailSupported { raw.detailAmount = 0 }
+            filmTexture(raw, defaults: d)
         } else if r.film != nil {
             // The film look needs plain scene light: no tone curve, no local tone mapping
             // and no sharpening (the film model supplies the tone and texture).
@@ -115,10 +114,9 @@ enum EditPipeline {
             // SDR, as in the fit that set the film develop exposure (scripts/raw-develop.swift):
             // whatever iOS defaults to, highlights above white must not reach the film curve.
             raw.extendedDynamicRangeAmount = 0
-            if raw.isSharpnessSupported { raw.sharpnessAmount = 0 }
             // Color speckle never looks like film: at least moderate chroma noise reduction.
             if raw.isColorNoiseReductionSupported { raw.colorNoiseReductionAmount = max(d.colorNoiseReduction, 0.5) }
-            if raw.isDetailSupported { raw.detailAmount = 0 }
+            filmTexture(raw, defaults: d)
         } else {
             if raw.isLocalToneMapSupported { raw.localToneMapAmount = Float(r.rawLocalTone / 100) }
             raw.boostAmount = Float(r.rawBoost / 100)
@@ -126,6 +124,19 @@ enum EditPipeline {
             if raw.isColorNoiseReductionSupported { raw.colorNoiseReductionAmount = d.colorNoiseReduction }
             if raw.isDetailSupported { raw.detailAmount = d.detail }
         }
+    }
+
+    /// A film look's RAW texture: the RAW's own sharpness and detail, as Original and
+    /// Chromagraph develop it. Film looks used to set both to 0 ("the film supplies the
+    /// texture"), which smoothed the pixel-level texture of flat mid-tones. Measured on the
+    /// owner's ProRAW of a train in both apps (2026-12-13), with Chromagraph's grain on and
+    /// off: same grain (ours 0.016, its 0.016 per pixel in the mid-tones) and the same
+    /// detail above a pixel, but Chromagraph's develop alone kept 0.011–0.016 of fine
+    /// mid-tone texture that ours didn't, as much again as the grain. The owner: "let's fix
+    /// the texture". Luminance noise reduction is unchanged (floored at 50 for new film shots).
+    static func filmTexture(_ raw: CIRAWFilter, defaults d: RAWDefaults) {
+        if raw.isSharpnessSupported { raw.sharpnessAmount = d.sharpness }
+        if raw.isDetailSupported { raw.detailAmount = d.detail }
     }
 
     /// The scene's light from a photo's EXIF: EV at ISO 100, as `Shot.ev100`.
@@ -194,6 +205,12 @@ enum EditPipeline {
             parts.append(String(format: "People %+.2f, Foreground %+.2f stops", r.peopleExposureValue / 50, r.foregroundExposureValue / 50))
         }
         if r.rawBlackPointValue > 0 { parts.append(String(format: "Black Point %.0f", r.rawBlackPointValue)) }
+        // What the RAW filter was left with (after `configure`): the texture it keeps.
+        parts.append(String(format: "RAW NR %.2f, chroma NR %.2f, sharpness %.2f, detail %.2f, scale %.2f",
+                            raw.isLuminanceNoiseReductionSupported ? raw.luminanceNoiseReductionAmount : -1,
+                            raw.isColorNoiseReductionSupported ? raw.colorNoiseReductionAmount : -1,
+                            raw.isSharpnessSupported ? raw.sharpnessAmount : -1,
+                            raw.isDetailSupported ? raw.detailAmount : -1, raw.scaleFactor))
         parts.append("look \(r.look ?? "none")")
         return parts.joined(separator: ", ")
     }

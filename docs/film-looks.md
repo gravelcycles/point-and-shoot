@@ -844,6 +844,25 @@ renders ours through the app's own FilmPipeline.swift via `scripts/film-render`)
   lag-2 −0.05 vs −0.09 (slightly less crisp); one scene, mostly mid-to-light tones (no data
   under ~94/255).
 
+**Against Chromagraph on a real photo (2026-12-13).** The owner's ProRAW of a dim train,
+exported from Chromagraph with grain 1.25/Size 1 and with grain off, and from us
+(Phromagraph, grain 50); all three aligned to the pixel, our P3 file converted to sRGB and
+our tones mapped onto Chromagraph's (we developed 0.55 EV darker).
+- **Grain matches.** Chromagraph's (on − off) is 0.016 per pixel in the mid-tones after the
+  upload's shrink to 2576 px (lag-1 0.36, lag-2 −0.09, channels 0.95 correlated), fading
+  to 0.005 by Y 0.1 and 0.9. Ours by design: 0.016 (lag-1 0.28).
+- **Detail above a pixel matches** (σ 1.5–4 band within a few %).
+- **The develop didn't.** Chromagraph's grain-off render kept 0.011–0.016 of fine (σ < 1.5)
+  mid-tone texture ours lacked: as much again as the grain, little in shadows, none in
+  highlights. Our film develop set CIRAWFilter's `sharpnessAmount` and `detailAmount` to 0;
+  Original keeps the RAW's own. Film looks now keep the RAW's own too
+  (`EditPipeline.filmTexture`). Diagnostics' "RAW develop" line prints the filter's NR,
+  sharpness, detail and scale to confirm on device. If texture is still short, the next
+  suspect is exports developing through CIRAWFilter's `scaleFactor` (2880 of 4032) instead
+  of developing full size and downscaling.
+- `scripts/raw-develop.swift` (the Phromagraph fit's develop) still uses 0/0: the fit compares
+  blurred colour samples, which sharpness and detail don't move.
+
 **Known:**
 - **Synthetic grain** is added in negative density, mostly monochrome (`grainChroma`
   0.15). Engine 7: Catmull-Rom cell 0.417‰ × Size^0.336 (floor 1.2 px), strength the
