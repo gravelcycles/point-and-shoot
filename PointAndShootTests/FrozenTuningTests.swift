@@ -668,8 +668,10 @@ final class FrozenTuningTests: XCTestCase {
     /// `withFilmDevelopExposure`): natural for its scene light and RAW type.
     func testFilmLooksLeaveTheRAWExposureToThePhoto() {
         for look in Look.all { XCTAssertNil(look.recipe.rawFilmExposure, "\(look.id)") }
-        XCTAssertEqual(printRecipe.withFilmDevelopExposure(hasRAW: true, bayer: false, ev100: 10).rawFilmExposure, 1.63)
-        XCTAssertEqual(printRecipe.withFilmDevelopExposure(hasRAW: true, bayer: true, ev100: 10).rawFilmExposure, 1.0)
+        XCTAssertEqual(printRecipe.withFilmDevelopExposure(hasRAW: true, bayer: false, ev100: 10).rawFilmExposure,
+                       (EditRecipe.filmRAWExposure(bayer: false, ev100: 10) * 100).rounded() / 100)
+        XCTAssertEqual(printRecipe.withFilmDevelopExposure(hasRAW: true, bayer: true, ev100: 10).rawFilmExposure,
+                       (EditRecipe.filmRAWExposure(bayer: true, ev100: 10) * 100).rounded() / 100)
         // A photo's value (a viewfinder match, an older pin) stays until the look is picked
         // again, which leaves it to the RAW type again.
         var older = printRecipe

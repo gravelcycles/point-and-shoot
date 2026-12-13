@@ -142,9 +142,27 @@ struct EditRecipe: Codable, Equatable {
     /// Chromagraph instead develops ProRAW at a fixed +1.86 (bright and lifted in dim
     /// scenes) and Bayer files at +0.54 (dark and flat): matched exactly in #34–#52, and too
     /// bright for the owner.
+    /// - Then halfway back (2026-12-13, the owner: "let's get 50% closer to chromagraph on
+    ///   exposure"): the develop is `chromagraphPull` of the way from the natural one to
+    ///   Chromagraph's +1.86. A dim train (EV100 7.4) went from +1.31 to +1.59; a bright
+    ///   interior (EV 10) from +1.63 to +1.75; sun stays at +1.86.
     static func filmRAWExposure(bayer: Bool, ev100: Double?) -> Double {
+        let natural = naturalFilmExposure(ev100: ev100)
+        return natural + chromagraphPull * (brightestFilmExposure - natural) - (bayer ? bayerScale : 0)
+    }
+    /// The ProRAW develop the natural rule gives (about Apple's, a touch under, capped at
+    /// Chromagraph's): the whole rule until 2026-12-13.
+    static func naturalFilmExposure(ev100: Double?) -> Double {
         let ev = min(max(ev100 ?? 10, 3), 15)
-        return min(appleMatchedExposure(ev100: ev) + naturalBias, brightestFilmExposure) - (bayer ? bayerScale : 0)
+        return min(appleMatchedExposure(ev100: ev) + naturalBias, brightestFilmExposure)
+    }
+    /// How far the develop goes from the natural one toward Chromagraph's +1.86 (0 = natural,
+    /// 1 = Chromagraph).
+    static let chromagraphPull = 0.5
+    /// The automatic value this photo got under the natural rule alone (before
+    /// `chromagraphPull`), rounded as it was pinned: a photo still on it moves to today's.
+    static func naturalPinnedExposure(bayer: Bool, ev100: Double?) -> Double {
+        ((naturalFilmExposure(ev100: ev100) - (bayer ? bayerScale : 0)) * 100).rounded() / 100
     }
     static let brightestFilmExposure = 1.86
     /// The ProRAW develop exposure that lands at Apple's brightness for a scene this bright.
@@ -161,8 +179,9 @@ struct EditRecipe: Codable, Equatable {
     /// the shot), rounded to 0.01 EV. Also:
     /// - photos from before film looks had one (shot before 2026-11-14) developed ~1.9 EV
     ///   dark; the editor opens them this way, as an unsaved change;
-    /// - a photo still on an earlier automatic value (`earlierFixedExposures`) moves to
-    ///   the natural one. Any other value (a viewfinder match from #22–#41, a later pin) stays.
+    /// - a photo still on an earlier automatic value (`earlierFixedExposures`, or the natural
+    ///   rule's value for its scene before `chromagraphPull`) moves to today's. Any other
+    ///   value (a viewfinder match from #22–#41, a later pin) stays.
     /// One line for Diagnostics: how this edit develops (look, the RAW develop's exposure
     /// split into the film's and the slider's, noise reduction, film engine). A film look on
     /// a RAW with no film exposure renders ~2 stops dark, so it's flagged.
@@ -189,11 +208,15 @@ struct EditRecipe: Codable, Equatable {
 
     func withFilmDevelopExposure(hasRAW: Bool, bayer: Bool, ev100: Double?) -> EditRecipe {
         guard hasRAW, useRAW, film != nil else { return self }
-        let auto = EditRecipe.filmRAWExposure(bayer: bayer, ev100: ev100)
-        let isEarlierDefault = rawFilmExposure.map { v in EditRecipe.earlierFixedExposures.contains { abs($0 - v) < 1e-9 } } ?? false
+        let auto = (EditRecipe.filmRAWExposure(bayer: bayer, ev100: ev100) * 100).rounded() / 100
+        // Earlier builds' automatic values: #42's and #52's fixed ones, and the natural rule's
+        // for this photo (before the pull toward Chromagraph). Nothing else sets these
+        // exact values, so a photo on one was never set by hand.
+        let earlier = EditRecipe.earlierFixedExposures + [EditRecipe.naturalPinnedExposure(bayer: bayer, ev100: ev100)]
+        let isEarlierDefault = rawFilmExposure.map { v in earlier.contains { abs($0 - v) < 1e-9 } } ?? false
         guard rawFilmExposure == nil || (isEarlierDefault && rawFilmExposure != auto) else { return self }
         var r = self
-        r.rawFilmExposure = (auto * 100).rounded() / 100
+        r.rawFilmExposure = auto
         return r
     }
 

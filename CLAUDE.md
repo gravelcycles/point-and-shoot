@@ -785,8 +785,14 @@ CLOUD_BUILD.md                    browser-only TestFlight setup for the owner
     natural exposure from the photo's own saved settings
     (`EditRecipe.filmRAWExposure(bayer:ev100:)`, `Shot.ev100`): about where Apple's
     camera puts the scene, a touch under, never brighter than Chromagraph.
-    - develop = min(1.83 + 0.122·(EV100 − 10) − 0.2, +1.86) − (Bayer ? 0.63 : 0), with
-      EV100 clamped to 3…15 (EV 10 without metadata). The 1.83 + 0.122·(EV100 − 10) is
+    - natural = min(1.83 + 0.122·(EV100 − 10) − 0.2, +1.86), with EV100 clamped to 3…15
+      (EV 10 without metadata); develop = natural + 0.5·(1.86 − natural) − (Bayer ? 0.63 : 0).
+      The 0.5 (`chromagraphPull`, 2026-12-13) is the owner's "let's get 50% closer to
+      chromagraph on exposure", after a side-by-side of one ProRAW in both apps: ours was
+      0.55 EV under Chromagraph, and that alone predicted every tone of ours from
+      Chromagraph's within ±0.02 (colour within a few levels). Photos still on the natural
+      rule's value for their scene move once (`naturalPinnedExposure`); the viewfinder
+      correction follows the photo (`ViewfinderMatch.correction`). The 1.83 + 0.122·(EV100 − 10) is
       where Apple's rendering lands, measured on 12 ProRAWs (correlation 0.81); −0.2 is the
       owner's "def not too bright"; +1.86 is Chromagraph's fixed ProRAW develop; 0.63 is how
       much brighter a Bayer RAW develops than a ProRAW of the same scene (estimate).
