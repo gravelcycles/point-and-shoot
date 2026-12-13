@@ -437,6 +437,15 @@ struct EditRecipe: Codable, Equatable {
         get { grainSize ?? 100 }
         set { grainSize = newValue == 100 ? nil : newValue }
     }
+
+    /// The grade without grain: what the viewfinder and the LOOK strip's thumbnails show.
+    /// Grain is for the photo; live, it only crawls over the picture and hides focus and
+    /// detail (the owner: "def don't show grain in the viewer").
+    var withoutGrain: EditRecipe {
+        var r = self
+        r.grain = 0
+        return r
+    }
     var contrastPivotValue: Double {
         get { contrastPivot ?? FilmControls.defaultPivot }
         set { contrastPivot = newValue == FilmControls.defaultPivot ? nil : newValue }
