@@ -293,7 +293,7 @@ final class CameraController: NSObject {
             }
         }
         if s.wantsPlainLiveView != old.wantsPlainLiveView {
-            sessionQueue.async { self.applyPlainLiveView(s) }
+            sessionQueue.async { self.applyPlainLiveView(s, announce: true) }
         }
         if old.saveLocation != s.saveLocation {
             if s.saveLocation { location.start() } else { location.stop(disabled: true) }
@@ -698,8 +698,10 @@ final class CameraController: NSObject {
     /// The live view is Apple's processed video, never the RAW. Where the photo comes from
     /// the RAW alone, a plainer feed (video HDR off, global instead of local tone mapping)
     /// lets the film's un-render track it more closely. Elsewhere Apple's defaults return.
+    /// `announce`: the switch was just flipped, so say on screen when this lens's format
+    /// can't do the main part (global tone mapping) and the view barely changes.
     /// sessionQueue only.
-    private func applyPlainLiveView(_ s: CameraSettings) {
+    private func applyPlainLiveView(_ s: CameraSettings, announce: Bool = false) {
         let plain = s.wantsPlainLiveView
         withLockedDevice { d in
             let format = d.activeFormat
@@ -707,9 +709,15 @@ final class CameraController: NSObject {
             if plain, format.isVideoHDRSupported, d.isVideoHDREnabled { d.isVideoHDREnabled = false }
             let global = plain && format.isGlobalToneMappingSupported
             if d.isGlobalToneMappingEnabled != global { d.isGlobalToneMappingEnabled = global }
-            if plain {
-                Diag.log(.session, "plain live view: video HDR \(format.isVideoHDRSupported ? "off" : "unsupported"), "
-                         + "global tone mapping \(format.isGlobalToneMappingSupported ? "on" : "unsupported")")
+            if plain || announce {
+                Diag.log(.session, "plain live view \(plain ? "on" : "off"): video HDR "
+                         + "\(format.isVideoHDRSupported ? (d.isVideoHDREnabled ? "on" : "off") : "unsupported"), "
+                         + "global tone mapping \(format.isGlobalToneMappingSupported ? (d.isGlobalToneMappingEnabled ? "on" : "off") : "unsupported")")
+            }
+            if plain && announce && !format.isGlobalToneMappingSupported {
+                DispatchQueue.main.async {
+                    self.toast = "This lens can't do a plain live view in photo mode: little will change"
+                }
             }
         }
     }

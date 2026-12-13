@@ -72,7 +72,7 @@ struct SettingsView: View {
                         guard !results.isEmpty else { return }
                         importing = true
                         Task {
-                            let grade = camera.settings.defaultGrade ?? EditRecipe()
+                            let grade = camera.settings.startingGrade ?? EditRecipe()
                             let r = await ShotArchive.importPicked(results, store: ShotStore.shared, grade: grade) { done, total in
                                 importProgress = BatchProgress(verb: "Importing", done: done, total: total)
                             }
@@ -445,8 +445,13 @@ struct DefaultGradeSection: View {
     let camera: CameraController
     @State private var open: Set<String> = []
 
+    /// The grade for the look the camera is on. It used to show the saved default grade
+    /// whatever look it was saved with: after picking another look in the camera, Settings
+    /// showed (and edited) a grade new shots no longer used, so changes "don't always
+    /// update" new photos.
     private var base: EditRecipe {
-        camera.settings.defaultGrade ?? Look.named(camera.settings.captureLook)?.recipe ?? EditRecipe()
+        let s = camera.settings
+        return s.defaultGradeForActiveLook ?? Look.named(s.captureLook)?.recipe ?? EditRecipe()
     }
 
     private func slider(_ id: String) -> some View {
@@ -504,10 +509,15 @@ struct DefaultGradeSection: View {
                 }))
                 if g.film != nil { slider("crossover") }
             }
-            group("texture", "Texture", summary: "Grain \(Int(g.grain))\(g.film != nil ? " · Halation \(Int(g.filmHalation))" : "")") {
-                slider("grain")
-                slider("grainSize")
-                if g.film != nil { slider("halation") }
+            // Grain is the film's: a photo without a look starts clean, and grain is added
+            // in the editor (Details → Grain).
+            group("texture", "Texture", summary: g.film != nil
+                  ? "Grain \(Int(g.grain)) · Halation \(Int(g.filmHalation))" : "Vignette \(Int(g.vignette))") {
+                if g.film != nil {
+                    slider("grain")
+                    slider("grainSize")
+                    slider("halation")
+                }
                 slider("vignette")
             }
             Button("Reset to Defaults") { camera.update { $0.defaultGrade = nil } }
@@ -516,7 +526,7 @@ struct DefaultGradeSection: View {
         } header: {
             Text("Default Grade")
         } footer: {
-            Text("The look and settings every new photo starts with, and what the editor's Reset This Image restores. Picking another look in the camera starts from that look instead. Changing this doesn't affect photos you've already taken.")
+            Text("The look and settings every new photo starts with, and what the editor's Reset This Image restores. It's for the look the camera is on: picking another look in the camera starts from that look instead. Without a look, photos start without grain; add it in the editor. Changing this doesn't affect photos you've already taken.")
         }
     }
 }
