@@ -67,4 +67,27 @@ final class BlackPointTests: XCTestCase {
         XCTAssertFalse(EditorExtra.blackPoint.isFilm)
         XCTAssertEqual(EditorExtra.hidden("blackPoint"), [.blackPoint])
     }
+
+    func testToneSubTabsPlaceBlackPointRightAfterContrast() {
+        for isFilm in [false, true] {
+            let ids = EditorView.toneSubTabs(isFilm: isFilm, hasRAW: true, hidden: []).map(\.id)
+            XCTAssertEqual(Array(ids.prefix(4)), ["exposure", "contrast", "blackPoint", "shadowHighlight"],
+                           "isFilm=\(isFilm)")
+            if isFilm {
+                XCTAssertEqual(ids, ["exposure", "contrast", "blackPoint", "shadowHighlight",
+                                     "recovery", "whitesBlacks", "fade",
+                                     "curveLights", "curveDarks", "light", "sky"])
+            } else {
+                XCTAssertEqual(ids, ["exposure", "contrast", "blackPoint", "shadowHighlight",
+                                     "whitesBlacks", "curveLights", "curveDarks", "light", "sky"])
+            }
+            // Without RAW or when hidden, Black Point is absent and Contrast is followed by Shadow/Highlight.
+            let noRAW = EditorView.toneSubTabs(isFilm: isFilm, hasRAW: false, hidden: []).map(\.id)
+            XCTAssertFalse(noRAW.contains("blackPoint"))
+            XCTAssertEqual(Array(noRAW.prefix(3)), ["exposure", "contrast", "shadowHighlight"])
+            let hidden = EditorView.toneSubTabs(isFilm: isFilm, hasRAW: true, hidden: [.blackPoint]).map(\.id)
+            XCTAssertFalse(hidden.contains("blackPoint"))
+            XCTAssertEqual(Array(hidden.prefix(3)), ["exposure", "contrast", "shadowHighlight"])
+        }
+    }
 }

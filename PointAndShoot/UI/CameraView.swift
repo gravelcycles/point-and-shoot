@@ -108,8 +108,6 @@ struct CameraView: View {
                 .zIndex(1)
                 .sheet(isPresented: $showFormat) {
                     CaptureFormatPanel(camera: camera)
-                        .presentationDetents([.height(CaptureFormatPanel.height(camera))])
-                        .presentationDragIndicator(.visible)
                 }
             ZStack(alignment: .bottom) {
                 previewArea
