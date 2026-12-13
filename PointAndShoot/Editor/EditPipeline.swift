@@ -481,7 +481,7 @@ enum EditPipeline {
         }
 
         if r.grain > 0 && r.film == nil {
-            image = addGrain(image, amount: r.grain / 100, unit: unit * CGFloat(r.grainSizeValue / 100))
+            image = addPlainGrain(image, grain: r.grain, size: r.grainSizeValue / 100, unit: unit, animate: animateGrain)
         }
 
         return image.cropped(to: bounds)
@@ -524,25 +524,86 @@ enum EditPipeline {
         return [p0, p1, p2, p3, p4]
     }
 
-    private static func addGrain(_ image: CIImage, amount: Double, unit: CGFloat) -> CIImage {
-        guard let noise = CIFilter(name: "CIRandomGenerator")?.outputImage else { return image }
+    /// Encoded std of the plain grain on mid-grey at slider 50 and Size 1: Phromagraph's at
+    /// the same slider (its grainDensity 0.017 × `FilmGrain.outputGain`), so grain reads the
+    /// same with or without a look.
+    static let plainGrainStd = 0.018
+
+    /// Grain for a photo without a film look: fine, monochrome, zero-mean noise, the size
+    /// and strength the film looks use (`FilmGrain`: about a pixel across at 2880 px, the
+    /// same at every render size), added to the encoded picture and faded toward black and
+    /// white the way a print fades film grain (weight min(1, 5·Y(1 − Y)) on encoded
+    /// luminance: full through the mid-tones, half by Y 0.1 or 0.9, none at black or white).
+    ///
+    /// Every intermediate image is opaque. This used to pass CIRandomGenerator straight to
+    /// CIColorMatrix, which un-premultiplies by the generator's random alpha: the noise was
+    /// divided by a random number, so it came out as sparse bright speckle that also lifted
+    /// the whole picture (the owner: "it def shouldn't look like this").
+    static func addPlainGrain(_ image: CIImage, grain: Double, size: Double, unit: CGFloat,
+                              animate: Bool = false) -> CIImage {
+        guard grain > 0, var noise = CIFilter(name: "CIRandomGenerator")?.outputImage else { return image }
         let bounds = image.extent
-        let size = max(1, unit * 0.9)
-        let k = amount * 0.45
-        let grain = noise
+        if animate {
+            noise = noise.transformed(by: CGAffineTransform(translationX: CGFloat(Int.random(in: 0..<1024)),
+                                                            y: CGFloat(Int.random(in: 0..<1024))))
+        }
+        let pad = CGFloat(FilmGrain.radius + 4)
+        let padded = bounds.insetBy(dx: -pad, dy: -pad)
+        // Alpha forced to 1 first, then the red channel in all three (monochrome), zero mean.
+        noise = noise.cropped(to: padded).settingAlphaOne(in: padded)
             .applyingFilter("CIColorMatrix", parameters: [
-                "inputRVector": CIVector(x: 0, y: k, z: 0, w: 0),
-                "inputGVector": CIVector(x: 0, y: k, z: 0, w: 0),
-                "inputBVector": CIVector(x: 0, y: k, z: 0, w: 0),
+                "inputRVector": CIVector(x: 1, y: 0, z: 0, w: 0),
+                "inputGVector": CIVector(x: 1, y: 0, z: 0, w: 0),
+                "inputBVector": CIVector(x: 1, y: 0, z: 0, w: 0),
                 "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0),
-                "inputBiasVector": CIVector(x: 0.5 - k / 2, y: 0.5 - k / 2, z: 0.5 - k / 2, w: 1),
+                "inputBiasVector": CIVector(x: -0.5, y: -0.5, z: -0.5, w: 1),
             ])
-            .transformed(by: CGAffineTransform(scaleX: size, y: size))
+            .cropped(to: padded)
+        let w = FilmGrain.kernel(cell: FilmGrain.cellPixels(size: size, unit: Double(unit)))
+        let taps = CIVector(values: w.map { CGFloat($0) }, count: w.count)
+        noise = noise
+            .applyingFilter("CIConvolution9Horizontal", parameters: ["inputWeights": taps, "inputBias": 0])
+            .applyingFilter("CIConvolution9Vertical", parameters: ["inputWeights": taps, "inputBias": 0])
+            .settingAlphaOne(in: padded)
+        // Uniform noise has std 1/√12; the filter shrinks it by Σw².
+        let target = plainGrainStd * grain / 50 * FilmGrain.strength(size: size)
+        let k = CGFloat(target / ((1 / 12.0.squareRoot()) * FilmGrain.stdFactor(w)))
+        let scaled = noise
+            .applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: k, y: 0, z: 0, w: 0),
+                "inputGVector": CIVector(x: 0, y: k, z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: k, w: 0),
+                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+                "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+            ])
             .cropped(to: bounds)
-        return grain
-            .applyingFilter("CISoftLightBlendMode", parameters: [
-                kCIInputBackgroundImageKey: image.applyingFilter("CILinearToSRGBToneCurve"),
+
+        let encoded = image.applyingFilter("CILinearToSRGBToneCurve").settingAlphaOne(in: bounds)
+        let weight = encoded
+            .applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: 0.2126, y: 0.7152, z: 0.0722, w: 0),
+                "inputGVector": CIVector(x: 0.2126, y: 0.7152, z: 0.0722, w: 0),
+                "inputBVector": CIVector(x: 0.2126, y: 0.7152, z: 0.0722, w: 0),
+                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+                "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 0),
             ])
+            .applyingFilter("CIColorPolynomial", parameters: [
+                "inputRedCoefficients": CIVector(x: 0, y: 5, z: -5, w: 0),
+                "inputGreenCoefficients": CIVector(x: 0, y: 5, z: -5, w: 0),
+                "inputBlueCoefficients": CIVector(x: 0, y: 5, z: -5, w: 0),
+                "inputAlphaCoefficients": CIVector(x: 1, y: 0, z: 0, w: 0),
+            ])
+            .applyingFilter("CIColorClamp", parameters: [
+                "inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 1),
+                "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1),
+            ])
+            .cropped(to: bounds)
+        // Both opaque: multiply is the plain product, and the sum's alpha of 2 goes back to 1.
+        let weighted = scaled.applyingFilter("CIMultiplyCompositing", parameters: [kCIInputBackgroundImageKey: weight])
+        return weighted
+            .applyingFilter("CIAdditionCompositing", parameters: [kCIInputBackgroundImageKey: encoded])
+            .settingAlphaOne(in: bounds)
             .applyingFilter("CISRGBToneCurveToLinear")
+            .cropped(to: bounds)
     }
 }

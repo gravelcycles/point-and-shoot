@@ -414,14 +414,30 @@ extension CameraSettings {
     var activeLook: String? { captureLook }
 
     /// The grade a new shot starts with: the default grade if its look is the active one,
-    /// otherwise the active look as designed.
+    /// otherwise the active look as designed. Without a film look it never adds grain:
+    /// grain is the film's, and on a plain photo it's an edit you add in the editor (the
+    /// owner: "grain doesn't make sense for not filtered photos"), so a grain saved in an
+    /// older default grade is dropped here.
     var startingGrade: EditRecipe? {
+        guard var g = defaultGradeForActiveLook ?? Look.named(activeLook)?.recipe else { return nil }
+        if g.film == nil {
+            g.grain = 0
+            g.grainSize = nil
+            if g == EditRecipe() { return nil }
+        }
+        return g
+    }
+
+    /// The saved default grade, if it belongs to the look the camera is on: what Settings →
+    /// Default Grade edits and new shots start from. A default grade saved for another look
+    /// doesn't apply (picking another look in the camera starts from that look as designed).
+    var defaultGradeForActiveLook: EditRecipe? {
         // "none" and nil both mean no look.
         func norm(_ id: String?) -> String? { id == "none" ? nil : id }
         // On today's film engine: a grade saved with older math moves to it with the sliders
         // that match its look (`FilmMigration`), so new shots get today's controls.
-        if let g = defaultGrade, norm(g.look) == norm(activeLook) { return FilmMigration.migrate(g, developsFromRAW: true).recipe }
-        return Look.named(activeLook)?.recipe
+        guard let g = defaultGrade, norm(g.look) == norm(activeLook) else { return nil }
+        return FilmMigration.migrate(g, developsFromRAW: true).recipe
     }
 
     /// The RAW choice: ProRAW, cleaner, by default; Bayer RAW, the sensor's single frame,

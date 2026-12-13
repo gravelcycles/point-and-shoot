@@ -929,6 +929,15 @@ CLOUD_BUILD.md                    browser-only TestFlight setup for the owner
   - Capture **Looks**: film stocks and movie grades (§4 "Film looks"), previewed live.
     New shots start from the **Default Grade** (a look plus sliders, Preferences →
     Processing) while its look is the one picked; the viewfinder shows it too.
+    Settings shows and edits the grade for the camera's current look
+    (`defaultGradeForActiveLook`); it used to edit a grade saved for another look, which
+    new shots then ignored. `startingGrade` drops grain when there's no film look (grain
+    is an editor choice on plain photos; Settings hides it there).
+  - Plain-photo grain (`EditPipeline.addPlainGrain`, no film look): monochrome, zero-mean,
+    `FilmGrain`'s cell size and strength (`plainGrainStd` 0.018 on grey at 50), added in
+    encoded sRGB with weight min(1, 5·Y(1−Y)). Keep every Core Image intermediate opaque:
+    CIColorMatrix un-premultiplies, and on CIRandomGenerator's random alpha that made
+    sparse bright speckle that washed the photo out (the old `addGrain`).
   - No burst (RAW can't burst).
 - **Controls:**
   - One control row: FOCUS/WB/ISO/SHUTTER/EV/LOOK (LOOK in Photo only). The owner wants

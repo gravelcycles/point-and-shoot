@@ -125,4 +125,49 @@ final class GrainTests: XCTestCase {
             }
         }
     }
+
+    /// A plain photo (no film look) with Grain 50 on a flat patch of linear level `level`:
+    /// the per-pixel change in encoded P3, and the patch without grain.
+    private func plainGrain(level: Double, grain: Double = 50, unit: CGFloat = 2.88) -> (with: [Float], without: [Float]) {
+        let linear = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
+        let rect = CGRect(x: 0, y: 0, width: side, height: side)
+        let patch = CIImage(color: CIColor(red: level, green: level, blue: level, alpha: 1, colorSpace: linear)!).cropped(to: rect)
+        func draw(_ image: CIImage) -> [Float] {
+            var buf = [Float](repeating: 0, count: side * side * 4)
+            EditPipeline.context.render(image.cropped(to: rect), toBitmap: &buf, rowBytes: side * 16, bounds: rect,
+                                        format: .RGBAf, colorSpace: CGColorSpace(name: CGColorSpace.displayP3)!)
+            return buf
+        }
+        return (draw(EditPipeline.addPlainGrain(patch, grain: grain, size: 1, unit: unit)), draw(patch))
+    }
+
+    /// Grain without a film look is ordinary grain: zero mean (it doesn't lift the picture),
+    /// bell-shaped (no bright speckle), monochrome, as strong as Phromagraph's at the same
+    /// slider on grey, and gone at black and white. It used to divide CIRandomGenerator by its
+    /// random alpha: sparse bright specks that washed the photo out.
+    func testPlainGrainIsOrdinaryGrain() {
+        let (with, without) = plainGrain(level: 0.18)
+        let n = side * side
+        var d = [Double](repeating: 0, count: n), rg = [Double](repeating: 0, count: n)
+        for i in 0..<n {
+            d[i] = Double(with[i * 4 + 1] - without[i * 4 + 1])
+            rg[i] = Double(with[i * 4] - without[i * 4]) - d[i]
+        }
+        let mean = d.reduce(0, +) / Double(n)
+        let sd = (d.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Double(n)).squareRoot()
+        let kurtosis = d.reduce(0) { $0 + pow($1 - mean, 4) } / Double(n) / pow(sd, 4)
+        let skew = d.reduce(0) { $0 + pow($1 - mean, 3) } / Double(n) / pow(sd, 3)
+        XCTAssertEqual(sd, EditPipeline.plainGrainStd, accuracy: EditPipeline.plainGrainStd * 0.15, "Phromagraph's strength on grey")
+        XCTAssertLessThan(abs(mean), sd * 0.1, "zero mean: no lift")
+        XCTAssertLessThan(abs(skew), 0.3, "no bright speckle")
+        XCTAssertLessThan(kurtosis, 4, "no heavy tails")
+        XCTAssertLessThan(rg.map(abs).max()!, 1e-3, "monochrome")
+
+        for level in [0.0, 1.0] {
+            let (w, wo) = plainGrain(level: level)
+            let worst = zip(w, wo).map { abs(Double($0 - $1)) }.max()!
+            XCTAssertLessThan(worst, 1e-3, "no grain at \(level)")
+        }
+    }
 }
+

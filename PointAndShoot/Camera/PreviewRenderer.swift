@@ -189,7 +189,7 @@ final class PreviewRenderer {
 
         lastClean = image
         if let look = cfg.look {
-            image = EditPipeline.apply(look, to: image, developedFromRAW: false, applyCrop: false, animateGrain: true)
+            image = EditPipeline.apply(look.withoutGrain, to: image, developedFromRAW: false, applyCrop: false, animateGrain: true)
                 .cropped(to: bounds)
         }
 
@@ -271,7 +271,7 @@ final class PreviewRenderer {
                         thumbs[look.id] = UIImage(cgImage: frame)
                         continue
                     }
-                    let img = EditPipeline.apply(look.recipe, to: small, developedFromRAW: false, applyCrop: false)
+                    let img = EditPipeline.apply(look.recipe.withoutGrain, to: small, developedFromRAW: false, applyCrop: false)
                     if let cg = self.thumbnailContext.createCGImage(img, from: rect, format: .RGBA8, colorSpace: self.displayColorSpace) {
                         thumbs[look.id] = UIImage(cgImage: cg)
                     }
