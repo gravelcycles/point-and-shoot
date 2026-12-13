@@ -933,6 +933,9 @@ CLOUD_BUILD.md                    browser-only TestFlight setup for the owner
     (`defaultGradeForActiveLook`); it used to edit a grade saved for another look, which
     new shots then ignored. `startingGrade` drops grain when there's no film look (grain
     is an editor choice on plain photos; Settings hides it there).
+  - Film looks develop the RAW with its own sharpness and detail
+    (`EditPipeline.filmTexture`, 2026-12-13); they used 0/0, which smoothed fine mid-tone
+    texture Chromagraph keeps (docs/film-looks.md §6).
   - Plain-photo grain (`EditPipeline.addPlainGrain`, no film look): monochrome, zero-mean,
     `FilmGrain`'s cell size and strength (`plainGrainStd` 0.018 on grey at 50), added in
     encoded sRGB with weight min(1, 5·Y(1−Y)). Keep every Core Image intermediate opaque:
