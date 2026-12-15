@@ -404,27 +404,8 @@ final class PreviewRenderer {
             }
             if let clean { self.measureExposure(clean) }
             guard let image else { return }
-            let extent = image.extent
-            guard extent.width > 0 else { return }
-            let s = 160 / extent.width
-            let small = image
-                .transformed(by: CGAffineTransform(scaleX: s, y: s))
-                .applyingFilter("CILinearToSRGBToneCurve")
-            let bins = 64
-            let filter = CIFilter.areaHistogram()
-            filter.inputImage = small
-            filter.extent = small.extent
-            filter.count = bins
-            filter.scale = 1
-            guard let output = filter.outputImage else { return }
-            var raw = [Float](repeating: 0, count: bins * 4)
-            self.context.render(output, toBitmap: &raw, rowBytes: bins * 4 * MemoryLayout<Float>.size,
-                                bounds: CGRect(x: 0, y: 0, width: bins, height: 1), format: .RGBAf, colorSpace: nil)
-            var h = Histogram()
-            h.red = (0..<bins).map { raw[$0 * 4] }
-            h.green = (0..<bins).map { raw[$0 * 4 + 1] }
-            h.blue = (0..<bins).map { raw[$0 * 4 + 2] }
-            h.luma = (0..<bins).map { 0.2126 * h.red[$0] + 0.7152 * h.green[$0] + 0.0722 * h.blue[$0] }
+            let h = Histogram.compute(from: image, context: self.context, colorSpace: self.displayColorSpace, bins: 64, maxSide: 144)
+            guard !h.isEmpty else { return }
             self.onHistogram?(h)
         }
     }

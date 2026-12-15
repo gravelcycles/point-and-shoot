@@ -82,6 +82,7 @@ final class LibraryFlowTests: XCTestCase {
         XCTAssertTrue(waitForRollCount(before - 1), "The photo wasn't trashed (\(before) → \(rollCount()))")
         // The viewer stays usable, on a neighbouring photo.
         XCTAssertTrue(app.buttons["viewer.delete"].isEnabled)
+        XCTAssertTrue(app.staticTexts["Deleted"].waitForExistence(timeout: 3), "no Deleted confirmation after async trash")
         let undo = app.buttons["viewer.undo"]
         XCTAssertTrue(undo.waitForExistence(timeout: 3), "no Undo after trashing")
         undo.tap()
@@ -440,6 +441,78 @@ final class LibraryFlowTests: XCTestCase {
         openCrop()
         XCTAssertTrue(waitForCropState { $0 != Self.fullCrop }, "the zoom-crop wasn't stored: \(cropState())")
         XCTAssertTrue(app.buttons["crop.reset"].waitForExistence(timeout: 3), "no Reset for the zoom-crop")
+    }
+
+    /// Lightroom-style Tone Curve, editor histogram toggle, and experimental Edit → Look / Look → Edit
+    /// header pill all fit cleanly on screen without overlapping and edit the photo.
+    func testEditorToneCurveHistogramAndExperimentalOrderFitOnScreen() {
+        openViewer()
+        app.buttons["viewer.edit"].tap()
+        XCTAssertTrue(app.buttons["editor.tool.tone"].waitForExistence(timeout: 8))
+        Thread.sleep(forTimeInterval: 1.5)
+
+        // Pick a film look (Phromagraph) so the experimental Edit Order pill appears in the header.
+        let phromagraph = app.buttons["Phromagraph"]
+        if phromagraph.waitForExistence(timeout: 3) { phromagraph.tap() }
+
+        let screen = app.windows.firstMatch.frame
+        let headerIDs = ["editor.save", "editor.undo", "editor.editOrder", "editor.histogram.toggle", "editor.more"]
+        let headerFrames = headerIDs.map { id -> CGRect in
+            let el = app.buttons[id]
+            XCTAssertTrue(el.waitForExistence(timeout: 3), "header button \(id) missing")
+            XCTAssertTrue(screen.contains(el.frame), "header button \(id) off screen: \(el.frame)")
+            return el.frame
+        }
+        for (a, b) in zip(headerFrames, headerFrames.dropFirst()) {
+            XCTAssertLessThanOrEqual(a.maxX, b.minX + 1.0, "header buttons overlap: \(a) vs \(b)")
+        }
+
+        // Cycle experimental pipeline order: Default -> Edit -> Look -> Look -> Edit -> Default.
+        let orderBtn = app.buttons["editor.editOrder"]
+        orderBtn.tap()
+        XCTAssertTrue(orderBtn.label.contains("Edit → Look"), "expected Edit → Look, got \(orderBtn.label)")
+        orderBtn.tap()
+        XCTAssertTrue(orderBtn.label.contains("Look → Edit"), "expected Look → Edit, got \(orderBtn.label)")
+        orderBtn.tap()
+        XCTAssertTrue(orderBtn.label.contains("Default"), "expected Default, got \(orderBtn.label)")
+
+        // Toggle live histogram overlay.
+        app.buttons["editor.histogram.toggle"].tap()
+
+        // Open Tone -> Curve and drag to add a point.
+        app.buttons["editor.tool.tone"].tap()
+        let curveTab = app.buttons["editor.sub.toneCurve"]
+        XCTAssertTrue(curveTab.waitForExistence(timeout: 3), "Tone has no Curve tab")
+        curveTab.tap()
+
+        for ch in ["rgb", "red", "green", "blue"] {
+            let pill = app.buttons["editor.curve.channel.\(ch)"]
+            XCTAssertTrue(pill.waitForExistence(timeout: 2), "missing curve channel \(ch)")
+            XCTAssertTrue(screen.contains(pill.frame), "curve channel \(ch) off screen")
+        }
+        let canvas = app.otherElements["editor.curve.canvas"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 3), "no curve canvas")
+        XCTAssertTrue(screen.contains(canvas.frame), "curve canvas off screen: \(canvas.frame)")
+
+        // Drag on the curve canvas to add & lift a midpoint, then tap that same point to remove it.
+        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.05, thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)))
+        XCTAssertTrue(app.buttons["editor.curve.reset"].waitForExistence(timeout: 3), "dragging curve didn't show Reset")
+        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).tap()
+        let resetGone = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: app.buttons["editor.curve.reset"])
+        wait(for: [resetGone], timeout: 3)
+
+        // Switch to Parametric 2x2 sliders and confirm all four fit on screen.
+        app.buttons["editor.curve.parametric"].tap()
+        for id in ["curveHighlights", "curveLights", "curveDarks", "curveShadows"] {
+            let s = app.descendants(matching: .any).matching(identifier: "editor.slider.\(id)").firstMatch
+            XCTAssertTrue(s.waitForExistence(timeout: 2), "missing parametric slider \(id)")
+            XCTAssertTrue(screen.contains(s.frame), "parametric slider \(id) clipped/off screen: \(s.frame)")
+        }
+
+        // Save and close.
+        app.buttons["editor.save"].tap()
+        XCTAssertTrue(app.buttons["viewer.edit"].waitForExistence(timeout: 6), "Save didn't return to viewer")
     }
 }
 

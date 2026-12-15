@@ -46,6 +46,17 @@ struct EditRecipe: Codable, Equatable {
     var curveLights: Double?
     var curveDarks: Double?
     var curveShadows: Double?
+    /// Lightroom-style interactive point tone curves (RGB master and R, G, B channels),
+    /// each a sorted list of normalized 0…1 `CurvePoint`s. nil = identity, so older edits
+    /// decode and untouched curves change nothing.
+    var pointCurveRGB: [CurvePoint]?
+    var pointCurveR: [CurvePoint]?
+    var pointCurveG: [CurvePoint]?
+    var pointCurveB: [CurvePoint]?
+    /// Experimental pipeline order under a film look: apply edits before the film filter
+    /// (`beforeFilter`), after the film filter (`afterFilter`), or nil for the default
+    /// hybrid pipeline (existing photos stay bit-exact).
+    var editOrder: EditOrder?
     /// Dehaze, −100…100.
     /// nil = the default (0), so older edits decode and an untouched slider changes nothing.
     var dehaze: Double?
@@ -201,6 +212,7 @@ struct EditRecipe: Codable, Equatable {
             if printsAppleRender { parts.append("Apple Tone classic") }
             else if appleToneStrengthValue > 0 { parts.append(String(format: "Apple Tone %.0f", appleToneStrengthValue)) }
             if printsAppleRender && appleToneMixValue < 100 { parts.append(String(format: "Apple Tone amount %.0f", appleToneMixValue)) }
+            if let order = editOrder { parts.append("order \(order.shortLabel)") }
         }
         parts.append(useRAW ? String(format: "RAW NR %.0f", rawNoiseReduction) : "processed")
         return parts.joined(separator: ", ")
@@ -487,12 +499,56 @@ struct EditRecipe: Codable, Equatable {
             .withFilmTool(film)
     }
 
-    /// The colour grade and tone curve for `ExtraGrades.applyGrade`.
+    /// The colour grade and tone curve (parametric + Lightroom-style point curves) for
+    /// `ExtraGrades.applyGrade`.
     var gradeParams: ExtraGrades.GradeParams {
         ExtraGrades.GradeParams(
             curve: [curveHighlightsValue, curveLightsValue, curveDarksValue, curveShadowsValue].map { $0 / 100 },
             tints: [gradeShadowHueValue, gradeShadowAmountValue / 100, gradeMidHueValue, gradeMidAmountValue / 100,
-                    gradeHighlightHueValue, gradeHighlightAmountValue / 100])
+                    gradeHighlightHueValue, gradeHighlightAmountValue / 100],
+            pointRGB: ToneCurveMath.isIdentity(pointCurveRGB) ? nil : pointCurveRGB,
+            pointR: ToneCurveMath.isIdentity(pointCurveR) ? nil : pointCurveR,
+            pointG: ToneCurveMath.isIdentity(pointCurveG) ? nil : pointCurveG,
+            pointB: ToneCurveMath.isIdentity(pointCurveB) ? nil : pointCurveB)
+    }
+
+    func pointCurve(for channel: ToneCurveChannel) -> [CurvePoint] {
+        let raw: [CurvePoint]?
+        switch channel {
+        case .rgb: raw = pointCurveRGB
+        case .red: raw = pointCurveR
+        case .green: raw = pointCurveG
+        case .blue: raw = pointCurveB
+        }
+        guard let raw, raw.count >= 2 else { return ToneCurveMath.defaultPoints }
+        return ToneCurveMath.normalized(raw)
+    }
+
+    mutating func setPointCurve(_ points: [CurvePoint]?, for channel: ToneCurveChannel) {
+        let cleaned = points.flatMap { ToneCurveMath.isIdentity($0) ? nil : ToneCurveMath.normalized($0) }
+        switch channel {
+        case .rgb: pointCurveRGB = cleaned
+        case .red: pointCurveR = cleaned
+        case .green: pointCurveG = cleaned
+        case .blue: pointCurveB = cleaned
+        }
+    }
+
+    func hasPointCurve(for channel: ToneCurveChannel) -> Bool {
+        switch channel {
+        case .rgb: !ToneCurveMath.isIdentity(pointCurveRGB)
+        case .red: !ToneCurveMath.isIdentity(pointCurveR)
+        case .green: !ToneCurveMath.isIdentity(pointCurveG)
+        case .blue: !ToneCurveMath.isIdentity(pointCurveB)
+        }
+    }
+
+    var hasAnyPointCurve: Bool {
+        ToneCurveChannel.allCases.contains { hasPointCurve(for: $0) }
+    }
+
+    var hasParametricCurve: Bool {
+        curveHighlightsValue != 0 || curveLightsValue != 0 || curveDarksValue != 0 || curveShadowsValue != 0
     }
 
     /// Always-24-values view of the mixer, for key-path based sliders.
@@ -615,7 +671,32 @@ struct EditRecipe: Codable, Equatable {
         appleToneMix = keep.appleToneMix
         // Black Point is part of the RAW develop too: it stays as the look changes.
         rawBlackPoint = keep.rawBlackPoint
+        // Keep the experimental edit order while comparing looks.
+        editOrder = keep.editOrder
         // Local Tone has no slider any more (like Subject): a look change or a reset clears it.
+    }
+}
+
+/// Experimental pipeline order under a film look: edits before the film filter, or after it.
+/// `nil` on `EditRecipe.editOrder` keeps the default hybrid pipeline.
+enum EditOrder: String, Codable, Equatable, CaseIterable {
+    case beforeFilter
+    case afterFilter
+
+    var shortLabel: String {
+        switch self {
+        case .beforeFilter: "Edit → Look"
+        case .afterFilter: "Look → Edit"
+        }
+    }
+
+    /// Next step in the editor's quick cycle: Default → Edit → Look → Look → Edit → Default.
+    static func next(after current: EditOrder?) -> EditOrder? {
+        switch current {
+        case nil: .beforeFilter
+        case .beforeFilter: .afterFilter
+        case .afterFilter: nil
+        }
     }
 }
 

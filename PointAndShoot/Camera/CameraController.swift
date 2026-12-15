@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreImage
 import Observation
 import SwiftUI
 import UIKit
@@ -19,10 +20,99 @@ struct Lens: Identifiable, Equatable {
 }
 
 struct Histogram: Equatable {
+    /// Per-channel clipping state (follows Lightroom's additive indicator colours: single
+    /// channel = R/G/B, two channels = Y/C/M, all three = white).
+    struct ClipFlags: Equatable {
+        var red = false
+        var green = false
+        var blue = false
+        var any: Bool { red || green || blue }
+    }
+
     var red: [Float] = []
     var green: [Float] = []
     var blue: [Float] = []
     var luma: [Float] = []
+    /// Channels clipping in the deepest shadows (≤ 2/255).
+    var shadowClip = ClipFlags()
+    /// Channels clipping in the brightest highlights (≥ 253/255).
+    var highlightClip = ClipFlags()
+    /// Share of pixels crushed in shadows (all channels ≤ 2/255) or blown in highlights (any channel ≥ 253/255).
+    var shadowClippedFraction: Float = 0
+    var highlightClippedFraction: Float = 0
+
+    var isEmpty: Bool { luma.count <= 1 }
+
+    /// Renders a small copy in `colorSpace` (Display P3 by default) and computes true
+    /// per-pixel R, G, B and luminance histograms plus per-channel clipping flags.
+    static func compute(from image: CIImage, context: CIContext,
+                        colorSpace: CGColorSpace = EditPipeline.displayColorSpace,
+                        bins: Int = 64, maxSide: CGFloat = 144) -> Histogram {
+        let e = image.extent
+        guard e.width > 0, e.height > 0, !e.isInfinite else { return Histogram() }
+        let scale = min(1, maxSide / max(e.width, e.height))
+        let w = max(1, Int((e.width * scale).rounded()))
+        let h = max(1, Int((e.height * scale).rounded()))
+        let small = image
+            .transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY))
+            .transformed(by: CGAffineTransform(scaleX: CGFloat(w) / e.width, y: CGFloat(h) / e.height))
+        var bytes = [UInt8](repeating: 0, count: w * h * 4)
+        context.render(small, toBitmap: &bytes, rowBytes: w * 4,
+                       bounds: CGRect(x: 0, y: 0, width: w, height: h),
+                       format: .RGBA8, colorSpace: colorSpace)
+        return bytes.withUnsafeBufferPointer { compute(rgba: $0, pixels: w * h, bins: bins) }
+    }
+
+    /// Pure CPU binning over an RGBA8 bitmap (Display P3 or sRGB) — unit-testable.
+    static func compute(rgba: UnsafeBufferPointer<UInt8>, pixels: Int, bins: Int = 64) -> Histogram {
+        guard pixels > 0, bins > 1, rgba.count >= pixels * 4 else { return Histogram() }
+        var rBins = [Int](repeating: 0, count: bins)
+        var gBins = [Int](repeating: 0, count: bins)
+        var bBins = [Int](repeating: 0, count: bins)
+        var yBins = [Int](repeating: 0, count: bins)
+
+        var loR = 0, loG = 0, loB = 0, loAll = 0
+        var hiR = 0, hiG = 0, hiB = 0, hiAny = 0
+        let loCut: UInt8 = 2
+        let hiCut: UInt8 = 253
+
+        let scale = Float(bins - 1) / 255.0
+        var i = 0
+        for _ in 0..<pixels {
+            let r = rgba[i]
+            let g = rgba[i + 1]
+            let b = rgba[i + 2]
+            i += 4
+
+            rBins[Int((Float(r) * scale).rounded())] += 1
+            gBins[Int((Float(g) * scale).rounded())] += 1
+            bBins[Int((Float(b) * scale).rounded())] += 1
+            let y = 0.2126 * Float(r) + 0.7152 * Float(g) + 0.0722 * Float(b)
+            yBins[min(bins - 1, max(0, Int((y * scale).rounded())))] += 1
+
+            let rLo = r <= loCut, gLo = g <= loCut, bLo = b <= loCut
+            if rLo { loR += 1 }; if gLo { loG += 1 }; if bLo { loB += 1 }
+            if rLo && gLo && bLo { loAll += 1 }
+
+            let rHi = r >= hiCut, gHi = g >= hiCut, bHi = b >= hiCut
+            if rHi { hiR += 1 }; if gHi { hiG += 1 }; if bHi { hiB += 1 }
+            if rHi || gHi || bHi { hiAny += 1 }
+        }
+
+        let inv = 1.0 / Float(pixels)
+        // Flag clipping when ≥ 0.2% of pixels hit the floor/ceiling (avoids isolated sensor noise).
+        let clipThreshold = max(2, Int((Float(pixels) * 0.002).rounded(.up)))
+        var out = Histogram()
+        out.red = rBins.map { Float($0) * inv }
+        out.green = gBins.map { Float($0) * inv }
+        out.blue = bBins.map { Float($0) * inv }
+        out.luma = yBins.map { Float($0) * inv }
+        out.shadowClip = ClipFlags(red: loR >= clipThreshold, green: loG >= clipThreshold, blue: loB >= clipThreshold)
+        out.highlightClip = ClipFlags(red: hiR >= clipThreshold, green: hiG >= clipThreshold, blue: hiB >= clipThreshold)
+        out.shadowClippedFraction = Float(loAll) * inv
+        out.highlightClippedFraction = Float(hiAny) * inv
+        return out
+    }
 }
 
 /// Owns the AVCaptureSession and everything that touches the hardware.

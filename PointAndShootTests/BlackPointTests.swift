@@ -76,10 +76,10 @@ final class BlackPointTests: XCTestCase {
             if isFilm {
                 XCTAssertEqual(ids, ["exposure", "contrast", "blackPoint", "shadowHighlight",
                                      "recovery", "whitesBlacks", "fade",
-                                     "curveLights", "curveDarks", "light", "sky"])
+                                     "toneCurve", "light", "sky"])
             } else {
                 XCTAssertEqual(ids, ["exposure", "contrast", "blackPoint", "shadowHighlight",
-                                     "whitesBlacks", "curveLights", "curveDarks", "light", "sky"])
+                                     "whitesBlacks", "toneCurve", "light", "sky"])
             }
             // Without RAW or when hidden, Black Point is absent and Contrast is followed by Shadow/Highlight.
             let noRAW = EditorView.toneSubTabs(isFilm: isFilm, hasRAW: false, hidden: []).map(\.id)

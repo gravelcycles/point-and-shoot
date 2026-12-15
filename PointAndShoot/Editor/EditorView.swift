@@ -60,7 +60,7 @@ enum EditorExtra: String, CaseIterable, Identifiable {
         case .silver: "Film tool: leave silver in the print (bleach bypass), and set how coloured the grain is."
         case .halation: "Film tool: how far the glow around bright lights spreads, and its colour."
         case .grading: "Color: tint the shadows, midtones and highlights each their own colour."
-        case .curve: "Tone: a four-point curve for highlights, lights, darks and shadows."
+        case .curve: "Tone: interactive Lightroom-style RGB & per-channel point curve with live histogram, plus parametric sliders."
         case .dehaze: "Texture: cut through haze, or add a soft one."
         case .masks: "Tone: lift or darken the people, everything but the sky, or just the sky, and change the sky's colour."
         case .localTone: "Looks tool, under the looks strip (RAW photos): how much of the iPhone's own local tone mapping the photo gets, lifting shade and holding skies as the viewfinder shows them."
@@ -86,6 +86,8 @@ enum EditorControl: Identifiable {
     case bands
     /// The mixer's Hue / Saturation / Luminance switch (one slider at a time fits any phone).
     case mixChannel
+    /// Lightroom-style interactive RGB / R / G / B point curve + parametric sliders.
+    case toneCurve
 
     var id: String {
         switch self {
@@ -93,6 +95,7 @@ enum EditorControl: Identifiable {
         case .toggle(let id, _, _): id
         case .bands: "bands"
         case .mixChannel: "mixChannel"
+        case .toneCurve: "toneCurve"
         }
     }
 
@@ -103,6 +106,7 @@ enum EditorControl: Identifiable {
         case .toggle(let id, let name, _): (id, name)
         case .bands: ("mixerBands", "Colour Band")
         case .mixChannel: ("mixerChannel", "Hue · Saturation · Luminance")
+        case .toneCurve: ("toneCurve", "Tone Curve")
         }
     }
 }
@@ -137,9 +141,12 @@ struct EditorView: View {
     @State private var showControlHelp = false
     /// The named set of looks the Looks tool shows (`LookSet` id, "all" = every look).
     @AppStorage("editor.lookSet") private var lookSet = "all"
+    /// Optional live histogram overlay on the editor canvas (with shadow/highlight clipping triangles).
+    @AppStorage("editor.showHistogram") private var showHistogram = false
     /// Optional controls switched off in Preferences.
     @AppStorage(EditorExtra.storageKey) private var hiddenExtras = ""
-    private func shows(_ extra: EditorExtra) -> Bool { !EditorExtra.hidden(hiddenExtras).contains(extra) }
+    @State private var hiddenSet: Set<EditorExtra> = []
+    private func shows(_ extra: EditorExtra) -> Bool { !hiddenSet.contains(extra) }
     /// The tools on the bar: Film only under a film look with any of its controls on.
     private var tools: [EditorTool] {
         let film = isFilm && EditorExtra.allCases.contains { $0.isFilm && shows($0) }
@@ -198,10 +205,7 @@ struct EditorView: View {
             tabs.append(EditorSubTab(id: "fade", name: "Fade", controls: [.slider(adj("fade"))]))
         }
         if shows(.curve) {
-            tabs.append(EditorSubTab(id: "curveLights", name: "Curve Lights",
-                                     controls: [.slider(adj("curveHighlights")), .slider(adj("curveLights"))]))
-            tabs.append(EditorSubTab(id: "curveDarks", name: "Curve Darks",
-                                     controls: [.slider(adj("curveDarks")), .slider(adj("curveShadows"))]))
+            tabs.append(EditorSubTab(id: "toneCurve", name: "Curve", controls: [.toneCurve]))
         }
         if shows(.masks) {
             // People and Foreground (the owner: "lift the faces and maybe, the foreground
@@ -221,7 +225,7 @@ struct EditorView: View {
         case .looks, .crop:
             return []
         case .tone:
-            return Self.toneSubTabs(isFilm: isFilm, hasRAW: session.hasRAW, hidden: EditorExtra.hidden(hiddenExtras))
+            return Self.toneSubTabs(isFilm: isFilm, hasRAW: session.hasRAW, hidden: hiddenSet)
         case .color:
             var tabs = [
                 EditorSubTab(id: "balance", name: "Balance", controls: [.slider(adj("warmth")), .slider(adj("tint"))]),
@@ -288,6 +292,9 @@ struct EditorView: View {
         return tabs.first { $0.id == subTab[tool] } ?? tabs.first
     }
 
+    private var isCurveTab: Bool { tool == .tone && currentSubTab?.id == "toneCurve" }
+    private var needsHistogram: Bool { (showHistogram && tool != .crop) || isCurveTab }
+
     // MARK: Body
 
     var body: some View {
@@ -296,13 +303,19 @@ struct EditorView: View {
             infoRow
             canvas
             toolPanel
-                .frame(height: 190)
+                .frame(height: isCurveTab ? 266 : 190)
+                .animation(.snappy(duration: 0.22), value: isCurveTab)
             toolTabs
         }
         .background(Color.black.ignoresSafeArea())
         .preferredColorScheme(.dark)
         .statusBarHidden()
-        .task { await session.load(maxPixels: 2400) }
+        .task {
+            session.wantsHistogram = needsHistogram
+            await session.load(maxPixels: 2400)
+        }
+        .onChange(of: needsHistogram) { _, needed in session.wantsHistogram = needed }
+        .onChange(of: hiddenExtras, initial: true) { _, stored in hiddenSet = EditorExtra.hidden(stored) }
         .onAppear(perform: connectCropper)
         // The grade's crop changed from outside the crop tool (undo, a reset, a paste).
         .onChange(of: session.recipe.cropState) { _, state in
@@ -353,7 +366,7 @@ struct EditorView: View {
     // MARK: Header
 
     private var header: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 6) {
             Button {
                 Task { await saveAndClose() }
             } label: {
@@ -370,19 +383,66 @@ struct EditorView: View {
 
             Button(action: undo) {
                 Image(systemName: "arrow.uturn.backward").font(.system(size: 17, weight: .semibold))
-                    .frame(width: 40, height: 44)
+                    .frame(width: 38, height: 44)
                     .contentShape(Rectangle())
             }
             .disabled(undoStack.isEmpty)
             .opacity(undoStack.isEmpty ? 0.35 : 1)
             .accessibilityIdentifier("editor.undo")
 
-            Spacer()
+            Spacer(minLength: 4)
+
+            if isFilm {
+                let order = session.recipe.editOrder
+                Button {
+                    pushUndo()
+                    let next = EditOrder.next(after: order)
+                    withAnimation(.snappy(duration: 0.2)) { session.recipe.editOrder = next }
+                    Haptics.selectionChanged()
+                    Diag.log(.editor, "edit order → \(next?.shortLabel ?? "Default") on \(session.shot.id.uuidString.prefix(8))")
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: order == nil ? "flask" : "flask.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(order?.shortLabel ?? "Default")
+                            .font(.system(size: 11, weight: .semibold))
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
+                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .foregroundStyle(order == nil ? Color.white.opacity(0.75) : Color.black)
+                    .background(order == .beforeFilter ? Color.tan
+                                : order == .afterFilter ? Color(red: 0.48, green: 0.80, blue: 0.98)
+                                : Color.white.opacity(0.12),
+                                in: Capsule())
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressScaleStyle(scale: 0.94))
+                .accessibilityIdentifier("editor.editOrder")
+                .accessibilityLabel("Experimental pipeline order: \(order?.shortLabel ?? "Default")")
+            }
+
+            Spacer(minLength: 4)
+
+            Button {
+                withAnimation(.snappy(duration: 0.2)) { showHistogram.toggle() }
+                Haptics.selectionChanged()
+            } label: {
+                Image(systemName: "chart.bar.xaxis")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(showHistogram ? Color.tan : Color.white.opacity(0.85))
+                    .frame(width: 38, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PressScaleStyle())
+            .accessibilityLabel(showHistogram ? "Hide histogram" : "Show histogram")
+            .accessibilityIdentifier("editor.histogram.toggle")
 
             Image(systemName: showOriginal ? "square.split.2x1.fill" : "square.split.2x1")
                 .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(showOriginal ? Color.tan : Color.white)
-                .frame(width: 40, height: 44)
+                .frame(width: 38, height: 44)
                 .contentShape(Rectangle())
                 .onLongPressGesture(minimumDuration: 0, maximumDistance: 60, pressing: { pressing in
                     showOriginal = pressing
@@ -508,6 +568,20 @@ struct EditorView: View {
                     CropInteraction(controller: cropper)
                 }
 
+                if showHistogram && tool != .crop && !session.isLoading {
+                    VStack {
+                        HStack {
+                            Spacer()
+                            HistogramView(histogram: session.histogram, width: 132, height: 56)
+                                .padding(.top, 8)
+                                .padding(.trailing, 12)
+                        }
+                        Spacer()
+                    }
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+                }
+
                 if session.isLoading || session.isSaving {
                     ProgressView()
                         .controlSize(.large)
@@ -592,7 +666,7 @@ struct EditorView: View {
                         controlView(control)
                     }
                 }
-                .padding(.horizontal, 20)
+                .padding(.horizontal, current.id == "toneCurve" ? 16 : 20)
             }
             Spacer(minLength: 0)
         }
@@ -638,6 +712,16 @@ struct EditorView: View {
             }
             .pickerStyle(.segmented)
             .accessibilityIdentifier("editor.mixChannel")
+        case .toneCurve:
+            ToneCurveView(
+                recipe: Binding(
+                    get: { session.recipe },
+                    set: { next in
+                        let migrated = FilmMigration.migrate(next, developsFromRAW: session.developsFromRAW).recipe
+                        session.recipe = migrated
+                    }),
+                histogram: session.histogram,
+                onBegin: pushUndo)
         }
     }
 

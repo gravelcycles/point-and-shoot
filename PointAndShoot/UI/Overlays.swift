@@ -92,40 +92,133 @@ struct LiveExposureMeter: View {
     var body: some View { ExposureMeter(offset: camera.meterOffset) }
 }
 
-struct HistogramView: View {
+extension Histogram.ClipFlags {
+    /// Lightroom-style clipping indicator colour: white when all three channels clip,
+    /// otherwise the additive combination of the clipped channels (R, G, B, Y, C, M).
+    var indicatorColor: Color {
+        if red && green && blue { return .white }
+        return Color(red: red ? 1 : 0.12, green: green ? 1 : 0.12, blue: blue ? 1 : 0.12)
+    }
+}
+
+/// Filled additive RGB + luma histogram with Lightroom-style shadow and highlight clipping
+/// triangles at the top corners and subtle tone-zone dividers.
+struct HistogramCanvas: View {
     let histogram: Histogram
+    /// Show the Lightroom-style shadow/highlight clipping triangles in the top corners.
+    var showClippingIndicators = true
+    /// Opacity multiplier for the filled RGB body (lower when drawn behind the tone curve).
+    var fillOpacity: Double = 0.55
 
     var body: some View {
         Canvas { ctx, size in
+            // Subtle 5-zone dividers (Blacks · Shadows · Midtones · Highlights · Whites).
+            var zones = Path()
+            for i in 1..<5 {
+                let x = size.width * CGFloat(i) / 5
+                zones.move(to: CGPoint(x: x, y: 0))
+                zones.addLine(to: CGPoint(x: x, y: size.height))
+            }
+            ctx.stroke(zones, with: .color(.white.opacity(0.08)), lineWidth: 0.5)
+
             guard histogram.luma.count > 1 else { return }
-            let peak = max(
+
+            // Scale by the interior peak so a huge clipped wall at 0 or 255 doesn't crush the
+            // rest of the distribution; fall back to the full peak for solid-black/white frames.
+            let interiorPeak = max(
                 histogram.red.dropFirst().dropLast().max() ?? 0,
                 histogram.green.dropFirst().dropLast().max() ?? 0,
                 histogram.blue.dropFirst().dropLast().max() ?? 0,
-                0.0001)
+                histogram.luma.dropFirst().dropLast().max() ?? 0)
+            let fullPeak = max(
+                histogram.red.max() ?? 0,
+                histogram.green.max() ?? 0,
+                histogram.blue.max() ?? 0,
+                histogram.luma.max() ?? 0)
+            let peak = max(interiorPeak > 0.0001 ? interiorPeak : fullPeak, 0.0001)
+
+            // Leave a tiny top margin when clipping triangles are shown.
+            let topPad: CGFloat = showClippingIndicators ? 8 : 2
+            let h = max(1, size.height - topPad)
+
             func path(_ values: [Float], filled: Bool) -> Path {
                 var p = Path()
                 let n = values.count
-                p.move(to: CGPoint(x: 0, y: size.height))
+                if filled { p.move(to: CGPoint(x: 0, y: size.height)) }
                 for (i, v) in values.enumerated() {
                     let x = size.width * CGFloat(i) / CGFloat(n - 1)
-                    let y = size.height - min(1, CGFloat(v / peak)) * size.height
-                    p.addLine(to: CGPoint(x: x, y: y))
+                    let y = size.height - min(1, CGFloat(v / peak)) * h
+                    if i == 0 && !filled { p.move(to: CGPoint(x: x, y: y)) }
+                    else { p.addLine(to: CGPoint(x: x, y: y)) }
                 }
-                p.addLine(to: CGPoint(x: size.width, y: size.height))
-                if filled { p.closeSubpath() }
+                if filled {
+                    p.addLine(to: CGPoint(x: size.width, y: size.height))
+                    p.closeSubpath()
+                }
                 return p
             }
-            ctx.fill(path(histogram.luma, filled: true), with: .color(.white.opacity(0.35)))
-            ctx.blendMode = .plusLighter
-            ctx.stroke(path(histogram.red, filled: false), with: .color(.red.opacity(0.9)), lineWidth: 1)
-            ctx.stroke(path(histogram.green, filled: false), with: .color(.green.opacity(0.9)), lineWidth: 1)
-            ctx.stroke(path(histogram.blue, filled: false), with: .color(.blue.opacity(0.9)), lineWidth: 1)
+
+            // Additive filled RGB channels (R+G=Yellow, G+B=Cyan, R+B=Magenta, R+G+B=White).
+            var rgbCtx = ctx
+            rgbCtx.blendMode = .plusLighter
+            rgbCtx.fill(path(histogram.red, filled: true), with: .color(Color(red: 1, green: 0.22, blue: 0.22).opacity(fillOpacity)))
+            rgbCtx.fill(path(histogram.green, filled: true), with: .color(Color(red: 0.22, green: 1, blue: 0.28).opacity(fillOpacity)))
+            rgbCtx.fill(path(histogram.blue, filled: true), with: .color(Color(red: 0.25, green: 0.52, blue: 1).opacity(fillOpacity)))
+
+            // Crisp true-luminance outline on top.
+            ctx.stroke(path(histogram.luma, filled: false), with: .color(.white.opacity(0.65)), lineWidth: 1)
+
+            // Glowing edge bars so wall-clipping is immediately legible even at viewfinder size.
+            if histogram.shadowClip.any {
+                let edge = CGRect(x: 0, y: topPad, width: 2, height: h)
+                ctx.fill(Path(edge), with: .color(histogram.shadowClip.indicatorColor.opacity(0.85)))
+            }
+            if histogram.highlightClip.any {
+                let edge = CGRect(x: size.width - 2, y: topPad, width: 2, height: h)
+                ctx.fill(Path(edge), with: .color(histogram.highlightClip.indicatorColor.opacity(0.85)))
+            }
+
+            if showClippingIndicators {
+                // Top-left shadow clipping triangle, top-right highlight clipping triangle.
+                let s: CGFloat = 7
+                var leftTri = Path()
+                leftTri.move(to: CGPoint(x: 1, y: 1))
+                leftTri.addLine(to: CGPoint(x: 1 + s, y: 1))
+                leftTri.addLine(to: CGPoint(x: 1, y: 1 + s))
+                leftTri.closeSubpath()
+                if histogram.shadowClip.any {
+                    ctx.fill(leftTri, with: .color(histogram.shadowClip.indicatorColor))
+                } else {
+                    ctx.stroke(leftTri, with: .color(.white.opacity(0.28)), lineWidth: 0.8)
+                }
+
+                var rightTri = Path()
+                rightTri.move(to: CGPoint(x: size.width - 1, y: 1))
+                rightTri.addLine(to: CGPoint(x: size.width - 1 - s, y: 1))
+                rightTri.addLine(to: CGPoint(x: size.width - 1, y: 1 + s))
+                rightTri.closeSubpath()
+                if histogram.highlightClip.any {
+                    ctx.fill(rightTri, with: .color(histogram.highlightClip.indicatorColor))
+                } else {
+                    ctx.stroke(rightTri, with: .color(.white.opacity(0.28)), lineWidth: 0.8)
+                }
+            }
         }
-        .frame(width: 112, height: 48)
-        .padding(6)
-        .background(.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .allowsHitTesting(false)
+    }
+}
+
+struct HistogramView: View {
+    let histogram: Histogram
+    var width: CGFloat = 124
+    var height: CGFloat = 54
+
+    var body: some View {
+        HistogramCanvas(histogram: histogram)
+            .frame(width: width, height: height)
+            .padding(6)
+            .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(.white.opacity(0.12), lineWidth: 0.5))
+            .allowsHitTesting(false)
     }
 }
 
