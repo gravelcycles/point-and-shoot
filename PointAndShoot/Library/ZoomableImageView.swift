@@ -42,7 +42,8 @@ struct ZoomableImageView: UIViewRepresentable {
         view.setImage(image)
         // Only the page on screen answers to "viewer.photo" (UI tests pinch it); the
         // pager's other pages are off screen.
-        view.accessibilityIdentifier = isCurrent ? "viewer.photo" : "viewer.photo.offscreen"
+        let aid = isCurrent ? "viewer.photo" : "viewer.photo.offscreen"
+        if view.accessibilityIdentifier != aid { view.accessibilityIdentifier = aid }
         if !isCurrent { view.resetZoom(animated: false) }
         if isCurrent { cropHandle?.view = view }
     }

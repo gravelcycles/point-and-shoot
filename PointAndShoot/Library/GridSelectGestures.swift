@@ -152,6 +152,7 @@ final class GridCellFrames {
 
     func set(_ frame: CGRect, for id: UUID) { frames[id] = frame }
     func remove(_ id: UUID) { frames[id] = nil }
+    func frame(for id: UUID) -> CGRect? { frames[id] }
     func shot(at point: CGPoint) -> UUID? { frames.first { $0.value.contains(point) }?.key }
 }
 

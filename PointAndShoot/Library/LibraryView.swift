@@ -1,4 +1,53 @@
+import QuartzCore
 import SwiftUI
+
+/// Imperative bridge between `PhotoViewer` and the hidden `RollGrid` behind it.
+/// Kept as a plain reference (NOT `@Observable`) so swiping through photos never triggers
+/// `RollGrid.body` re-evaluations, hidden layout passes, or `@State` invalidations on the viewer.
+@MainActor
+final class RollGridBridge {
+    let cellFrames = GridCellFrames()
+    var focus: UUID?
+    var lastScrolledFocus: UUID?
+    var onSelect: (Shot) -> Void = { _ in }
+    var onCamera: () -> Void = {}
+    var scrollHandler: ((UUID?) -> Void)?
+    private var pendingScroll: Task<Void, Never>?
+
+    func frame(for id: UUID) -> CGRect? { cellFrames.frame(for: id) }
+
+    /// Debounces hidden-grid scrolling while swiping rapidly in `PhotoViewer`, so swiping
+    /// across 20 photos in a row does zero hidden `LazyVGrid` layout work until you pause.
+    func scheduleFocusScroll(to id: UUID?, delayMs: Int = 280) {
+        focus = id
+        pendingScroll?.cancel()
+        guard id != lastScrolledFocus else { return }
+        pendingScroll = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(delayMs))
+            guard !Task.isCancelled, let self else { return }
+            self.performScroll(to: id)
+        }
+    }
+
+    /// Immediately positions the grid on `id` (used when opening the grid or starting a pull-down).
+    func flushFocusScroll(to id: UUID?) {
+        focus = id
+        pendingScroll?.cancel()
+        pendingScroll = nil
+        if let id, id == lastScrolledFocus, cellFrames.frame(for: id) != nil { return }
+        performScroll(to: id)
+    }
+
+    func performScroll(to id: UUID?) {
+        scrollHandler?(id)
+        lastScrolledFocus = id
+    }
+
+    func cancelPendingScroll() {
+        pendingScroll?.cancel()
+        pendingScroll = nil
+    }
+}
 
 /// The whole library, by day, as its own screen (the viewer swaps it in). Tap a photo to
 /// open it, the camera button to go straight back to shooting, or Select to pick several
@@ -8,23 +57,25 @@ import SwiftUI
 /// selects a run of photos (`GridSelectGestures`).
 /// The Trash (shots deleted, or past their 30 days) is one tap away.
 /// Like Photos: oldest at the top, newest at the bottom right, opened at the bottom, or on
-/// the photo the viewer was showing (`focus`).
+/// the photo the viewer was showing (`bridge.focus`).
 /// The viewer keeps it built behind the photo (`visible` false: invisible, untouchable, no
 /// toolbar), so it appears at once, already scrolled, and the closing photo can fly into
-/// its cell (`onFocusFrame`, `hiding`).
-struct RollGrid: View {
+/// its cell (`bridge.frame(for:)`, `hiding`).
+struct RollGrid: View, Equatable {
     let store: ShotStore
     let camera: CameraController
-    /// The photo to open on (the one the viewer showed); nil = the newest.
-    var focus: UUID? = nil
+    let bridge: RollGridBridge
     var visible = true
     /// A cell left empty while the viewer's photo flies into it.
     var hiding: UUID? = nil
-    /// Where `focus`'s cell is on screen (global coordinates), whenever it moves.
-    var onFocusFrame: ((CGRect) -> Void)? = nil
-    let onSelect: (Shot) -> Void
-    /// Back to the camera.
-    let onCamera: () -> Void
+
+    static func == (lhs: RollGrid, rhs: RollGrid) -> Bool {
+        lhs.store === rhs.store
+            && lhs.camera === rhs.camera
+            && lhs.bridge === rhs.bridge
+            && lhs.visible == rhs.visible
+            && lhs.hiding == rhs.hiding
+    }
 
     @State private var selecting = false
     @State private var selected: Set<UUID> = []
@@ -41,48 +92,44 @@ struct RollGrid: View {
     @State private var sweep: GridSweep?
     /// When the last long press ended: its finger lifting is not a tap.
     @State private var pressEnded = Date.distantPast
-    @State private var cellFrames = GridCellFrames()
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 2), count: 4)
 
     private var selectedShots: [Shot] { store.shots.filter { selected.contains($0.id) } }
 
-    struct DayGroup: Identifiable {
-        let day: Date
-        var shots: [Shot]
-        var id: Date { day }
-    }
-
-    /// Shots grouped by calendar day, oldest first (newest at the bottom right).
-    private var days: [DayGroup] {
-        let cal = Calendar.current
-        var out: [DayGroup] = []
-        for shot in store.shots.reversed() {
-            let day = cal.startOfDay(for: shot.captured)
-            if out.last?.day == day { out[out.count - 1].shots.append(shot) } else { out.append(DayGroup(day: day, shots: [shot])) }
-        }
-        return out
-    }
-
     var body: some View {
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: Date())
+        let yesterday = cal.date(byAdding: .day, value: -1, to: today) ?? today
         NavigationStack {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVGrid(columns: columns, spacing: 2, pinnedViews: [.sectionHeaders]) {
-                        ForEach(days) { group in
+                        ForEach(store.dayGroups) { group in
                             Section {
                                 ForEach(group.shots) { shot in
-                                    cell(shot)
-                                        .opacity(shot.id == hiding ? 0 : 1)
-                                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
-                                            cellFrames.set(frame, for: shot.id)
-                                            if shot.id == focus { onFocusFrame?(frame) }
+                                    let isSelected = selected.contains(shot.id)
+                                    GridCell(
+                                        shot: shot,
+                                        store: store,
+                                        selecting: selecting,
+                                        isSelected: isSelected,
+                                        isDeveloping: store.developing.contains(shot.id),
+                                        isHidden: shot.id == hiding,
+                                        onTap: { tap(shot) },
+                                        onAccessibilitySelect: {
+                                            if selecting { tap(shot) } else { startSelecting(with: shot.id) }
                                         }
-                                        .onDisappear { cellFrames.remove(shot.id) }
-                                        .id(shot.id)
+                                    )
+                                    .equatable()
+                                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+                                        bridge.cellFrames.set(frame, for: shot.id)
+                                    }
+                                    .onDisappear { bridge.cellFrames.remove(shot.id) }
+                                    .id(shot.id)
                                 }
                             } header: {
-                                Text(dayTitle(group.day))
+                                Text(Self.dayTitle(group.day, today: today, yesterday: yesterday))
                                     .font(.system(size: 15, weight: .semibold))
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .padding(.horizontal, 12).padding(.vertical, 8)
@@ -98,9 +145,14 @@ struct RollGrid: View {
                 }
                 // Scrolled explicitly, not with defaultScrollAnchor(.bottom): on a lazy grid
                 // with pinned headers that left the grid black until the first scroll.
-                .onAppear { DispatchQueue.main.async { scroll(proxy) } }
-                .onChange(of: visible) { _, shown in if shown { scroll(proxy) } }
-                .onChange(of: focus) { _, _ in if !visible { scroll(proxy) } }
+                .onAppear {
+                    bridge.scrollHandler = { target in scroll(proxy, to: target) }
+                    DispatchQueue.main.async { bridge.performScroll(to: bridge.focus) }
+                }
+                .onChange(of: visible) { _, shown in
+                    bridge.scrollHandler = { target in scroll(proxy, to: target) }
+                    if shown { bridge.flushFocusScroll(to: bridge.focus) }
+                }
             }
             .overlay {
                 if store.isLoaded && store.shots.isEmpty {
@@ -124,9 +176,9 @@ struct RollGrid: View {
             .toolbar { toolbar }
             .toolbar(visible ? .visible : .hidden, for: .navigationBar)
             .safeAreaInset(edge: .bottom) { if selecting { selectionBar } }
-            .onChange(of: store.shots.map(\.id)) { _, ids in
+            .onChange(of: store.membershipVersion) { _, _ in
                 // Trashed elsewhere (or by the 30-day sweep): drop it from the selection.
-                selected.formIntersection(ids)
+                if !selected.isEmpty { selected.formIntersection(store.orderedIDs) }
             }
             .onChange(of: selecting) { _, on in if !on { sweep = nil } }
             // One presentation per anchor view.
@@ -155,54 +207,17 @@ struct RollGrid: View {
     }
 
     /// Shows the photo the viewer was on (centred), or the newest at the bottom, at once.
-    private func scroll(_ proxy: ScrollViewProxy) {
+    private func scroll(_ proxy: ScrollViewProxy, to focus: UUID?) {
         let newest = store.shots.first?.id
         guard let target = focus ?? newest else { return }
+        let start = CACurrentMediaTime()
         var t = Transaction()
         t.disablesAnimations = true
         withTransaction(t) { proxy.scrollTo(target, anchor: target == newest ? .bottom : .center) }
-    }
-
-    private func cell(_ shot: Shot) -> some View {
-        let isSelected = selected.contains(shot.id)
-        return ShotThumbnail(shot: shot, store: store)
-            .aspectRatio(1, contentMode: .fill)
-            .clipped()
-            .overlay(alignment: .topTrailing) {
-                if shot.keep && !selecting {
-                    Image(systemName: "bookmark.fill").font(.system(size: 10)).foregroundStyle(Color.tan)
-                        .padding(4).shadow(radius: 2)
-                }
-            }
-            .overlay {
-                if store.developing.contains(shot.id) {
-                    ProgressView().tint(.white).controlSize(.small)
-                        .allowsHitTesting(false)
-                }
-                if selecting {
-                    ZStack(alignment: .bottomTrailing) {
-                        Color.black.opacity(isSelected ? 0.3 : 0)
-                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                            .font(.system(size: 22, weight: .semibold))
-                            .symbolRenderingMode(.palette)
-                            .foregroundStyle(isSelected ? Color.black : Color.white,
-                                             isSelected ? Color.tan : Color.black.opacity(0.3))
-                            .padding(5)
-                    }
-                    .allowsHitTesting(false)
-                }
-            }
-            // Only the square is the photo's: the thumbnail is scaled to fill and spills
-            // past it (clipped when drawn, not when hit-tested), so without this a tap near
-            // a cell's edge could land on its neighbour.
-            .contentShape(Rectangle())
-            .onTapGesture { tap(shot) }
-            .accessibilityElement()
-            .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
-            .accessibilityIdentifier("grid.cell")
-            .accessibilityAction(named: selecting && isSelected ? "Deselect" : "Select") {
-                if selecting { tap(shot) } else { startSelecting(with: shot.id) }
-            }
+        let ms = (CACurrentMediaTime() - start) * 1000
+        if ms >= 20 {
+            Diag.log(.perf, String(format: "grid scrollTo (%d shots, visible=%d): %.1f ms", store.shots.count, visible ? 1 : 0, ms))
+        }
     }
 
     @ToolbarContentBuilder
@@ -228,7 +243,7 @@ struct RollGrid: View {
                     Button("Select") { withAnimation(.snappy(duration: 0.2)) { selecting = true } }
                         .disabled(store.shots.isEmpty)
                         .accessibilityIdentifier("grid.select")
-                    Button(action: onCamera) {
+                    Button(action: { bridge.onCamera() }) {
                         Image(systemName: "camera")
                             .font(.system(size: 15, weight: .semibold))
                             .frame(width: 36, height: 36)
@@ -308,12 +323,10 @@ struct RollGrid: View {
             if selected.contains(shot.id) { selected.remove(shot.id) } else { selected.insert(shot.id) }
             Haptics.selectionChanged()
         } else {
-            onSelect(shot)
+            bridge.lastScrolledFocus = shot.id
+            bridge.onSelect(shot)
         }
     }
-
-    /// The grid's photos in display order (oldest first), as the sweeps count them.
-    private var order: [UUID] { days.flatMap { $0.shots.map(\.id) } }
 
     /// Select mode with just this photo selected (a long press outside Select mode, or
     /// VoiceOver's Select action).
@@ -328,7 +341,7 @@ struct RollGrid: View {
     private func pressSelect(_ phase: GridSelectGestures.Phase, at point: CGPoint) {
         switch phase {
         case .began:
-            guard visible, let id = cellFrames.shot(at: point), let i = order.firstIndex(of: id) else { return }
+            guard visible, let id = bridge.cellFrames.shot(at: point), let i = store.orderedIndex(id) else { return }
             if selecting {
                 beginSweep(at: i, id: id)
                 Haptics.impact(.medium)
@@ -349,7 +362,7 @@ struct RollGrid: View {
     private func sweepSelect(_ phase: GridSelectGestures.Phase, at point: CGPoint) {
         switch phase {
         case .began:
-            guard visible, selecting, let id = cellFrames.shot(at: point), let i = order.firstIndex(of: id) else { return }
+            guard visible, selecting, let id = bridge.cellFrames.shot(at: point), let i = store.orderedIndex(id) else { return }
             beginSweep(at: i, id: id)
             Haptics.selectionChanged()
         case .changed:
@@ -362,16 +375,16 @@ struct RollGrid: View {
     private func beginSweep(at index: Int, id: UUID) {
         let run = GridSweep(anchor: index, adds: !selected.contains(id), base: selected)
         sweep = run
-        selected = run.selection(in: order)
+        selected = run.selection(in: store.orderedIDs)
     }
 
     private func extendSweep(to point: CGPoint) {
         // Between cells (or off the grid) the run stays as it was.
-        guard var run = sweep, let id = cellFrames.shot(at: point), let i = order.firstIndex(of: id),
+        guard var run = sweep, let id = bridge.cellFrames.shot(at: point), let i = store.orderedIndex(id),
               i != run.current else { return }
         run.current = i
         sweep = run
-        let next = run.selection(in: order)
+        let next = run.selection(in: store.orderedIDs)
         if next != selected {
             selected = next
             Haptics.selectionChanged()
@@ -391,11 +404,16 @@ struct RollGrid: View {
         }
     }
 
-    private func dayTitle(_ day: Date) -> String {
-        let cal = Calendar.current
-        if cal.isDateInToday(day) { return "Today" }
-        if cal.isDateInYesterday(day) { return "Yesterday" }
-        return day.formatted(.dateTime.weekday(.wide).month(.abbreviated).day().year())
+    private static let dayFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.setLocalizedDateFormatFromTemplate("EEEEMMMdYYYY")
+        return f
+    }()
+
+    private static func dayTitle(_ day: Date, today: Date, yesterday: Date) -> String {
+        if day == today { return "Today" }
+        if day == yesterday { return "Yesterday" }
+        return dayFormatter.string(from: day)
     }
 
     private func flash(_ text: String) {
@@ -479,6 +497,69 @@ struct RollGrid: View {
             progress = nil
             if !urls.isEmpty { share = ShareItem(urls: urls) }
         }
+    }
+}
+
+/// One cell in `RollGrid`, isolated with `Equatable` so toggling selection on a single photo
+/// or sweeping across cells only re-renders the cells whose visual state actually changed.
+private struct GridCell: View, Equatable {
+    let shot: Shot
+    let store: ShotStore
+    let selecting: Bool
+    let isSelected: Bool
+    let isDeveloping: Bool
+    let isHidden: Bool
+    let onTap: () -> Void
+    let onAccessibilitySelect: () -> Void
+
+    static func == (lhs: GridCell, rhs: GridCell) -> Bool {
+        lhs.shot.id == rhs.shot.id
+            && lhs.shot.revision == rhs.shot.revision
+            && lhs.shot.keep == rhs.shot.keep
+            && lhs.selecting == rhs.selecting
+            && lhs.isSelected == rhs.isSelected
+            && lhs.isDeveloping == rhs.isDeveloping
+            && lhs.isHidden == rhs.isHidden
+    }
+
+    var body: some View {
+        ShotThumbnail(shot: shot, store: store)
+            .aspectRatio(1, contentMode: .fill)
+            .clipped()
+            .overlay(alignment: .topTrailing) {
+                if shot.keep && !selecting {
+                    Image(systemName: "bookmark.fill").font(.system(size: 10)).foregroundStyle(Color.tan)
+                        .padding(4).shadow(radius: 2)
+                }
+            }
+            .overlay {
+                if isDeveloping {
+                    ProgressView().tint(.white).controlSize(.small)
+                        .allowsHitTesting(false)
+                }
+                if selecting {
+                    ZStack(alignment: .bottomTrailing) {
+                        Color.black.opacity(isSelected ? 0.3 : 0)
+                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 22, weight: .semibold))
+                            .symbolRenderingMode(.palette)
+                            .foregroundStyle(isSelected ? Color.black : Color.white,
+                                             isSelected ? Color.tan : Color.black.opacity(0.3))
+                            .padding(5)
+                    }
+                    .allowsHitTesting(false)
+                }
+            }
+            .opacity(isHidden ? 0 : 1)
+            // Only the square is the photo's: the thumbnail is scaled to fill and spills
+            // past it (clipped when drawn, not when hit-tested), so without this a tap near
+            // a cell's edge could land on its neighbour.
+            .contentShape(Rectangle())
+            .onTapGesture(perform: onTap)
+            .accessibilityElement()
+            .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+            .accessibilityIdentifier("grid.cell")
+            .accessibilityAction(named: selecting && isSelected ? "Deselect" : "Select", onAccessibilitySelect)
     }
 }
 

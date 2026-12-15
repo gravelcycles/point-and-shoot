@@ -16,7 +16,7 @@ import UIKit
 /// synchronously before the app dies, and MetricKit's crash reports arrive on a later launch.
 enum Diag {
     enum Area: String {
-        case app, perms, session, capture, save, bake, roll, viewer, delete, editor, ui, crash
+        case app, perms, session, capture, save, bake, roll, viewer, delete, editor, ui, crash, perf
         case importer = "import"
     }
 
@@ -38,6 +38,32 @@ enum Diag {
     static func error(_ area: Area, _ message: String, _ err: Error) {
         let ns = err as NSError
         error(area, "\(message): \(ns.localizedDescription) (\(ns.domain) \(ns.code))")
+    }
+
+    /// Runs `work` and logs to `[perf]` only if it exceeds `slowThresholdMs`. Zero log output
+    /// when fast, so it's safe on hot main-thread paths.
+    @discardableResult
+    static func measure<T>(_ label: String, slowThresholdMs: Double = 20, _ work: () -> T) -> T {
+        let start = CACurrentMediaTime()
+        let result = work()
+        let ms = (CACurrentMediaTime() - start) * 1000
+        if ms >= slowThresholdMs {
+            log(.perf, String(format: "slow %@: %.1f ms", label, ms))
+        }
+        return result
+    }
+
+    /// App resident physical memory footprint in MB (`phys_footprint`, what iOS Jetsam counts).
+    static func memoryFootprintMB() -> Int? {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let status = withUnsafeMutablePointer(to: &info) { ptr in
+            ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        guard status == KERN_SUCCESS else { return nil }
+        return Int(info.phys_footprint / (1024 * 1024))
     }
 
     // MARK: Store
@@ -149,7 +175,8 @@ enum Diag {
 
         let nc = NotificationCenter.default
         nc.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: nil) { _ in
-            error(.app, "memory warning")
+            let mem = memoryFootprintMB().map { " (footprint \($0) MB)" } ?? ""
+            error(.app, "memory warning\(mem)")
         }
         nc.addObserver(forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: nil) { _ in
             log(.app, "thermal state: \(thermalName(ProcessInfo.processInfo.thermalState))")
@@ -221,12 +248,13 @@ enum Diag {
         let free = (try? URL(fileURLWithPath: NSHomeDirectory())
             .resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
             .volumeAvailableCapacityForImportantUsage ?? 0
+        let mem = memoryFootprintMB().map { " · mem \($0) MB" } ?? ""
         return """
         Point & Shoot diagnostics
         build: \(buildDescription)
         device: \(deviceModel), iOS \(UIDevice.current.systemVersion)
         \(permissionSummary())
-        free storage: \(ByteCountFormatter.string(fromByteCount: free, countStyle: .file)) · thermal \(thermalName(ProcessInfo.processInfo.thermalState)) · low power \(ProcessInfo.processInfo.isLowPowerModeEnabled)
+        free storage: \(ByteCountFormatter.string(fromByteCount: free, countStyle: .file))\(mem) · thermal \(thermalName(ProcessInfo.processInfo.thermalState)) · low power \(ProcessInfo.processInfo.isLowPowerModeEnabled)
         """
     }
 }

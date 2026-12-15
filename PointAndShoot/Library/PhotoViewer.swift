@@ -1,4 +1,89 @@
+import QuartzCore
 import SwiftUI
+
+/// Non-`@Observable` imperative bookkeeping & lightweight performance telemetry for
+/// `PhotoViewer`. Keeping gesture/frame/perf fields here prevents touch events, hidden-grid
+/// callbacks, and `lastIndex` updates from invalidating `PhotoViewer.body` during swipes.
+@MainActor
+private final class ViewerTracker {
+    var lastIndex = 0
+    var screenFrame: CGRect = .zero
+    var dismissing = false
+    var lastMultiTouch = Date.distantPast
+    var pinchedDuringDrag = false
+    var recentlyPinched: Bool { Date().timeIntervalSince(lastMultiTouch) < 0.6 }
+
+    // Session perf metrics (logged on slow events and once when closing the viewer).
+    private var swipes = 0
+    private var cacheHits = 0
+    private var cacheMisses = 0
+    private var decodeCount = 0
+    private var decodeTotalMs = 0.0
+    private var decodeMaxMs = 0.0
+    private var turnaroundCount = 0
+    private var turnaroundTotalMs = 0.0
+    private var turnaroundMaxMs = 0.0
+    private var slowTurnarounds = 0
+
+    func recordOpen(shotCount: Int, initialHit: Bool) {
+        let mem = Diag.memoryFootprintMB().map { ", mem \($0) MB" } ?? ""
+        Diag.log(.perf, "viewer open: \(shotCount) shots, initial preview \(initialHit ? "hit" : "miss")\(mem)")
+    }
+
+    func recordSwipe(shotID: UUID, cacheHit: Bool) {
+        swipes += 1
+        if cacheHit { cacheHits += 1 } else { cacheMisses += 1 }
+        let start = CACurrentMediaTime()
+        let shortID = String(shotID.uuidString.prefix(8))
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let ms = (CACurrentMediaTime() - start) * 1000
+            self.turnaroundCount += 1
+            self.turnaroundTotalMs += ms
+            if ms > self.turnaroundMaxMs { self.turnaroundMaxMs = ms }
+            if ms >= 25 {
+                self.slowTurnarounds += 1
+                Diag.log(.perf, String(format: "slow swipe %@: main turnaround %.1f ms (preview %@)",
+                                       shortID, ms, cacheHit ? "hit" : "miss"))
+            }
+        }
+    }
+
+    func recordPreviewDecode(shotID: UUID, ms: Double) {
+        decodeCount += 1
+        decodeTotalMs += ms
+        if ms > decodeMaxMs { decodeMaxMs = ms }
+        if ms >= 50 {
+            Diag.log(.perf, String(format: "slow viewer preview %@: %.1f ms", String(shotID.uuidString.prefix(8)), ms))
+        }
+    }
+
+    func logSummary(shotCount: Int) {
+        guard swipes > 0 || decodeCount > 0 else { return }
+        let hitPct = swipes > 0 ? Int((Double(cacheHits) / Double(swipes) * 100).rounded()) : 0
+        let avgDecode = decodeCount > 0 ? decodeTotalMs / Double(decodeCount) : 0
+        let avgTurn = turnaroundCount > 0 ? turnaroundTotalMs / Double(turnaroundCount) : 0
+        let mem = Diag.memoryFootprintMB().map { ", mem \($0) MB" } ?? ""
+        Diag.log(.perf, String(format: "viewer session (%d shots): %d swipes, cache %d/%d (%d%%), decode avg %.1f / max %.1f ms, main avg %.1f / max %.1f ms (%d slow)%@",
+                               shotCount, swipes, cacheHits, swipes, hitPct, avgDecode, decodeMaxMs, avgTurn, turnaroundMaxMs, slowTurnarounds, mem))
+    }
+}
+
+/// Stable reference for `ShotPage` callbacks so `ShotPage` can conform to `Equatable` and
+/// skip re-evaluating `body` / `ZoomableImageView.updateUIView` on unrelated viewer updates.
+@MainActor
+private final class ShotPageCallbacks {
+    var onTap: () -> Void = {}
+    var onZoom: (_ pageID: String, _ scale: CGFloat) -> Void = { _, _ in }
+    var onTouches: (_ multiTouch: Bool) -> Void = { _ in }
+    var onPreviewLoaded: (_ shotID: UUID, _ ms: Double) -> Void = { _, _ in }
+}
+
+/// Hashable key for `.task(id:)` image loading (avoids per-render String interpolation).
+struct ShotImageKey: Hashable {
+    let id: UUID
+    let revision: Int
+}
 
 /// What the camera's thumbnail opens: the shot you just took, full screen, with every shot
 /// in a filmstrip below it (Chromagraph's reel), newest on the right like Photos. Swipe
@@ -28,35 +113,31 @@ struct PhotoViewer: View {
     @State private var shareURL: ShareItem?
     @State private var working = false
     @State private var banner: Banner?
-    @State private var lastIndex = 0
     /// The photo on screen is zoomed in: drags pan it instead of dismissing the viewer.
     @State private var pageZoomed = false
     @GestureState private var dismissDragActive = false
-    @State private var dismissing = false
-    /// Two fingers pinched since the current drag began.
-    @State private var pinchedDuringDrag = false
-    /// When a second finger last touched the photo. Never cleared: a drag ending within
-    /// moments of a pinch is that pinch's fingers lifting, whatever order SwiftUI and UIKit
-    /// deliver the lift in.
-    @State private var lastMultiTouch = Date.distantPast
-    private var recentlyPinched: Bool { Date().timeIntervalSince(lastMultiTouch) < 0.6 }
+    /// UI tests only: mirrors `tracker.pinchedDuringDrag` for `viewer.zoomProbe`.
+    @State private var uiTestPinched = false
     /// UI tests: the last zoom report (scale @ whether it was for the selected page).
     @State private var zoomProbe = "none"
-    /// The viewer's full-screen frame and where the current photo's grid cell is (global
-    /// coordinates), for the photo flying into its cell when the grid comes back.
-    @State private var screenFrame: CGRect = .zero
-    @State private var gridCellFrame: CGRect = .zero
     @State private var flight: Flight?
     /// Zoomed in past 1.2×: Photos' Crop button (crop to what's on screen) shows.
     @State private var canZoomCrop = false
     @State private var zoomCropHandle = ZoomCropHandle()
+    @State private var gridBridge = RollGridBridge()
+    @State private var tracker = ViewerTracker()
+    @State private var pageCallbacks = ShotPageCallbacks()
     /// A zoom-crop's piece of photo, shown until the shot's re-render arrives.
     @State private var pinned: PinnedCrop?
 
-    struct PinnedCrop {
+    struct PinnedCrop: Equatable {
         let shot: UUID
         let revision: Int
         let image: UIImage
+
+        static func == (lhs: PinnedCrop, rhs: PinnedCrop) -> Bool {
+            lhs.shot == rhs.shot && lhs.revision == rhs.revision && lhs.image === rhs.image
+        }
     }
 
     /// The closing photo on its way into its grid cell (like Photos).
@@ -87,26 +168,22 @@ struct PhotoViewer: View {
     /// A shot is still saving: show its page ("Developing…") at once, over the camera's
     /// preview when it has arrived, never the previous photo meanwhile.
     private var showPending: Bool { awaitingCapture }
-    /// The library in display order: oldest on the left, newest on the right.
-    private var ordered: [Shot] { store.shots.reversed() }
-    private var selectedShot: Shot? {
-        guard let selectedID, let id = UUID(uuidString: selectedID) else { return nil }
-        return store.shots.first { $0.id == id }
-    }
+    private var selectedShot: Shot? { store.shot(forStringID: selectedID) }
 
     var body: some View {
+        let currentShot = store.shot(forStringID: selectedID)
         ZStack {
             Color.black
                 .opacity(1 - min(Double(dragY) / 400, 0.7))
                 .ignoresSafeArea()
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { screenFrame = $0 }
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { tracker.screenFrame = $0 }
 
             Group {
                 if store.shots.isEmpty && !showPending {
                     ContentUnavailableView("No photos yet", systemImage: "camera",
                                            description: Text("Go take one."))
                 } else {
-                    pager
+                    pager(currentShot: currentShot)
                 }
             }
             .offset(y: dragY)
@@ -114,26 +191,20 @@ struct PhotoViewer: View {
 
             if !chromeHidden && dragY == 0 {
                 VStack(spacing: 0) {
-                    topBar
+                    topBar(currentShot)
                     Spacer()
-                    bottomBar
+                    bottomBar(currentShot)
                 }
                 .transition(.opacity)
             }
 
-            // Built once and kept behind the photo, already scrolled to it, so it appears
-            // at once (rebuilding it each time lagged, and opened it black or at the end).
-            RollGrid(store: store, camera: camera, focus: selectedShot?.id, visible: showGrid,
-                     hiding: flight?.shot,
-                     onFocusFrame: { gridCellFrame = $0 },
-                     onSelect: { shot in
-                         selectedID = shot.id.uuidString
-                         cameFromGrid = true
-                         withAnimation(.easeOut(duration: 0.2)) { showGrid = false }
-                     }, onCamera: {
-                         ViewerEventProbe.shared.add("C")
-                         dismiss()
-                     })
+            // Built once and kept behind the photo so it appears at once (rebuilding it each
+            // time lagged, and opened it black or at the end). Isolated via `RollGridBridge`
+            // and `.equatable()` so swiping through photos never re-evaluates `RollGrid.body`
+            // or scrolls the hidden grid mid-swipe.
+            RollGrid(store: store, camera: camera, bridge: gridBridge, visible: showGrid,
+                     hiding: flight?.shot)
+                .equatable()
                 .background(Color.black.ignoresSafeArea())
                 .opacity(showGrid ? 1 : 0)
                 .allowsHitTesting(showGrid)
@@ -170,10 +241,10 @@ struct PhotoViewer: View {
             Text("Saves the original RAW file. A zip also includes the photo's grade, and Import Archive in Preferences brings it back.")
         }
         .overlay(alignment: .topLeading) { RollCountProbe(store: store).padding(.top, 2) }
-        .overlay(alignment: .topTrailing) { zoomCropButton }
+        .overlay(alignment: .topTrailing) { zoomCropButton(currentShot) }
         .overlay(alignment: .topTrailing) {
             if TestHooks.isUITest {
-                let state = "zoomed=\(pageZoomed ? 1 : 0) pinched=\(pinchedDuringDrag ? 1 : 0) dragY=\(Int(dragY)) last=\(zoomProbe)"
+                let state = "zoomed=\(pageZoomed ? 1 : 0) pinched=\(uiTestPinched ? 1 : 0) dragY=\(Int(dragY)) last=\(zoomProbe)"
                 Text(state)
                     .font(.system(size: 6))
                     .foregroundStyle(.white.opacity(0.02))
@@ -183,8 +254,28 @@ struct PhotoViewer: View {
                     .accessibilityLabel(state)
             }
         }
+        .onAppear {
+            configureBridges()
+            let initialShot = store.shot(forStringID: selectedID)
+            gridBridge.focus = initialShot?.id
+            if let initialShot {
+                let hit = store.cachedImage(initialShot, .preview) != nil
+                tracker.recordOpen(shotCount: store.shots.count, initialHit: hit)
+                if let oi = store.orderedIndex(initialShot.id) {
+                    store.prefetchPreviews(around: oi, radius: 2)
+                }
+                if let si = store.shotIndex(initialShot.id) {
+                    tracker.lastIndex = si
+                }
+            }
+        }
+        .onDisappear {
+            store.cancelPrefetch()
+            gridBridge.cancelPendingScroll()
+            tracker.logSummary(shotCount: store.shots.count)
+        }
         .task { reconcileSelection() }
-        .onChange(of: store.shots.map(\.id)) { _, _ in reconcileSelection() }
+        .onChange(of: store.membershipVersion) { _, _ in reconcileSelection() }
         .onChange(of: camera.capturesInFlight) { _, _ in reconcileSelection() }
         .onChange(of: camera.lastSavedShotID) { _, _ in reconcileSelection() }
         .onChange(of: pageZoomed) { _, zoomed in
@@ -195,7 +286,7 @@ struct PhotoViewer: View {
             ViewerEventProbe.shared.add("g-")
             // Not the place to clear `pinchedDuringDrag`: SwiftUI can end and restart its
             // drag mid-pinch (when a finger joins or lifts). A new touch sequence clears it.
-            if !dismissing, dragY != 0 {
+            if !tracker.dismissing, dragY != 0 {
                 withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { dragY = 0 }
             }
         }
@@ -203,8 +294,21 @@ struct PhotoViewer: View {
             pageZoomed = false
             canZoomCrop = false
             if pinned != nil, pinned?.shot.uuidString != id { pinned = nil }
-            pinchedDuringDrag = false
-            if let id, let i = store.shots.firstIndex(where: { $0.id.uuidString == id }) { lastIndex = i }
+            tracker.pinchedDuringDrag = false
+            if TestHooks.isUITest { uiTestPinched = false }
+            if let id, let uuid = UUID(uuidString: id) {
+                if let si = store.shotIndex(uuid) { tracker.lastIndex = si }
+                if let shot = store.shot(uuid) {
+                    let hit = store.cachedImage(shot, .preview) != nil
+                    tracker.recordSwipe(shotID: uuid, cacheHit: hit)
+                }
+                if let oi = store.orderedIndex(uuid) {
+                    store.prefetchPreviews(around: oi, radius: 2)
+                }
+                if !showGrid {
+                    gridBridge.scheduleFocusScroll(to: uuid)
+                }
+            }
         }
         // One presentation per anchor view.
         .background {
@@ -232,40 +336,62 @@ struct PhotoViewer: View {
         }
     }
 
+    private func configureBridges() {
+        gridBridge.onSelect = { shot in
+            selectedID = shot.id.uuidString
+            cameFromGrid = true
+            withAnimation(.easeOut(duration: 0.2)) { showGrid = false }
+        }
+        gridBridge.onCamera = {
+            ViewerEventProbe.shared.add("C")
+            dismiss()
+        }
+        pageCallbacks.onTap = { toggleChrome() }
+        pageCallbacks.onZoom = { pageID, scale in
+            if TestHooks.isUITest { zoomProbe = String(format: "%.2f@%d", scale, pageID == selectedID ? 1 : 0) }
+            guard pageID == selectedID else { return }
+            let zoomed = scale > 1.01
+            if zoomed != pageZoomed { pageZoomed = zoomed }
+            let crop = scale > 1.2
+            if crop != canZoomCrop { withAnimation(.easeOut(duration: 0.2)) { canZoomCrop = crop } }
+            if zoomed {
+                tracker.pinchedDuringDrag = true
+                if TestHooks.isUITest { uiTestPinched = true }
+            }
+        }
+        pageCallbacks.onTouches = { multiTouch in
+            // Two fingers anywhere in this touch sequence make it a
+            // pinch: when they lift it must never count as a swipe-down.
+            ViewerEventProbe.shared.add(multiTouch ? "t2" : "t1")
+            if multiTouch {
+                tracker.lastMultiTouch = Date()
+                tracker.pinchedDuringDrag = true
+                if TestHooks.isUITest { uiTestPinched = true }
+                if dragY != 0 { withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { dragY = 0 } }
+            } else {
+                // A new touch sequence (first finger down).
+                tracker.pinchedDuringDrag = false
+                if TestHooks.isUITest { uiTestPinched = false }
+            }
+        }
+        pageCallbacks.onPreviewLoaded = { shotID, ms in
+            tracker.recordPreviewDecode(shotID: shotID, ms: ms)
+        }
+    }
+
     // MARK: Pager
 
-    private var pager: some View {
+    private func pager(currentShot: Shot?) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             LazyHStack(spacing: 0) {
-                ForEach(ordered) { shot in
+                ForEach(store.orderedShots) { shot in
                     let id = shot.id.uuidString
                     ShotPage(shot: shot, store: store, isCurrent: id == selectedID,
                              developing: store.developing.contains(shot.id),
                              pinned: pinned?.shot == shot.id ? pinned : nil,
                              cropHandle: zoomCropHandle,
-                             onTap: toggleChrome,
-                             onZoom: { scale in
-                                 if TestHooks.isUITest { zoomProbe = String(format: "%.2f@%d", scale, id == selectedID ? 1 : 0) }
-                                 guard id == selectedID else { return }
-                                 let zoomed = scale > 1.01
-                                 if zoomed != pageZoomed { pageZoomed = zoomed }
-                                 let crop = scale > 1.2
-                                 if crop != canZoomCrop { withAnimation(.easeOut(duration: 0.2)) { canZoomCrop = crop } }
-                                 if zoomed { pinchedDuringDrag = true }
-                             },
-                             onTouches: { multiTouch in
-                                 // Two fingers anywhere in this touch sequence make it a
-                                 // pinch: when they lift it must never count as a swipe-down.
-                                 ViewerEventProbe.shared.add(multiTouch ? "t2" : "t1")
-                                 if multiTouch {
-                                     lastMultiTouch = Date()
-                                     pinchedDuringDrag = true
-                                     if dragY != 0 { withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { dragY = 0 } }
-                                 } else {
-                                     // A new touch sequence (first finger down).
-                                     pinchedDuringDrag = false
-                                 }
-                             })
+                             callbacks: pageCallbacks)
+                        .equatable()
                         .containerRelativeFrame([.horizontal, .vertical])
                         .id(id)
                 }
@@ -287,19 +413,29 @@ struct PhotoViewer: View {
         .ignoresSafeArea()
         .simultaneousGesture(
             DragGesture(minimumDistance: 24, coordinateSpace: .global)
-                .updating($dismissDragActive) { _, active, _ in active = true }
+                .updating($dismissDragActive) { v, active, _ in
+                    // Only arm the cancel safety net on downward drags: flipping @GestureState
+                    // on horizontal swipes invalidated `PhotoViewer.body` mid-swipe.
+                    if !active, v.translation.height > 0, v.translation.height > abs(v.translation.width) * 1.4 {
+                        active = true
+                    }
+                }
                 .onChanged { v in
                     // Zoomed in (or pinching), a drag pans the photo; it never dismisses.
-                    guard !pageZoomed, !pinchedDuringDrag, !recentlyPinched else { return }
+                    guard !pageZoomed, !tracker.pinchedDuringDrag, !tracker.recentlyPinched else { return }
                     if v.translation.height > 0, v.translation.height > abs(v.translation.width) * 1.4 {
-                        if dragY == 0 { ViewerEventProbe.shared.add("d") }
+                        if dragY == 0 {
+                            ViewerEventProbe.shared.add("d")
+                            // If returning to the grid, make sure its cell frame is ready before release.
+                            if cameFromGrid { gridBridge.flushFocusScroll(to: currentShot?.id) }
+                        }
                         dragY = v.translation.height
                     }
                 }
                 .onEnded { v in
-                    ViewerEventProbe.shared.add("e\(pinchedDuringDrag ? 1 : 0)\(pageZoomed ? 1 : 0)y\(Int(dragY))")
-                    if pageZoomed || pinchedDuringDrag || recentlyPinched {
-                        withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { dragY = 0 }
+                    ViewerEventProbe.shared.add("e\(tracker.pinchedDuringDrag ? 1 : 0)\(pageZoomed ? 1 : 0)y\(Int(dragY))")
+                    if pageZoomed || tracker.pinchedDuringDrag || tracker.recentlyPinched {
+                        if dragY != 0 { withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { dragY = 0 } }
                         return
                     }
                     if dragY > 130 || v.predictedEndTranslation.height > 420 && dragY > 40 {
@@ -307,11 +443,11 @@ struct PhotoViewer: View {
                             cameFromGrid = false
                             returnToGrid()
                         } else {
-                            dismissing = true
+                            tracker.dismissing = true
                             ViewerEventProbe.shared.add("X")
                             dismiss()
                         }
-                    } else {
+                    } else if dragY != 0 {
                         withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { dragY = 0 }
                     }
                 }
@@ -319,20 +455,23 @@ struct PhotoViewer: View {
     }
 
     /// Brings the grid back with the photo flying from where it is on screen into its cell,
-    /// like Photos. The grid is already scrolled to it (`RollGrid.focus`); without a cached
-    /// image or a known cell it just fades in.
+    /// like Photos. The grid is scrolled to it (`gridBridge`); without a cached image or a
+    /// known cell it just fades in.
     private func returnToGrid() {
+        let shot = selectedShot
+        gridBridge.flushFocusScroll(to: shot?.id)
         let drag = dragY
         var t = Transaction()
         t.disablesAnimations = true
         withTransaction(t) { dragY = 0 }
         withAnimation(.easeOut(duration: 0.22)) { showGrid = true }
-        guard let shot = selectedShot,
+        let scr = tracker.screenFrame
+        guard let shot,
               let image = store.cachedImage(shot, .preview) ?? store.cachedImage(shot, .thumb),
-              screenFrame.width > 0, image.size.width > 0, gridCellFrame.width > 0 else { return }
+              scr.width > 0, image.size.width > 0,
+              let initialTarget = gridBridge.frame(for: shot.id), initialTarget.width > 0 else { return }
         // Where the photo is now: fitted to the screen, then the drag's offset and shrink
         // (`.offset(y:)` then `.scaleEffect` about the screen's centre).
-        let scr = screenFrame
         let k = min(scr.width / image.size.width, scr.height / image.size.height)
         let fit = CGRect(x: scr.midX - image.size.width * k / 2, y: scr.midY - image.size.height * k / 2,
                          width: image.size.width * k, height: image.size.height * k)
@@ -343,7 +482,7 @@ struct PhotoViewer: View {
         // The cell's frame settles after this layout pass.
         DispatchQueue.main.async {
             guard flight?.shot == shot.id else { return }
-            let to = gridCellFrame
+            let to = gridBridge.frame(for: shot.id) ?? initialTarget
             withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
                 flight?.frame = to
             } completion: {
@@ -354,8 +493,8 @@ struct PhotoViewer: View {
 
     /// iOS 17 Photos' Crop button over a zoomed-in photo: crop to exactly what's on screen.
     @ViewBuilder
-    private var zoomCropButton: some View {
-        if canZoomCrop, dragY == 0, !showGrid, let shot = selectedShot, !store.developing.contains(shot.id) {
+    private func zoomCropButton(_ shot: Shot?) -> some View {
+        if canZoomCrop, dragY == 0, !showGrid, let shot, !store.developing.contains(shot.id) {
             Button { zoomCrop() } label: {
                 Label("Crop", systemImage: "crop")
                     .font(.system(size: 13, weight: .semibold))
@@ -408,14 +547,14 @@ struct PhotoViewer: View {
             capturesInFlight: camera.capturesInFlight,
             lastSavedAssetID: camera.lastSavedShotID?.uuidString,
             assetIDs: store.shots.map(\.id.uuidString),
-            lastIndex: lastIndex)
+            lastIndex: tracker.lastIndex)
         if next.awaitingCapture != awaitingCapture { awaitingCapture = next.awaitingCapture }
         if next.selectedID != selectedID { selectedID = next.selectedID }
     }
 
     // MARK: Chrome
 
-    private var topBar: some View {
+    private func topBar(_ shot: Shot?) -> some View {
         VStack(spacing: 8) {
             HStack(spacing: 8) {
                 circleButton("camera", id: "viewer.close") {
@@ -423,20 +562,20 @@ struct PhotoViewer: View {
                     dismiss()
                 }
                 circleButton(working ? "hourglass" : "square.and.arrow.up", id: "viewer.share") { share() }
-                    .disabled(selectedShot == nil || working)
+                    .disabled(shot == nil || working)
                 Spacer()
-                moreMenu
-                circleButton(selectedShot?.keep == true ? "bookmark.fill" : "bookmark", id: "viewer.keep",
-                             tint: selectedShot?.keep == true ? .tan : .white) {
-                    guard let shot = selectedShot else { return }
+                moreMenu(shot)
+                circleButton(shot?.keep == true ? "bookmark.fill" : "bookmark", id: "viewer.keep",
+                             tint: shot?.keep == true ? .tan : .white) {
+                    guard let shot else { return }
                     Haptics.impact(.light)
                     store.setKeep(!shot.keep, for: [shot.id])
                     show(Banner(text: shot.keep ? "No longer kept" : "Kept — never moved to the Trash"))
                 }
-                .disabled(selectedShot == nil)
+                .disabled(shot == nil)
                 circleButton("trash", id: "viewer.delete") {
                     Haptics.impact(.light)
-                    confirmTrash = selectedShot?.id
+                    confirmTrash = shot?.id
                 }
                 // Its own anchor (one presentation per view).
                 .confirmationDialog("Delete this photo?",
@@ -449,9 +588,9 @@ struct PhotoViewer: View {
                 } message: {
                     Text("It moves to the Trash (in the grid), where you can put it back for 30 days.")
                 }
-                    .disabled(selectedShot == nil)
+                    .disabled(shot == nil)
             }
-            if let shot = selectedShot {
+            if let shot {
                 infoLine(shot)
             } else if selectedID == Self.pendingID {
                 Text("Saving…").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
@@ -484,7 +623,7 @@ struct PhotoViewer: View {
                             .accessibilityIdentifier("viewer.info.lens")
                     }
                     // The look its grade uses (retired looks keep their names).
-                    if let look = Look.displayName(store.recipe(for: shot.id).look) {
+                    if let look = Look.displayName((store.cachedRecipe(for: shot.id) ?? store.recipe(for: shot.id)).look) {
                         Text("· \(look)").foregroundStyle(Color.tan)
                             .accessibilityIdentifier("viewer.info.look")
                     }
@@ -527,9 +666,8 @@ struct PhotoViewer: View {
         .accessibilityIdentifier("viewer.info")
     }
 
-    private var bottomBar: some View {
-        let shot = selectedShot
-        return VStack(spacing: 10) {
+    private func bottomBar(_ shot: Shot?) -> some View {
+        VStack(spacing: 10) {
             HStack {
                 circleButton("square.grid.2x2", id: "viewer.grid") { returnToGrid() }
                 Spacer()
@@ -580,14 +718,14 @@ struct PhotoViewer: View {
     /// A RAW shot whose first develop hasn't settled its grade yet (the editor would start
     /// from, and save, an unsettled one). Other queued renders don't block editing.
     private func awaitingFirstSettle(_ shot: Shot) -> Bool {
-        shot.isRAW && store.developing.contains(shot.id) && !store.recipe(for: shot.id).rawInitialized
+        shot.isRAW && store.developing.contains(shot.id) && !(store.cachedRecipe(for: shot.id) ?? store.recipe(for: shot.id)).rawInitialized
     }
 
     /// One photo's extras, as in the grid's Select menu: copy/paste its grade, archive its RAW.
-    private var moreMenu: some View {
+    private func moreMenu(_ shot: Shot?) -> some View {
         Menu {
             Button {
-                guard let shot = selectedShot else { return }
+                guard let shot else { return }
                 EditClipboard.recipe = store.recipe(for: shot.id)
                 show(Banner(text: "Grade copied"))
             } label: { Label("Copy Grade", systemImage: "doc.on.doc") }
@@ -605,7 +743,7 @@ struct PhotoViewer: View {
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
-        .disabled(selectedShot == nil || working)
+        .disabled(shot == nil || working)
         .accessibilityIdentifier("viewer.more")
         .accessibilityLabel("More")
     }
@@ -762,32 +900,51 @@ struct Filmstrip: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 3) {
                     // Oldest on the left, newest on the right, like the pager above.
-                    ForEach(Array(store.shots.reversed())) { shot in
+                    ForEach(store.orderedShots) { shot in
                         let id = shot.id.uuidString
-                        ShotThumbnail(shot: shot, store: store)
-                            .frame(width: id == selectedID ? 50 : 36, height: 46)
-                            .clipped()
-                            .overlay(RoundedRectangle(cornerRadius: 3)
-                                .stroke(Color.white, lineWidth: id == selectedID ? 2 : 0))
-                            .clipShape(RoundedRectangle(cornerRadius: 3))
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                Haptics.selectionChanged()
-                                selectedID = id
-                            }
-                            .id(id)
-                            .accessibilityIdentifier("viewer.filmstrip.cell")
+                        FilmstripCell(shot: shot, store: store, isSelected: id == selectedID) {
+                            Haptics.selectionChanged()
+                            selectedID = id
+                        }
+                        .equatable()
+                        .id(id)
                     }
                 }
                 .padding(.horizontal, 16)
-                .animation(.snappy(duration: 0.2), value: selectedID)
             }
+            .defaultScrollAnchor(.trailing)
             .onAppear { if let selectedID { proxy.scrollTo(selectedID, anchor: .center) } }
             .onChange(of: selectedID) { _, id in
                 guard let id else { return }
-                withAnimation(.snappy) { proxy.scrollTo(id, anchor: .center) }
+                withAnimation(.snappy(duration: 0.2)) { proxy.scrollTo(id, anchor: .center) }
             }
         }
+    }
+}
+
+private struct FilmstripCell: View, Equatable {
+    let shot: Shot
+    let store: ShotStore
+    let isSelected: Bool
+    let onTap: () -> Void
+
+    static func == (lhs: FilmstripCell, rhs: FilmstripCell) -> Bool {
+        lhs.shot.id == rhs.shot.id
+            && lhs.shot.revision == rhs.shot.revision
+            && lhs.isSelected == rhs.isSelected
+    }
+
+    var body: some View {
+        ShotThumbnail(shot: shot, store: store)
+            .frame(width: isSelected ? 50 : 36, height: 46)
+            .clipped()
+            .overlay(RoundedRectangle(cornerRadius: 3)
+                .stroke(Color.white, lineWidth: isSelected ? 2 : 0))
+            .clipShape(RoundedRectangle(cornerRadius: 3))
+            .animation(.snappy(duration: 0.2), value: isSelected)
+            .contentShape(Rectangle())
+            .onTapGesture(perform: onTap)
+            .accessibilityIdentifier("viewer.filmstrip.cell")
     }
 }
 
@@ -796,16 +953,39 @@ struct ShotThumbnail: View {
     let shot: Shot
     let store: ShotStore
     @State private var image: UIImage?
+    @State private var loadedRevision: Int?
+
+    init(shot: Shot, store: ShotStore) {
+        self.shot = shot
+        self.store = store
+        if let cached = store.cachedImage(shot, .thumb) {
+            _image = State(initialValue: cached)
+            _loadedRevision = State(initialValue: shot.revision)
+        }
+    }
 
     var body: some View {
+        let shown = (loadedRevision == shot.revision ? image : nil)
+            ?? store.cachedImage(shot, .thumb)
+            ?? image
         Color(white: 0.12)
             .overlay {
-                if let image = image ?? store.cachedImage(shot, .thumb) {
-                    Image(uiImage: image).resizable().scaledToFill()
+                if let shown {
+                    Image(uiImage: shown).resizable().scaledToFill()
                 }
             }
-            .task(id: "\(shot.id)-\(shot.revision)") {
-                image = await store.image(shot, .thumb)
+            .task(id: ShotImageKey(id: shot.id, revision: shot.revision)) {
+                let revision = shot.revision
+                if loadedRevision == revision, image != nil { return }
+                if let cached = store.cachedImage(shot, .thumb) {
+                    image = cached
+                    loadedRevision = revision
+                    return
+                }
+                if let loaded = await store.image(shot, .thumb) {
+                    image = loaded
+                    loadedRevision = revision
+                }
             }
     }
 }
@@ -836,7 +1016,7 @@ private struct PendingPage: View {
     }
 }
 
-private struct ShotPage: View {
+private struct ShotPage: View, Equatable {
     let shot: Shot
     let store: ShotStore
     var isCurrent = true
@@ -847,9 +1027,7 @@ private struct ShotPage: View {
     /// re-render of the new crop has loaded.
     var pinned: PhotoViewer.PinnedCrop? = nil
     var cropHandle: ZoomCropHandle? = nil
-    var onTap: () -> Void = {}
-    var onZoom: (CGFloat) -> Void = { _ in }
-    var onTouches: (Bool) -> Void = { _ in }
+    let callbacks: ShotPageCallbacks
 
     @State private var image: UIImage?
     /// The shot revision `image` was loaded for.
@@ -862,61 +1040,103 @@ private struct ShotPage: View {
 
     static let detailMaxPixels: CGFloat = 4096
 
-    var body: some View {
-        GeometryReader { geo in
-            let pinnedImage = pinned.flatMap { p in (imageRevision ?? p.revision) <= p.revision ? p.image : nil }
-            ZStack {
-                if let image = pinnedImage ?? image ?? store.cachedImage(shot, .preview) {
-                    if developing && pinnedImage == nil {
-                        Image(uiImage: image)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: geo.size.width, height: geo.size.height)
-                            .blur(radius: 6)
-                            .opacity(0.8)
-                            .contentShape(Rectangle())
-                            .onTapGesture(perform: onTap)
-                        VStack(spacing: 10) {
-                            ProgressView().tint(.white).controlSize(.large)
-                            Text("Developing…").font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
-                        }
-                        .allowsHitTesting(false)
-                        .transition(.opacity)
-                    } else {
-                        ZoomableImageView(
-                            image: pinnedImage ?? (detailKey == shot.revision ? (detail ?? image) : image),
-                            pixelSize: CGSize(width: shot.pixelWidth ?? 4032, height: shot.pixelHeight ?? 3024),
-                            isCurrent: isCurrent,
-                            onTap: onTap,
-                            onZoom: { scale in
-                                onZoom(scale)
-                                if scale > 1.3 { loadDetail() }
-                            },
-                            onTouches: onTouches,
-                            cropHandle: cropHandle)
-                        .frame(width: geo.size.width, height: geo.size.height)
-                    }
-                } else {
-                    ProgressView().tint(.white)
-                        .frame(width: geo.size.width, height: geo.size.height)
-                        .contentShape(Rectangle())
-                        .onTapGesture(perform: onTap)
-                }
-            }
-            .animation(.easeOut(duration: 0.25), value: developing)
-            .frame(width: geo.size.width, height: geo.size.height)
-            .task(id: "\(shot.id)-\(shot.revision)") {
-                let revision = shot.revision
-                if let loaded = await store.image(shot, .preview) {
-                    image = loaded
-                    imageRevision = revision
-                }
-            }
-            .onChange(of: isCurrent) { _, current in
-                if !current { dropDetail() }
-            }
-            .onDisappear { dropDetail() }
+    init(shot: Shot, store: ShotStore, isCurrent: Bool = true, developing: Bool = false,
+         pinned: PhotoViewer.PinnedCrop? = nil, cropHandle: ZoomCropHandle? = nil,
+         callbacks: ShotPageCallbacks) {
+        self.shot = shot
+        self.store = store
+        self.isCurrent = isCurrent
+        self.developing = developing
+        self.pinned = pinned
+        self.cropHandle = cropHandle
+        self.callbacks = callbacks
+        if let cached = store.cachedImage(shot, .preview) {
+            _image = State(initialValue: cached)
+            _imageRevision = State(initialValue: shot.revision)
         }
+    }
+
+    static func == (lhs: ShotPage, rhs: ShotPage) -> Bool {
+        lhs.shot.id == rhs.shot.id
+            && lhs.shot.revision == rhs.shot.revision
+            && lhs.shot.pixelWidth == rhs.shot.pixelWidth
+            && lhs.shot.pixelHeight == rhs.shot.pixelHeight
+            && lhs.isCurrent == rhs.isCurrent
+            && lhs.developing == rhs.developing
+            && lhs.pinned == rhs.pinned
+            && lhs.store === rhs.store
+            && lhs.callbacks === rhs.callbacks
+    }
+
+    var body: some View {
+        let pageID = shot.id.uuidString
+        let pinnedImage = pinned.flatMap { p in (imageRevision ?? p.revision) <= p.revision ? p.image : nil }
+        let displayImage = pinnedImage
+            ?? (imageRevision == shot.revision ? image : nil)
+            ?? store.cachedImage(shot, .preview)
+            ?? image
+            ?? store.cachedImage(shot, .thumb)
+
+        ZStack {
+            if let displayImage {
+                if developing && pinnedImage == nil {
+                    Image(uiImage: displayImage)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .blur(radius: 6)
+                        .opacity(0.8)
+                        .contentShape(Rectangle())
+                        .onTapGesture { callbacks.onTap() }
+                    VStack(spacing: 10) {
+                        ProgressView().tint(.white).controlSize(.large)
+                        Text("Developing…").font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
+                    }
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+                } else {
+                    ZoomableImageView(
+                        image: pinnedImage ?? (detailKey == shot.revision ? (detail ?? displayImage) : displayImage),
+                        pixelSize: CGSize(width: shot.pixelWidth ?? 4032, height: shot.pixelHeight ?? 3024),
+                        isCurrent: isCurrent,
+                        onTap: { callbacks.onTap() },
+                        onZoom: { scale in
+                            callbacks.onZoom(pageID, scale)
+                            if scale > 1.3 { loadDetail() }
+                        },
+                        onTouches: { multi in callbacks.onTouches(multi) },
+                        cropHandle: cropHandle)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            } else {
+                ProgressView().tint(.white)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .onTapGesture { callbacks.onTap() }
+            }
+        }
+        .animation(.easeOut(duration: 0.25), value: developing)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task(id: ShotImageKey(id: shot.id, revision: shot.revision)) {
+            let revision = shot.revision
+            if imageRevision == revision, image != nil { return }
+            if let cached = store.cachedImage(shot, .preview) {
+                image = cached
+                imageRevision = revision
+                return
+            }
+            let start = CACurrentMediaTime()
+            if let loaded = await store.image(shot, .preview) {
+                let ms = (CACurrentMediaTime() - start) * 1000
+                image = loaded
+                imageRevision = revision
+                callbacks.onPreviewLoaded(shot.id, ms)
+            }
+        }
+        .onChange(of: isCurrent) { _, current in
+            if !current { dropDetail() }
+        }
+        .onDisappear { dropDetail() }
     }
 
     /// Zoomed in: render the grade from the RAW at (up to) full size so it stays sharp.
