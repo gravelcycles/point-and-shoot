@@ -426,11 +426,12 @@ struct RollGrid: View, Equatable {
 
     private func trashSelected() {
         let ids = Array(selected)
-        store.moveToTrash(ids)
         selected = []
         selecting = false
         Haptics.impact(.light)
-        flash(ids.count == 1 ? "Moved to Trash" : "\(ids.count) moved to Trash")
+        store.moveToTrashAsync(ids) {
+            flash(ids.count == 1 ? "Deleted" : "\(ids.count) deleted")
+        }
     }
 
     private func export() {
@@ -625,7 +626,7 @@ struct TrashView: View {
                             }
                             .contentShape(Rectangle())
                             .onTapGesture {
-                                store.restore([shot.id])
+                                store.restoreAsync([shot.id])
                                 Haptics.success()
                             }
                             .accessibilityElement()
@@ -653,7 +654,7 @@ struct TrashView: View {
             }
             .confirmationDialog("Delete \(store.trash.count) photos for good?", isPresented: $confirmEmpty,
                                 titleVisibility: .visible) {
-                Button("Delete for Good", role: .destructive) { store.emptyTrash() }
+                Button("Delete for Good", role: .destructive) { store.emptyTrashAsync() }
             } message: {
                 Text("Their RAW files are removed from the app. Photos you exported stay in Photos.")
             }

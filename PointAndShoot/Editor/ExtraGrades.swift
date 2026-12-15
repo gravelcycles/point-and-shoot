@@ -12,7 +12,19 @@ enum ExtraGrades {
     struct GradeParams: Hashable {
         var curve: [Double]          // highlights, lights, darks, shadows: −1…1
         var tints: [Double]          // shadow hue°, amount, mid hue°, amount, highlight hue°, amount (0…1)
-        var isIdentity: Bool { curve.allSatisfy { $0 == 0 } && stride(from: 1, to: tints.count, by: 2).allSatisfy { tints[$0] == 0 } }
+        var pointRGB: [CurvePoint]? = nil
+        var pointR: [CurvePoint]? = nil
+        var pointG: [CurvePoint]? = nil
+        var pointB: [CurvePoint]? = nil
+
+        var isIdentity: Bool {
+            curve.allSatisfy { $0 == 0 }
+                && stride(from: 1, to: tints.count, by: 2).allSatisfy { tints[$0] == 0 }
+                && ToneCurveMath.isIdentity(pointRGB)
+                && ToneCurveMath.isIdentity(pointR)
+                && ToneCurveMath.isIdentity(pointG)
+                && ToneCurveMath.isIdentity(pointB)
+        }
     }
 
     static let cubeSize = 33
@@ -54,10 +66,24 @@ enum ExtraGrades {
         lock.unlock()
         let n = cubeSize
         let step = 1.0 / Double(n - 1)
-        // Monotone curve table (running max), then per-region tints weighted by luminance.
-        var table = [Double](repeating: 0, count: n)
+        // Monotone parametric curve table (running max), followed by the master RGB point
+        // curve and per-channel R/G/B point curves, then per-region luminance tints.
+        var base = [Double](repeating: 0, count: n)
         var last = 0.0
-        for i in 0..<n { last = max(last, curve(Double(i) * step, p.curve)); table[i] = last }
+        for i in 0..<n { last = max(last, curve(Double(i) * step, p.curve)); base[i] = last }
+        if !ToneCurveMath.isIdentity(p.pointRGB), let pts = p.pointRGB {
+            let spline = ToneCurveMath.Spline(points: pts)
+            for i in 0..<n { base[i] = spline.evaluate(base[i]) }
+        }
+        func applyChannel(_ pts: [CurvePoint]?, to src: [Double]) -> [Double] {
+            guard !ToneCurveMath.isIdentity(pts), let pts else { return src }
+            let spline = ToneCurveMath.Spline(points: pts)
+            return src.map { spline.evaluate($0) }
+        }
+        let tableR = applyChannel(p.pointR, to: base)
+        let tableG = applyChannel(p.pointG, to: base)
+        let tableB = applyChannel(p.pointB, to: base)
+
         let ts = tint(hue: p.tints[0]), tm = tint(hue: p.tints[2]), th = tint(hue: p.tints[4])
         let ks = 0.18 * p.tints[1], km = 0.12 * p.tints[3], kh = 0.18 * p.tints[5]
         func smooth(_ a: Double, _ b: Double, _ x: Double) -> Double {
@@ -68,7 +94,7 @@ enum ExtraGrades {
         for b in 0..<n {
             for g in 0..<n {
                 for r in 0..<n {
-                    var c = (table[r], table[g], table[b])
+                    var c = (tableR[r], tableG[g], tableB[b])
                     let y = 0.2126 * c.0 + 0.7152 * c.1 + 0.0722 * c.2
                     let ws = 1 - smooth(0, 0.6, y), wh = smooth(0.4, 1, y), wm = max(0, 1 - ws - wh)
                     c.0 += ws * ks * ts.0 + wm * km * tm.0 + wh * kh * th.0

@@ -50,6 +50,9 @@ final class ShotStore {
     @ObservationIgnored private let previewCache = NSCache<NSString, UIImage>()
     @ObservationIgnored private var inFlightImages: [NSString: Task<UIImage?, Never>] = [:]
     @ObservationIgnored private var prefetchTask: Task<Void, Never>?
+    /// Serial background queue for shot metadata writes & folder removals so async deletes
+    /// and subsequent Undos never race on disk and never block the main thread.
+    @ObservationIgnored private let ioQueue = DispatchQueue(label: "shotstore.io", qos: .utility)
 
     init(root: URL? = nil) {
         if let root {
@@ -551,6 +554,10 @@ final class ShotStore {
 
     private func persist(_ shot: Shot) {
         let url = dir(shot.id).appendingPathComponent("shot.json")
+        ioQueue.sync { Self.writeShot(shot, to: url) }
+    }
+
+    private nonisolated static func writeShot(_ shot: Shot, to url: URL) {
         do { try JSONEncoder().encode(shot).write(to: url, options: .atomic) } catch {
             Diag.error(.roll, "couldn't save \(shot.id.uuidString.prefix(8))", error)
         }
@@ -568,23 +575,75 @@ final class ShotStore {
         batchUpdate(ids) { $0.exportedAt = now }
     }
 
-    /// Moves shots to the trash (undoable; purged after `ShotRetention.trashDays`).
+    /// Moves shots to the trash synchronously (undoable; purged after `ShotRetention.trashDays`).
     func moveToTrash(_ ids: [UUID], now: Date = Date()) {
-        let set = Set(ids)
-        var moved = shots.filter { set.contains($0.id) }
+        let moved = detachForTrash(ids, now: now)
         guard !moved.isEmpty else { return }
-        shots.removeAll { set.contains($0.id) }
-        for i in moved.indices { moved[i].trashedAt = now; persist(moved[i]) }
-        trash.insert(contentsOf: moved, at: 0)
-        rebuildDerived()
+        for (shot, url) in moved { ioQueue.sync { Self.writeShot(shot, to: url) } }
         Diag.log(.delete, "trashed \(moved.count)")
     }
 
+    /// Removes shots from the roll immediately so the user can keep working through it,
+    /// persists the trash metadata asynchronously on `ioQueue`, and invokes `onComplete`
+    /// on the main actor once finished.
+    func moveToTrashAsync(_ ids: [UUID], now: Date = Date(), onComplete: (@MainActor () -> Void)? = nil) {
+        let moved = detachForTrash(ids, now: now)
+        guard !moved.isEmpty else { return }
+        let start = CACurrentMediaTime()
+        ioQueue.async {
+            for (shot, url) in moved { Self.writeShot(shot, to: url) }
+            let ms = Int((CACurrentMediaTime() - start) * 1000)
+            Diag.log(.delete, "trashed \(moved.count) async in \(ms) ms")
+            if let onComplete {
+                Task { @MainActor in onComplete() }
+            }
+        }
+    }
+
+    private func detachForTrash(_ ids: [UUID], now: Date) -> [(Shot, URL)] {
+        let set = Set(ids)
+        var moved = shots.filter { set.contains($0.id) }
+        guard !moved.isEmpty else { return [] }
+        shots.removeAll { set.contains($0.id) }
+        var writes: [(Shot, URL)] = []
+        writes.reserveCapacity(moved.count)
+        for i in moved.indices {
+            moved[i].trashedAt = now
+            writes.append((moved[i], dir(moved[i].id).appendingPathComponent("shot.json")))
+        }
+        trash.insert(contentsOf: moved, at: 0)
+        rebuildDerived()
+        return writes
+    }
+
     func restore(_ ids: [UUID], now: Date = Date()) {
+        let back = detachForRestore(ids, now: now)
+        guard !back.isEmpty else { return }
+        for (shot, url) in back { ioQueue.sync { Self.writeShot(shot, to: url) } }
+        Diag.log(.delete, "restored \(back.count)")
+    }
+
+    /// Restores trashed shots back into the roll immediately and persists on `ioQueue`
+    /// (FIFO-ordered after any in-flight `moveToTrashAsync`).
+    func restoreAsync(_ ids: [UUID], now: Date = Date(), onComplete: (@MainActor () -> Void)? = nil) {
+        let back = detachForRestore(ids, now: now)
+        guard !back.isEmpty else { return }
+        ioQueue.async {
+            for (shot, url) in back { Self.writeShot(shot, to: url) }
+            Diag.log(.delete, "restored \(back.count) async")
+            if let onComplete {
+                Task { @MainActor in onComplete() }
+            }
+        }
+    }
+
+    private func detachForRestore(_ ids: [UUID], now: Date) -> [(Shot, URL)] {
         let set = Set(ids)
         var back = trash.filter { set.contains($0.id) }
-        guard !back.isEmpty else { return }
+        guard !back.isEmpty else { return [] }
         trash.removeAll { set.contains($0.id) }
+        var writes: [(Shot, URL)] = []
+        writes.reserveCapacity(back.count)
         for i in back.indices {
             back[i].trashedAt = nil
             // Only a shot already past its 30 days gets a fresh 30 from now (or the next
@@ -592,28 +651,58 @@ final class ShotStore {
             if !ShotRetention.dueForTrash([back[i]], now: now, storeForever: false).isEmpty {
                 back[i].restoredAt = now
             }
-            persist(back[i])
+            writes.append((back[i], dir(back[i].id).appendingPathComponent("shot.json")))
         }
         shots.append(contentsOf: back)
         shots.sort { $0.captured > $1.captured }
         rebuildDerived()
-        Diag.log(.delete, "restored \(back.count)")
+        return writes
     }
 
-    /// Deletes for good: the files are removed.
+    /// Deletes for good synchronously: the files are removed.
     func deleteForever(_ ids: [UUID]) {
+        let dirs = detachForDeleteForever(ids)
+        guard !dirs.isEmpty else { return }
+        ioQueue.sync {
+            for url in dirs { try? FileManager.default.removeItem(at: url) }
+        }
+        Diag.log(.delete, "deleted \(dirs.count) for good")
+    }
+
+    /// Removes from memory immediately and deletes the folders on `ioQueue` in the background.
+    func deleteForeverAsync(_ ids: [UUID], onComplete: (@MainActor () -> Void)? = nil) {
+        let dirs = detachForDeleteForever(ids)
+        guard !dirs.isEmpty else { return }
+        let start = CACurrentMediaTime()
+        ioQueue.async {
+            for url in dirs { try? FileManager.default.removeItem(at: url) }
+            let ms = Int((CACurrentMediaTime() - start) * 1000)
+            Diag.log(.delete, "deleted \(dirs.count) for good async in \(ms) ms")
+            if let onComplete {
+                Task { @MainActor in onComplete() }
+            }
+        }
+    }
+
+    private func detachForDeleteForever(_ ids: [UUID]) -> [URL] {
+        guard !ids.isEmpty else { return [] }
         let set = Set(ids)
         shots.removeAll { set.contains($0.id) }
         trash.removeAll { set.contains($0.id) }
+        var dirs: [URL] = []
+        dirs.reserveCapacity(ids.count)
         for id in ids {
             recipes[id] = nil
-            try? FileManager.default.removeItem(at: dir(id))
+            dirs.append(dir(id))
         }
         rebuildDerived()
-        Diag.log(.delete, "deleted \(ids.count) for good")
+        return dirs
     }
 
     func emptyTrash() { deleteForever(trash.map(\.id)) }
+    func emptyTrashAsync(onComplete: (@MainActor () -> Void)? = nil) {
+        deleteForeverAsync(trash.map(\.id), onComplete: onComplete)
+    }
 
     /// The 30-day sweep: unkept shots to the trash, old trash deleted.
     func applyRetention(storeForever: Bool, now: Date = Date()) {

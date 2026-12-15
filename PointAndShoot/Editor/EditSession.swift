@@ -38,6 +38,7 @@ final class EditSession {
                 // The crop tool draws the photo before crop and straighten and places it
                 // itself, so its bitmap survives every crop gesture.
                 if Self.cropBase(recipe) != Self.cropBase(oldValue) { cropBaseRevision &+= 1 }
+                if wantsHistogram { scheduleHistogram() }
             }
         }
     }
@@ -53,6 +54,29 @@ final class EditSession {
     private(set) var hasRAW = false
     private(set) var isSaving = false
     private(set) var lookThumbnails: [String: UIImage] = [:]
+    /// Live histogram of the edited photo (for the Tone Curve backdrop and optional overlay).
+    private(set) var histogram = Histogram()
+    /// True while either the Tone Curve tab or the editor's histogram overlay is visible.
+    @ObservationIgnored var wantsHistogram = false {
+        didSet {
+            if wantsHistogram && !oldValue && !isLoading { scheduleHistogram(immediate: true) }
+        }
+    }
+    @ObservationIgnored private var histogramTask: Task<Void, Never>?
+    @ObservationIgnored private var histogramGeneration = 0
+    nonisolated private static let histogramContext = CIContext(mtlDevice: EditPipeline.device, options: [
+        .workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!,
+        .cacheIntermediates: false,
+        .name: "editor.histogram",
+    ])
+    /// Dedicated GPU context for look strip thumbnails so they never contend with the live editor canvas.
+    nonisolated private static let thumbnailContext = CIContext(
+        mtlCommandQueue: EditPipeline.device.makeCommandQueue() ?? EditPipeline.queue,
+        options: [
+            .workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!,
+            .cacheIntermediates: false,
+            .name: "editor.thumbnails",
+        ])
     var errorMessage: String?
     /// The shot was moved to the trash while it was open.
     var assetDeleted = false
@@ -121,19 +145,19 @@ final class EditSession {
         let dir = self.dir
         var loaded = store.recipe(for: shot.id)
 
-        let base = await Task.detached(priority: .userInitiated) {
+        // Decode fallback preview and open the 25–75 MB DNG in parallel off the main thread.
+        async let baseTask: CIImage? = Task.detached(priority: .userInitiated) {
             Self.decodeSource(dir.appendingPathComponent(shot.isRAW ? "capture.jpg" : shot.original), maxPixels: maxPixels)
         }.value
-        previewBase = base
-
-        // Parsing a 25–75 MB DNG is too slow for the main thread.
-        let opened = await Task.detached(priority: .userInitiated) { () -> RAWBox? in
+        async let rawTask: RAWBox? = Task.detached(priority: .userInitiated) { () -> RAWBox? in
             guard let raw = ShotRenderer.rawFilter(shot, in: dir) else { return nil }
             let native = raw.nativeSize
             raw.scaleFactor = Float(min(1, maxPixels / max(native.width, native.height, 1)))
             return RAWBox(raw: raw, defaults: EditPipeline.readDefaults(raw, shadowBiasStops: shot.shadowBiasStops ?? 0),
                           size: raw.outputImage?.extent.size ?? .zero)
         }.value
+        let (base, opened) = await (baseTask, rawTask)
+        previewBase = base
         if let opened {
             let raw = opened.raw
             rawDefaults = opened.defaults
@@ -156,18 +180,40 @@ final class EditSession {
             return
         }
 
-        recipe = loaded
         savedRecipe = loaded
-        if loaded.usesAppleToneMap { loadAppleToneMap() }
-        if loaded.usesPeopleMasks { loadPeopleMasks() }
         // A film photo from before film looks had a develop exposure (shot before
         // 2026-11-14) developed its RAW ~1.9 EV dark. Develop it like every film photo now,
         // from the RAW at the fixed exposure; it opens as an unsaved change, so Save keeps it.
         recipe = loaded.withFilmDevelopExposure(for: shot)
+        if recipe.usesAppleToneMap { loadAppleToneMap() }
+        if recipe.usesPeopleMasks { loadPeopleMasks() }
         Diag.log(.editor, "editor open \(shot.id.uuidString.prefix(8)) (\(shot.kind.rawValue)\(hasRAW ? "" : ", no RAW")): "
                  + recipe.developSummary + (recipe != loaded ? " (settled from: \(loaded.developSummary))" : ""))
         isLoading = false
+        if wantsHistogram { scheduleHistogram(immediate: true) }
         Task { await renderLookThumbnails() }
+    }
+
+    /// Computes the edited photo's histogram off the main thread on a dedicated CIContext
+    /// (debounced during rapid drags so slider/curve responsiveness stays at 60 fps).
+    func scheduleHistogram(immediate: Bool = false) {
+        histogramTask?.cancel()
+        guard !isLoading, let edited = editedPreview() else { return }
+        histogramGeneration &+= 1
+        let gen = histogramGeneration
+        let box = CIImageBox(image: edited)
+        histogramTask = Task {
+            if !immediate {
+                try? await Task.sleep(for: .milliseconds(90))
+                guard !Task.isCancelled else { return }
+            }
+            let h = await Task.detached(priority: .utility) { () -> Histogram in
+                Histogram.compute(from: box.image, context: Self.histogramContext,
+                                  colorSpace: EditPipeline.displayColorSpace, bins: 64, maxSide: 144)
+            }.value
+            guard !Task.isCancelled, self.histogramGeneration == gen else { return }
+            self.histogram = h
+        }
     }
 
     /// The photo, downsampled to `maxPixels` on its long side and baked into memory once so
@@ -363,8 +409,8 @@ final class EditSession {
                 r.crop = CGRect(x: 0, y: 0, width: 1, height: 1)
                 look.apply(&r)
                 let img = EditPipeline.apply(r, to: small, developedFromRAW: false)
-                if let cg = EditPipeline.context.createCGImage(img, from: img.extent, format: .RGBA8,
-                                                               colorSpace: EditPipeline.displayColorSpace) {
+                if let cg = Self.thumbnailContext.createCGImage(img, from: img.extent, format: .RGBA8,
+                                                                colorSpace: EditPipeline.displayColorSpace) {
                     result[look.id] = UIImage(cgImage: cg)
                 }
             }
@@ -506,4 +552,9 @@ private struct RAWBox: @unchecked Sendable {
     let raw: CIRAWFilter
     let defaults: RAWDefaults
     let size: CGSize
+}
+
+/// Passes an immutable CIImage graph to a detached histogram task.
+private struct CIImageBox: @unchecked Sendable {
+    let image: CIImage
 }

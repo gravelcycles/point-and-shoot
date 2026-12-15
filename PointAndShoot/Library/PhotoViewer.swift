@@ -770,7 +770,7 @@ struct PhotoViewer: View {
                 .multilineTextAlignment(.center)
             if !b.undoTrash.isEmpty {
                 Button("Undo") {
-                    store.restore(b.undoTrash)
+                    store.restoreAsync(b.undoTrash)
                     if let first = b.undoTrash.first { selectedID = first.uuidString }
                     withAnimation { banner = nil }
                 }
@@ -791,8 +791,11 @@ struct PhotoViewer: View {
 
     private func trash(_ id: UUID) {
         Haptics.impact(.light)
-        store.moveToTrash([id])
-        show(Banner(text: "Moved to Trash", undoTrash: [id]), seconds: 4)
+        // Remove from the roll immediately so the user can keep swiping/working;
+        // post "Deleted" once the background trash write completes.
+        store.moveToTrashAsync([id]) {
+            show(Banner(text: "Deleted", undoTrash: [id]), seconds: 4)
+        }
     }
 
     private func pasteGrade() {

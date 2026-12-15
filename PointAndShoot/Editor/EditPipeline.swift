@@ -81,7 +81,9 @@ enum EditPipeline {
     /// recovery shoulder or the sky's own exposure.
     static func rawExposureSplit(_ r: EditRecipe) -> (develop: Double, after: Double) {
         let filmDevelop = r.film != nil && !r.printsAppleRender ? r.rawFilmExposure ?? 0 : 0
-        let total = r.exposure / 50 + filmDevelop
+        // Experimental Look → Edit: user exposure applies after the film look, not in the RAW develop.
+        let userEV = (r.film != nil && r.editOrder == .afterFilter) ? 0 : r.exposure / 50
+        let total = userEV + filmDevelop
         let headroom = r.recoversHighlights && !r.printsAppleRender ? recoveryHeadroom : 0
         let develop = min(max(total - headroom, -rawExposureLimit), rawExposureLimit)
         return (develop, total - develop)
@@ -94,8 +96,14 @@ enum EditPipeline {
         let appleBias = r.printsAppleRender ? appleToneExposure(properties: raw.properties) : 0
         raw.exposure = Float(min(max(rawExposureSplit(r).develop + appleBias, -rawExposureLimit), rawExposureLimit))
         raw.shadowBias = shadowBias(defaults: d, recipe: r)
-        raw.neutralTemperature = max(2000, min(50000, d.temperature + Float(r.warmth) * 40))
-        raw.neutralTint = max(-150, min(150, d.tint + Float(r.tint) * 1.2))
+        // In Look → Edit, user white balance applies after the film look.
+        if r.film != nil && r.editOrder == .afterFilter {
+            raw.neutralTemperature = d.temperature
+            raw.neutralTint = d.tint
+        } else {
+            raw.neutralTemperature = max(2000, min(50000, d.temperature + Float(r.warmth) * 40))
+            raw.neutralTint = max(-150, min(150, d.tint + Float(r.tint) * 1.2))
+        }
         if raw.isLuminanceNoiseReductionSupported { raw.luminanceNoiseReductionAmount = Float(r.rawNoiseReduction / 100) }
         if r.printsAppleRender {
             // Classic Apple Tone: Apple's own rendering (the recipe's local tone mapping and tone
@@ -314,6 +322,14 @@ enum EditPipeline {
         // Radii are relative to image size so preview and export look the same.
         let unit = max(bounds.width, bounds.height) / 1000
 
+        // Experimental Edit → Look / Look → Edit pipeline ordering (film looks only).
+        // Default (`editOrder == nil`) runs the carefully-tuned hybrid pipeline below unchanged.
+        if let order = r.editOrder, let film = r.film {
+            return applyOrdered(order, recipe: r, film: film, to: image, base: base, framed: framed,
+                                developedFromRAW: developedFromRAW, applyCrop: applyCrop,
+                                animateGrain: animateGrain, people: people, unit: unit, bounds: bounds)
+        }
+
         // RAW: the develop took the exposure, up to `rawExposureLimit`; the rest goes here.
         let exposure = developedFromRAW ? rawExposureSplit(r).after : r.exposure / 50
         if exposure != 0 && r.film == nil {
@@ -484,6 +500,194 @@ enum EditPipeline {
             image = addPlainGrain(image, grain: r.grain, size: r.grainSizeValue / 100, unit: unit, animate: animateGrain)
         }
 
+        return image.cropped(to: bounds)
+    }
+
+    /// Experimental pipeline ordering for film looks:
+    /// - `.beforeFilter` (Edit → Look): apply user tone/color adjustments to the RAW before
+    ///   printing through the film stock's neutral LUTs, halation, and grain.
+    /// - `.afterFilter` (Look → Edit): render the clean RAW through the film stock first, then
+    ///   apply every user edit (exposure, WB, tone, curve, mixer, saturation) on top.
+    private static func applyOrdered(_ order: EditOrder, recipe r: EditRecipe, film: FilmRecipe,
+                                     to input: CIImage, base: CIImage, framed: CIImage,
+                                     developedFromRAW: Bool, applyCrop: Bool, animateGrain: Bool,
+                                     people: PeopleMask.Images?, unit: CGFloat, bounds: CGRect) -> CIImage {
+        var image = input
+        let sceneLight = developedFromRAW && !r.printsAppleRender
+        let lights = !animateGrain && r.usesPeopleMasks
+        let framedPeople = lights ? people.map { PeopleMask.framed($0, base: base.extent, recipe: r, applyCrop: applyCrop) } : nil
+        let ownSky = framedPeople?.sky != nil
+
+        // Neutral film controls: keep film-native controls (crossover, recovery, Film tool),
+        // while contrast/highlights/shadows/saturation act explicitly before or after the filter.
+        let engine = film.renderEngine
+        let neutralFilmControls = FilmControls(
+            contrast: 0, saturation: 0,
+            crossover: film.crossover / 100,
+            highlights: 0, shadows: 0,
+            subtractiveSaturation: engine >= 3, strongTone: engine >= 4,
+            toneRegions: engine >= 5,
+            pivot: engine >= 5 ? FilmControls.pivotStops(r.contrastPivotValue) : 0,
+            recovery: r.highlightRecoveryValue / 100
+        ).withFilmTool(film)
+
+        var fs = FilmPipeline.Settings()
+        fs.stockID = film.stock ?? FilmStock.printLook.id
+        fs.tuning = FilmStock.resolved(for: r)
+        fs.source = sceneLight ? .sceneLinear : .displayReferred
+        fs.engine = engine
+        fs.halation = film.halation / 50
+        fs.grain = r.grain / 50
+        fs.grainSize = r.grainSizeValue / 100
+        fs.grainColor = (film.grainColor ?? 0) / 100
+        fs.pixelGrain = film.pixelGrain ?? false
+        fs.halationSize = r.filmHalationSize / 100
+        fs.halationColor = (film.halationColor ?? 0) / 100
+        fs.controls = neutralFilmControls
+        fs.animateGrain = animateGrain
+
+        func applyUserToneAndColor(_ img: CIImage, applyExposureAndWB: Bool, applySkyExposure: Bool) -> CIImage {
+            var x = img
+            if applyExposureAndWB {
+                let ev = r.exposure / 50
+                if ev != 0 {
+                    x = x.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: ev])
+                }
+                if r.warmth != 0 || r.tint != 0 {
+                    x = x.applyingFilter("CITemperatureAndTint", parameters: [
+                        "inputNeutral": CIVector(x: 6500, y: 0),
+                        "inputTargetNeutral": CIVector(x: 6500 + r.warmth * 32, y: r.tint),
+                    ])
+                }
+            }
+            if r.highlights < 0 || r.shadows > 0 {
+                x = x.applyingFilter("CIHighlightShadowAdjust", parameters: [
+                    "inputHighlightAmount": 1 + min(0, r.highlights) / 100 * 0.85,
+                    "inputShadowAmount": max(0, r.shadows) / 100 * 0.9,
+                    "inputRadius": 12 * unit,
+                ])
+            }
+            let points = curvePoints(r)
+            if points != identityCurve {
+                x = x
+                    .applyingFilter("CILinearToSRGBToneCurve")
+                    .applyingFilter("CIToneCurve", parameters: [
+                        "inputPoint0": CIVector(x: points[0].x, y: points[0].y),
+                        "inputPoint1": CIVector(x: points[1].x, y: points[1].y),
+                        "inputPoint2": CIVector(x: points[2].x, y: points[2].y),
+                        "inputPoint3": CIVector(x: points[3].x, y: points[3].y),
+                        "inputPoint4": CIVector(x: points[4].x, y: points[4].y),
+                    ])
+                    .applyingFilter("CISRGBToneCurveToLinear")
+            }
+            x = ExtraGrades.dehaze(x, amount: r.dehazeValue / 100, unit: unit)
+            let skyEV = applySkyExposure ? r.skyExposureValue / 50 : 0
+            if skyEV != 0 || r.skySaturationValue != 0 {
+                x = ExtraGrades.adjust(x, mask: ExtraGrades.skyMask(x, unit: unit),
+                                       exposure: skyEV, saturation: r.skySaturationValue / 100)
+            }
+            if r.subjectExposureValue != 0 || r.subjectSaturationValue != 0,
+               let mask = ExtraGrades.subjectMask(source: base, framed: framed,
+                                                  key: "\(r.crop)|\(r.quarterTurns)|\(r.flipped)|\(r.straighten)|\(applyCrop)") {
+                x = ExtraGrades.adjust(x, mask: mask,
+                                       exposure: r.subjectExposureValue / 50, saturation: r.subjectSaturationValue / 100)
+            }
+            if let mixer = r.mixer, mixer.contains(where: { $0 != 0 }) {
+                x = x.applyingFilter("CIColorCubeWithColorSpace", parameters: [
+                    "inputCubeDimension": ColorMixer.size,
+                    "inputCubeData": ColorMixer.cube(for: mixer),
+                    "inputColorSpace": ColorMixer.colorSpace,
+                ])
+            }
+            if r.vibrance != 0 {
+                x = x.applyingFilter("CIVibrance", parameters: ["inputAmount": r.vibrance / 100])
+            }
+            if !r.mono && r.saturation != 0 {
+                x = x.applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 1 + r.saturation / 100])
+            }
+            x = ExtraGrades.applyGrade(x, r.gradeParams)
+            if r.structure != 0 {
+                x = x.applyingFilter("CIUnsharpMask", parameters: [
+                    kCIInputRadiusKey: 22 * unit,
+                    kCIInputIntensityKey: r.structure / 100 * 0.9,
+                ])
+            }
+            return x
+        }
+
+        func applyMono(_ img: CIImage) -> CIImage {
+            guard r.mono else { return img }
+            let tone = r.filmStock.map { $0.monoTone.map { CGFloat($0) } } ?? [1, 1, 1]
+            return img.applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: 0.34 * tone[0], y: 0.56 * tone[0], z: 0.10 * tone[0], w: 0),
+                "inputGVector": CIVector(x: 0.34 * tone[1], y: 0.56 * tone[1], z: 0.10 * tone[1], w: 0),
+                "inputBVector": CIVector(x: 0.34 * tone[2], y: 0.56 * tone[2], z: 0.10 * tone[2], w: 0),
+                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+                "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+            ])
+        }
+
+        switch order {
+        case .beforeFilter:
+            // Exposure + WB already in RAW develop (or apply on non-RAW source).
+            let residualEV = developedFromRAW ? rawExposureSplit(r).after : r.exposure / 50
+            if !developedFromRAW && (r.warmth != 0 || r.tint != 0) {
+                image = image.applyingFilter("CITemperatureAndTint", parameters: [
+                    "inputNeutral": CIVector(x: 6500, y: 0),
+                    "inputTargetNeutral": CIVector(x: 6500 + r.warmth * 32, y: r.tint),
+                ])
+            }
+            if r.localToneValue > 0 && !animateGrain {
+                image = ExtraGrades.localTone(image, amount: r.localToneValue / 100, sceneLinear: sceneLight, unit: unit)
+            }
+            fs.exposure = residualEV
+            let needsSky = r.skyExposureValue != 0 || (lights && r.foregroundExposureValue != 0 && !ownSky)
+            let skyMask = needsSky ? filmSkyMask(image, settings: fs, unit: unit) : nil
+            if let skyMask, r.skyExposureValue != 0 {
+                image = ExtraGrades.adjust(image, mask: skyMask, exposure: r.skyExposureValue / 50, saturation: 0)
+            }
+            if lights {
+                image = PeopleMask.apply(image, recipe: r, people: framedPeople, sky: skyMask, unit: unit)
+            }
+            // Apply all user tone/color edits to the RAW BEFORE printing through the film look.
+            if !r.recoversHighlights && residualEV != 0 {
+                image = image.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: residualEV])
+                fs.exposure = 0
+            }
+            image = applyUserToneAndColor(image, applyExposureAndWB: false, applySkyExposure: false)
+            image = FilmPipeline.apply(image, settings: fs, unit: unit)
+            image = applyMono(image)
+
+        case .afterFilter:
+            if r.localToneValue > 0 && !animateGrain {
+                image = ExtraGrades.localTone(image, amount: r.localToneValue / 100, sceneLinear: sceneLight, unit: unit)
+            }
+            // Run the clean film look first (with only film develop exposure / headroom).
+            fs.exposure = developedFromRAW ? rawExposureSplit(r).after : 0
+            image = FilmPipeline.apply(image, settings: fs, unit: unit)
+            // Now apply ALL user edits on top of the film print.
+            if lights {
+                let sky = r.foregroundExposureValue != 0 && !ownSky ? ExtraGrades.skyMask(image, unit: unit) : nil
+                image = PeopleMask.apply(image, recipe: r, people: framedPeople, sky: sky, unit: unit)
+            }
+            image = applyUserToneAndColor(image, applyExposureAndWB: true, applySkyExposure: true)
+            image = applyMono(image)
+        }
+
+        if r.sharpen > 0 {
+            image = image.applyingFilter("CISharpenLuminance", parameters: [
+                kCIInputSharpnessKey: r.sharpen / 100 * 0.9,
+                kCIInputRadiusKey: max(1, 0.6 * unit),
+            ])
+        }
+        if r.vignette != 0 {
+            image = image.applyingFilter("CIVignetteEffect", parameters: [
+                kCIInputCenterKey: CIVector(x: bounds.midX, y: bounds.midY),
+                kCIInputRadiusKey: 0.62 * hypot(bounds.width, bounds.height) / 2,
+                kCIInputIntensityKey: r.vignette / 100 * 0.9,
+                "inputFalloff": 0.7,
+            ])
+        }
         return image.cropped(to: bounds)
     }
 
