@@ -704,7 +704,7 @@ struct PhotoViewer: View {
             }
             .padding(.horizontal, 20)
             Filmstrip(store: store, selectedID: $selectedID)
-                .frame(height: 50)
+                .frame(height: 54)
         }
         .padding(.bottom, 6)
         .padding(.top, 30)
@@ -893,34 +893,140 @@ struct ShareItem: Identifiable {
 
 // MARK: - Filmstrip
 
-/// Every shot in a strip under the photo; the current one outlined. Tap to jump.
+/// Chromagraph / Photos-style bottom filmstrip scrubber:
+/// - The active photo sits centered in the strip with breathing space on both sides at rest.
+/// - Swiping or flicking the strip directly scrubs through the roll in real time (collapsing
+///   to a uniform ribbon so layout pitch stays constant with zero jitter), flipping the main
+///   photo immediately with a crisp haptic tick per frame and snapping cleanly on release.
+/// - Swiping the main photo above smoothly glides the strip to keep the active frame centered,
+///   and tapping any thumbnail jumps straight to it.
 struct Filmstrip: View {
     let store: ShotStore
     @Binding var selectedID: String?
 
+    @State private var stripID: String?
+    /// True while the user is actively dragging or flicking the filmstrip itself.
+    @State private var isScrubbing = false
+    /// Suppresses strip → pager feedback while the strip animates to match a pager swipe or tap.
+    @State private var syncingFromPager = false
+    @State private var syncGeneration = 0
+
+    init(store: ShotStore, selectedID: Binding<String?>) {
+        self.store = store
+        self._selectedID = selectedID
+        self._stripID = State(initialValue: selectedID.wrappedValue)
+    }
+
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 3) {
+        GeometryReader { geo in
+            let sideInset = max(0, (geo.size.width - 44) / 2)
+            let scroll = ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 2) {
                     // Oldest on the left, newest on the right, like the pager above.
                     ForEach(store.orderedShots) { shot in
                         let id = shot.id.uuidString
-                        FilmstripCell(shot: shot, store: store, isSelected: id == selectedID) {
+                        let active = id == (isScrubbing ? (stripID ?? selectedID) : selectedID)
+                        FilmstripCell(shot: shot, store: store, isSelected: active, isScrubbing: isScrubbing) {
                             Haptics.selectionChanged()
+                            syncToStrip(id, animated: true)
                             selectedID = id
                         }
                         .equatable()
                         .id(id)
+                        .scrollTransition(.interactive, axis: .horizontal) { content, phase in
+                            content
+                                .opacity(1 - abs(phase.value) * 0.42)
+                                .scaleEffect(y: 1 - abs(phase.value) * 0.08)
+                        }
                     }
                 }
-                .padding(.horizontal, 16)
+                .frame(height: 54)
+                .scrollTargetLayout()
             }
+            .scrollClipDisabled()
+            .safeAreaPadding(.horizontal, sideInset)
             .defaultScrollAnchor(.trailing)
-            .onAppear { if let selectedID { proxy.scrollTo(selectedID, anchor: .center) } }
-            .onChange(of: selectedID) { _, id in
-                guard let id else { return }
-                withAnimation(.snappy(duration: 0.2)) { proxy.scrollTo(id, anchor: .center) }
+            .scrollTargetBehavior(.viewAligned)
+            .scrollPosition(id: $stripID, anchor: .center)
+
+            Group {
+                if #available(iOS 18.0, *) {
+                    scroll.onScrollPhaseChange { _, phase in
+                        switch phase {
+                        case .interacting, .decelerating:
+                            syncingFromPager = false
+                            if !isScrubbing {
+                                withAnimation(.snappy(duration: 0.16)) { isScrubbing = true }
+                            }
+                        case .animating, .tracking:
+                            break
+                        case .idle:
+                            syncingFromPager = false
+                            if isScrubbing {
+                                withAnimation(.snappy(duration: 0.22)) { isScrubbing = false }
+                            }
+                            if let id = stripID, id != selectedID {
+                                selectWithoutSlide(id)
+                            }
+                        @unknown default:
+                            break
+                        }
+                    }
+                } else {
+                    scroll.simultaneousGesture(
+                        DragGesture(minimumDistance: 2)
+                            .onChanged { _ in
+                                syncingFromPager = false
+                                if !isScrubbing {
+                                    withAnimation(.snappy(duration: 0.16)) { isScrubbing = true }
+                                }
+                            }
+                            .onEnded { _ in
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                    withAnimation(.snappy(duration: 0.22)) { isScrubbing = false }
+                                }
+                            }
+                    )
+                }
             }
+            .onAppear {
+                if let id = selectedID, stripID != id {
+                    stripID = id
+                }
+            }
+            .onChange(of: stripID) { _, id in
+                guard let id, !syncingFromPager, isScrubbing else { return }
+                if id != selectedID {
+                    Haptics.selectionChanged()
+                    selectWithoutSlide(id)
+                }
+            }
+            .onChange(of: selectedID) { _, id in
+                guard let id, !isScrubbing, stripID != id else { return }
+                syncToStrip(id, animated: true)
+            }
+        }
+    }
+
+    /// Jumps the main pager directly to the scrubbed photo with no slow slide animation,
+    /// matching Photos / Chromagraph's crisp frame-by-frame scrub feel.
+    private func selectWithoutSlide(_ id: String) {
+        var t = Transaction()
+        t.disablesAnimations = true
+        withTransaction(t) { selectedID = id }
+    }
+
+    private func syncToStrip(_ id: String, animated: Bool) {
+        syncingFromPager = true
+        syncGeneration &+= 1
+        let gen = syncGeneration
+        if animated {
+            withAnimation(.snappy(duration: 0.24)) { stripID = id }
+        } else {
+            stripID = id
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            if syncGeneration == gen { syncingFromPager = false }
         }
     }
 }
@@ -929,22 +1035,30 @@ private struct FilmstripCell: View, Equatable {
     let shot: Shot
     let store: ShotStore
     let isSelected: Bool
+    let isScrubbing: Bool
     let onTap: () -> Void
 
     static func == (lhs: FilmstripCell, rhs: FilmstripCell) -> Bool {
         lhs.shot.id == rhs.shot.id
             && lhs.shot.revision == rhs.shot.revision
             && lhs.isSelected == rhs.isSelected
+            && lhs.isScrubbing == rhs.isScrubbing
     }
 
     var body: some View {
+        let expanded = isSelected && !isScrubbing
         ShotThumbnail(shot: shot, store: store)
-            .frame(width: isSelected ? 50 : 36, height: 46)
+            .frame(width: expanded ? 44 : 28, height: isSelected ? 46 : 40)
             .clipped()
-            .overlay(RoundedRectangle(cornerRadius: 3)
-                .stroke(Color.white, lineWidth: isSelected ? 2 : 0))
-            .clipShape(RoundedRectangle(cornerRadius: 3))
-            .animation(.snappy(duration: 0.2), value: isSelected)
+            .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .stroke(Color.white, lineWidth: isSelected ? 1.8 : 0))
+            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .scaleEffect(isSelected && isScrubbing ? 1.12 : 1.0)
+            .shadow(color: isSelected ? .black.opacity(0.45) : .clear, radius: 4, y: 1)
+            .padding(.horizontal, expanded ? 8 : 0)
+            .zIndex(isSelected ? 2 : 0)
+            .animation(.snappy(duration: 0.2), value: expanded)
+            .animation(.snappy(duration: 0.14), value: isSelected)
             .contentShape(Rectangle())
             .onTapGesture(perform: onTap)
             .accessibilityIdentifier("viewer.filmstrip.cell")
