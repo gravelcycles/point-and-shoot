@@ -494,10 +494,13 @@ final class LibraryFlowTests: XCTestCase {
         XCTAssertTrue(canvas.waitForExistence(timeout: 3), "no curve canvas")
         XCTAssertTrue(screen.contains(canvas.frame), "curve canvas off screen: \(canvas.frame)")
 
-        // Drag on the curve canvas to add & lift a midpoint.
+        // Drag on the curve canvas to add & lift a midpoint, then tap that same point to remove it.
         canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
             .press(forDuration: 0.05, thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)))
         XCTAssertTrue(app.buttons["editor.curve.reset"].waitForExistence(timeout: 3), "dragging curve didn't show Reset")
+        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).tap()
+        let resetGone = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: app.buttons["editor.curve.reset"])
+        wait(for: [resetGone], timeout: 3)
 
         // Switch to Parametric 2x2 sliders and confirm all four fit on screen.
         app.buttons["editor.curve.parametric"].tap()

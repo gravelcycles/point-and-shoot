@@ -41,7 +41,7 @@ enum EditorHelp {
         "curveLights": Entry(text: "Tone curve, the upper midtones (around 60%): skin, bright walls, daylight foliage."),
         "curveDarks": Entry(text: "Tone curve, the lower midtones (around 40%): shaded faces, interiors."),
         "curveShadows": Entry(text: "Tone curve, the darkest quarter (around 15%), just above black."),
-        "toneCurve": Entry(text: "Lightroom-style point curve for RGB and individual Red, Green and Blue channels, over a live histogram with clipping triangles. Tap or drag anywhere to add and move points; double-tap a point to delete it or reset an endpoint. Switch to the slider icon for the four parametric tone regions."),
+        "toneCurve": Entry(text: "Lightroom-style point curve for RGB and Red, Green and Blue channels over a live clipping histogram. Tap the curve to add a point, drag any point to adjust, and tap an existing point to remove it (or reset a moved endpoint). Switch to the slider icon for the four parametric regions."),
         "peopleExposure": Entry(
             text: "Brightens or darkens the people in the photo, in stops (±2): the whole person, clothes and hair too, faces a touch more, with a little extra colour as they lift. It keeps the darkest parts deep and the brightest from clipping; the background and sky stay put.",
             film: "Gives the people more or less light before the film sees it, in stops (±2): the whole person, faces a touch more, with a little extra colour as they lift. It keeps the darkest parts deep, and the film prints the rest with its own curve and colour, so they look as if they caught more light; the background and sky stay put."),

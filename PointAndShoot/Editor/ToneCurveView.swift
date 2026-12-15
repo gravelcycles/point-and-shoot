@@ -18,10 +18,9 @@ struct ToneCurveView: View {
     @State private var mode: Mode = .channel(.rgb)
     @State private var selectedIndex: Int? = nil
     @State private var activeIndex: Int? = nil
+    @State private var startedOnExistingPoint = false
     @State private var dragPushedUndo = false
     @State private var dragStartPoint: CGPoint? = nil
-    @State private var lastTapTime: Date = .distantPast
-    @State private var lastTapIndex: Int? = nil
     @State private var snapTick = 0
 
     private var activeChannel: ToneCurveChannel? {
@@ -289,9 +288,11 @@ struct ToneCurveView: View {
                                 if d < bestDist { bestDist = d; bestIdx = i }
                             }
                             if let hit = bestIdx {
+                                startedOnExistingPoint = true
                                 activeIndex = hit
                                 selectedIndex = hit
                             } else {
+                                startedOnExistingPoint = false
                                 // Tap near the curve pins cleanly onto the spline without jumping;
                                 // tapping further away pulls the curve straight to the finger.
                                 let curveY = ToneCurveMath.Spline(points: pts).evaluate(normX)
@@ -309,8 +310,9 @@ struct ToneCurveView: View {
                         }
 
                         guard let idx = activeIndex else { return }
-                        // Push undo once the finger moves past a tiny tap deadband.
-                        if !dragPushedUndo, let start = dragStartPoint, hypot(loc.x - start.x, loc.y - start.y) > 3 {
+                        // Push undo once the finger moves past a tap deadband (so a tap on an
+                        // existing point removes it cleanly instead of nudging it).
+                        if !dragPushedUndo, let start = dragStartPoint, hypot(loc.x - start.x, loc.y - start.y) > 5 {
                             onBegin()
                             dragPushedUndo = true
                         }
@@ -328,27 +330,22 @@ struct ToneCurveView: View {
                     .onEnded { _ in
                         defer {
                             activeIndex = nil
+                            startedOnExistingPoint = false
                             dragPushedUndo = false
                             dragStartPoint = nil
                         }
-                        // Quick double-tap deletes an interior point or resets an endpoint.
-                        if !dragPushedUndo, let idx = selectedIndex {
-                            let now = Date()
-                            if lastTapIndex == idx, now.timeIntervalSince(lastTapTime) < 0.32 {
+                        // Single tap on an existing point (without dragging) removes an interior
+                        // point, or resets a moved endpoint back to its default corner.
+                        if startedOnExistingPoint, !dragPushedUndo, let idx = activeIndex {
+                            let currentPts = recipe.pointCurve(for: channel)
+                            guard currentPts.indices.contains(idx) else { return }
+                            let updated = ToneCurveMath.removeOrReset(at: idx, in: currentPts)
+                            if updated != currentPts {
                                 onBegin()
-                                let currentPts = recipe.pointCurve(for: channel)
-                                let updated = ToneCurveMath.removeOrReset(at: idx, in: currentPts)
                                 recipe.setPointCurve(updated, for: channel)
                                 if idx > 0 && idx < currentPts.count - 1 { selectedIndex = nil }
-                                lastTapIndex = nil
-                                lastTapTime = .distantPast
                                 snapTick += 1
-                                return
                             }
-                            lastTapIndex = idx
-                            lastTapTime = now
-                        } else {
-                            lastTapIndex = nil
                         }
                     }
             )
