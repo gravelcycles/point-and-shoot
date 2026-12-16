@@ -64,12 +64,12 @@ struct LevelOverlay: View {
                 Rectangle().frame(width: 22, height: 1.5)
                 Rectangle().frame(width: 22, height: 1.5)
             }
-            .foregroundStyle(level ? Color.yellow : Color.white.opacity(0.75))
+            .foregroundStyle(level ? Color.tan : Color.white.opacity(0.75))
             .rotationEffect(.degrees(motion.bucket))
             // World horizon
             Rectangle()
                 .frame(width: level ? 124 : 72, height: 1.5)
-                .foregroundStyle(level ? Color.yellow : Color.white.opacity(0.75))
+                .foregroundStyle(level ? Color.tan : Color.white.opacity(0.75))
                 .rotationEffect(.radians(motion.angle))
         }
         .animation(.easeOut(duration: 0.15), value: level)
@@ -241,7 +241,7 @@ struct ExposureMeter: View {
                 GeometryReader { geo in
                     let x = geo.size.width / 2 + clamped / 3 * (geo.size.width / 2 - geo.size.width / 14)
                     Triangle()
-                        .fill(abs(offset) < 0.34 ? Color.yellow : Color.white)
+                        .fill(abs(offset) < 0.34 ? Color.tan : Color.white)
                         .frame(width: 7, height: 5)
                         .position(x: x, y: -3)
                 }
@@ -276,17 +276,17 @@ struct ExposureDragIndicator: View {
         let fraction = CGFloat((ev + 3) / 6)
         VStack(spacing: 6) {
             ZStack {
-                Capsule().fill(Color.yellow.opacity(0.5)).frame(width: 1.5, height: 120)
+                Capsule().fill(Color.tan.opacity(0.5)).frame(width: 1.5, height: 120)
                 Image(systemName: "sun.max.fill")
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(.yellow)
+                    .foregroundStyle(Color.tan)
                     .offset(y: 60 - fraction * 120)
             }
             .frame(height: 130)
             Text(Stops.evLabel(ev))
                 .font(.system(size: 12, weight: .bold, design: .rounded))
                 .monospacedDigit()
-                .foregroundStyle(.yellow)
+                .foregroundStyle(Color.tan)
                 .shadow(radius: 3)
         }
         .animation(.interactiveSpring(response: 0.2), value: ev)
@@ -300,14 +300,14 @@ struct FocusReticle: View {
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: 3)
-                .stroke(Color.yellow, lineWidth: 1.2)
+                .stroke(Color.tan, lineWidth: 1.2)
                 .frame(width: 72, height: 72)
             if locked {
                 Text("AE/AF LOCK")
                     .font(.system(size: 10, weight: .bold))
                     .foregroundStyle(.black)
                     .padding(.horizontal, 6).padding(.vertical, 2)
-                    .background(Color.yellow, in: Capsule())
+                    .background(Color.tan, in: Capsule())
                     .offset(y: -52)
             }
         }

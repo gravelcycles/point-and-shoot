@@ -77,6 +77,7 @@ enum EditorHelp {
         "mixerBands": Entry(text: "Pick a colour family (red, orange, yellow, green, aqua, blue, purple, magenta), then change just that family. A dot marks the bands you've changed. Greys are never touched."),
         "mixerChannel": Entry(text: "Which of the band's sliders to show: Hue shifts the colour toward its neighbours (up to 40°), Saturation makes it richer or greyer, Luminance lighter or darker. Each band keeps all three."),
         "crossover": Entry(text: "The look's own colour split between highlights and shadows (warm over cool, for most), strongest in the midtones and gone at black and white. −100 removes it, +100 doubles it."),
+        "gradeZone": Entry(text: "Pick which tone range to tint: Shadows (darks), Midtones (most of the frame), or Highlights (brights). Each keeps its own hue and strength."),
         "gradeShadowHue": Entry(text: "The colour of the shadows' tint, as a hue: 0° red, 60° yellow, 120° green, 180° cyan, 240° blue, 300° magenta. Shadows Tint sets how much."),
         "gradeShadowAmount": Entry(text: "How strong the shadows' tint is. It changes colour, not brightness, and fades out toward the midtones."),
         "gradeMidHue": Entry(text: "The colour of the midtones' tint, as a hue."),
@@ -149,14 +150,14 @@ enum EditorHelp {
             return "Crossover belongs to the look: the stock's own split between highlight and shadow colour. Printer Lights (Film tool) shift the whole print warmer or cooler on top."
         case "mixer":
             return "Each band changes one family of colours, and greys are never touched. In B&W, Luminance works like a coloured filter: darken Blue for dramatic skies, lighten Orange for brighter skin."
-        case "gradeShadows", "gradeMids", "gradeHighlights":
-            return "Each tint adds a colour to its part of the tone scale without changing brightness. Classic pairs: teal shadows (≈190°) with orange highlights (≈40°), or warm shadows with cool highlights. They apply after the look, so keep them low on looks that already have a cast."
+        case "gradeShadows", "gradeMids", "gradeHighlights", "tinting":
+            return "Each zone adds a colour tint without shifting brightness. Classic pairs: teal shadows (≈190°) with warm highlights (≈40°). They apply after the look, so keep them subtle on looks that already have a cast."
         case "grain":
             return isFilm
-                ? "Grain sets the strength, Grain Size the size; bigger grain also reads stronger, so lower Grain a little as you raise Grain Size. Pixel Size Grain swaps the film grain for crisp one-pixel noise."
+                ? "Grain sets the strength and Grain Size the size; bigger grain also reads stronger. Tap + More for Pixel Size Grain, or Film → Silver for Grain Colour."
                 : "Grain sets the strength, Grain Size the size."
         case "halation":
-            return "Halation here sets how strong the glow is; the Film tool's Halation tab sets its size and colour."
+            return "Strength sets how bright the glow is around lights. Shape its spread and colour in Film → Halation (+ More)."
         case "detail":
             return "Structure works on mid-size texture, Sharpening on the finest edges. Structure for character, Sharpening sparingly at the end."
         case "dehaze":

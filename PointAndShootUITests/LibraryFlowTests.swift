@@ -216,28 +216,46 @@ final class LibraryFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["viewer.edit"].waitForExistence(timeout: 6), "✓ didn't close the editor")
     }
 
-    /// Tone → Light holds People and Foreground (the owner: "lift the faces and maybe, the
-    /// foreground overall"); each slider edits, the ⓘ card explains them, and Sky is next to it.
-    func testToneLightTabHasPeopleAndForeground() {
+    /// Tone keeps Sky without Light or Whites/Blacks; Film tool shows on film looks with
+    /// Printer Lights; + More opens only for the current tool and auto-closes on panel switch.
+    func testFilmToolAndAutoClosingMoreAndRemovedToneTabs() {
         openViewer()
         app.buttons["viewer.edit"].tap()
-        XCTAssertTrue(app.buttons["editor.tool.tone"].waitForExistence(timeout: 8))
-        Thread.sleep(forTimeInterval: 1.5)
+        let save = app.buttons["editor.save"]
+        XCTAssertTrue(save.waitForExistence(timeout: 8))
+        expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: save)
+        waitForExpectations(timeout: 10)
+        // Pick a film look so the Film tool unlocks its darkroom tabs.
+        let phromagraph = app.buttons["Phromagraph"]
+        XCTAssertTrue(phromagraph.waitForExistence(timeout: 3), "Phromagraph look missing")
+        phromagraph.tap()
+
+        // Tone has Sky, no Light, no Whites/Blacks, and no unnecessary + More toggle.
         app.buttons["editor.tool.tone"].tap()
-        let light = app.buttons["editor.sub.light"]
-        XCTAssertTrue(light.waitForExistence(timeout: 3), "Tone has no Light tab")
-        light.tap()
-        let people = app.descendants(matching: .any).matching(identifier: "editor.slider.peopleExposure").firstMatch
-        XCTAssertTrue(people.waitForExistence(timeout: 3), "Light shows no People slider")
-        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "editor.slider.foregroundExposure").firstMatch.exists,
-                      "Light shows no Foreground slider")
-        people.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
-            .press(forDuration: 0.05, thenDragTo: people.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.75)))
-        XCTAssertTrue(app.buttons["editor.undo"].isEnabled, "dragging People made no edit")
-        app.buttons["editor.info"].tap()
-        XCTAssertTrue(app.navigationBars["Light"].waitForExistence(timeout: 3), "no ⓘ card for Light")
-        app.buttons["Done"].firstMatch.tap()
-        XCTAssertTrue(app.buttons["editor.sub.sky"].exists, "the Sky tab is gone")
+        XCTAssertTrue(app.buttons["editor.sub.sky"].waitForExistence(timeout: 3), "the Sky tab is gone")
+        XCTAssertFalse(app.buttons["editor.sub.light"].exists, "Light tab should be removed")
+        XCTAssertFalse(app.buttons["editor.sub.whitesBlacks"].exists, "Whites/Blacks should be removed")
+        XCTAssertFalse(app.buttons["editor.advancedToggle"].exists, "Tone has no hidden advanced tabs")
+
+        // Film category is back with Printer Lights front and center.
+        let filmTool = app.buttons["editor.tool.film"]
+        XCTAssertTrue(filmTool.waitForExistence(timeout: 3), "Film tool missing on a film look")
+        filmTool.tap()
+        XCTAssertTrue(app.buttons["editor.sub.printer"].waitForExistence(timeout: 3), "Film has no Printer Lights tab")
+
+        // Color → + More reveals Tinting, and switching to Texture auto-collapses it back.
+        app.buttons["editor.tool.color"].tap()
+        XCTAssertFalse(app.buttons["editor.sub.tinting"].exists, "Tinting should start collapsed")
+        let more = app.buttons["editor.advancedToggle"]
+        XCTAssertTrue(more.waitForExistence(timeout: 3), "Color has no + More toggle")
+        more.tap()
+        XCTAssertTrue(app.buttons["editor.sub.tinting"].waitForExistence(timeout: 3), "+ More didn't reveal Tinting")
+
+        app.buttons["editor.tool.texture"].tap()
+        XCTAssertFalse(app.buttons["editor.sub.dehaze"].exists, "Switching panels should auto-collapse + More")
+        app.buttons["editor.tool.color"].tap()
+        XCTAssertFalse(app.buttons["editor.sub.tinting"].exists, "Returning to Color should stay collapsed")
+
         app.buttons["editor.save"].tap()
         XCTAssertTrue(app.buttons["viewer.edit"].waitForExistence(timeout: 6), "✓ didn't close the editor")
     }
@@ -443,20 +461,23 @@ final class LibraryFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["crop.reset"].waitForExistence(timeout: 3), "no Reset for the zoom-crop")
     }
 
-    /// Lightroom-style Tone Curve, editor histogram toggle, and experimental Edit → Look / Look → Edit
-    /// header pill all fit cleanly on screen without overlapping and edit the photo.
+    /// Studio Option B header, 5-tool bar, inline Advanced toggle, Lightroom-style Tone Curve,
+    /// and histogram toggle all fit cleanly on screen without overlapping and edit the photo.
     func testEditorToneCurveHistogramAndExperimentalOrderFitOnScreen() {
         openViewer()
         app.buttons["viewer.edit"].tap()
         XCTAssertTrue(app.buttons["editor.tool.tone"].waitForExistence(timeout: 8))
         Thread.sleep(forTimeInterval: 1.5)
 
-        // Pick a film look (Phromagraph) so the experimental Edit Order pill appears in the header.
+        // Pick a film look (Phromagraph) and confirm the Film tool appears on the bottom bar.
         let phromagraph = app.buttons["Phromagraph"]
-        if phromagraph.waitForExistence(timeout: 3) { phromagraph.tap() }
+        XCTAssertTrue(phromagraph.waitForExistence(timeout: 3), "Phromagraph look missing")
+        phromagraph.tap()
+        XCTAssertTrue(app.buttons["editor.tool.film"].waitForExistence(timeout: 3), "Film tool should appear on film looks")
 
         let screen = app.windows.firstMatch.frame
-        let headerIDs = ["editor.save", "editor.undo", "editor.editOrder", "editor.histogram.toggle", "editor.more"]
+        let headerIDs = ["editor.cancel", "editor.undo", "editor.histogram.toggle", "editor.more", "editor.save"]
+        XCTAssertFalse(app.buttons["editor.export"].exists, "Export button removed from editor header")
         let headerFrames = headerIDs.map { id -> CGRect in
             let el = app.buttons[id]
             XCTAssertTrue(el.waitForExistence(timeout: 3), "header button \(id) missing")
@@ -466,15 +487,6 @@ final class LibraryFlowTests: XCTestCase {
         for (a, b) in zip(headerFrames, headerFrames.dropFirst()) {
             XCTAssertLessThanOrEqual(a.maxX, b.minX + 1.0, "header buttons overlap: \(a) vs \(b)")
         }
-
-        // Cycle experimental pipeline order: Default -> Edit -> Look -> Look -> Edit -> Default.
-        let orderBtn = app.buttons["editor.editOrder"]
-        orderBtn.tap()
-        XCTAssertTrue(orderBtn.label.contains("Edit → Look"), "expected Edit → Look, got \(orderBtn.label)")
-        orderBtn.tap()
-        XCTAssertTrue(orderBtn.label.contains("Look → Edit"), "expected Look → Edit, got \(orderBtn.label)")
-        orderBtn.tap()
-        XCTAssertTrue(orderBtn.label.contains("Default"), "expected Default, got \(orderBtn.label)")
 
         // Toggle live histogram overlay.
         app.buttons["editor.histogram.toggle"].tap()

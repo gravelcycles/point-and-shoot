@@ -507,8 +507,8 @@ struct LensPicker: View {
                         .font(.system(size: 12, weight: .bold, design: .rounded))
                         .frame(width: 44, height: 44)
                         .background(Circle().fill(Color.black.opacity(0.5)))
-                        .overlay(Circle().stroke(Color.yellow, lineWidth: 1.2))
-                        .foregroundStyle(Color.yellow)
+                        .overlay(Circle().stroke(Color.tan, lineWidth: 1.2))
+                        .foregroundStyle(Color.tan)
                         .rotationEffect(rotation)
                 }
                 .buttonStyle(PressScaleStyle())
@@ -532,8 +532,8 @@ struct LensPicker: View {
                         .minimumScaleFactor(0.7)
                         .frame(width: selected ? 44 : 38, height: selected ? 44 : 38)
                         .background(Circle().fill(Color.black.opacity(0.5)))
-                        .overlay(Circle().stroke(selected ? Color.yellow : Color.white.opacity(0.15), lineWidth: 1.2))
-                        .foregroundStyle(selected ? Color.yellow : Color.white)
+                        .overlay(Circle().stroke(selected ? Color.tan : Color.white.opacity(0.15), lineWidth: 1.2))
+                        .foregroundStyle(selected ? Color.tan : Color.white)
                         .rotationEffect(rotation)
                 }
                 .buttonStyle(PressScaleStyle())
@@ -562,10 +562,10 @@ struct ShutterButton: View {
     var body: some View {
         ZStack {
             Circle()
-                .stroke(bursting ? Color.yellow : Color.white, lineWidth: 4)
+                .stroke(bursting ? Color.tan : Color.white, lineWidth: 4)
                 .frame(width: 78, height: 78)
             Circle()
-                .fill(countingDown ? Color.yellow : Color.white)
+                .fill(countingDown ? Color.tan : Color.white)
                 .frame(width: 64, height: 64)
                 .scaleEffect(bursting ? 0.82 : 1)
             if bursting && burstCount > 0 {
@@ -687,7 +687,7 @@ struct PermissionView: View {
                 if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
             }
             .buttonStyle(.borderedProminent)
-            .tint(.yellow)
+            .tint(.tan)
             .foregroundStyle(.black)
         }
         .foregroundStyle(.white)

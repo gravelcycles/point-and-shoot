@@ -85,7 +85,7 @@ struct IntroView: View {
             HStack(spacing: 7) {
                 ForEach(IntroPage.allCases) { p in
                     Capsule()
-                        .fill(p.rawValue == page ? Color.yellow : Color.white.opacity(0.25))
+                        .fill(p.rawValue == page ? Color.tan : Color.white.opacity(0.25))
                         .frame(width: p.rawValue == page ? 22 : 7, height: 7)
                 }
             }
@@ -103,7 +103,7 @@ struct IntroView: View {
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(.black)
                     .frame(maxWidth: .infinity, minHeight: 54)
-                    .background(Capsule().fill(Color.yellow))
+                    .background(Capsule().fill(Color.tan))
                     .contentTransition(.opacity)
             }
             .buttonStyle(PressScaleStyle(scale: 0.96))
@@ -160,11 +160,11 @@ private enum IntroPage: Int, CaseIterable, Identifiable {
 
     var glow: Color {
         switch self {
-        case .welcome: .yellow
+        case .welcome: .tan
         case .shooting: .white
         case .looks: .orange
         case .library: .tan
-        case .ready: .yellow
+        case .ready: .tan
         }
     }
 
@@ -233,7 +233,7 @@ private struct IntroPageView: View {
                             HStack(alignment: .firstTextBaseline, spacing: 14) {
                                 Image(systemName: point.symbol)
                                     .font(.system(size: 17, weight: .medium))
-                                    .foregroundStyle(Color.yellow)
+                                    .foregroundStyle(Color.tan)
                                     .frame(width: 26)
                                 Text(point.text)
                                     .font(.system(size: 15, weight: .medium))
@@ -349,7 +349,7 @@ private struct PermissionRows: View {
         HStack(alignment: .top, spacing: 14) {
             Image(systemName: symbol)
                 .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(Color.yellow)
+                .foregroundStyle(Color.tan)
                 .frame(width: 40, height: 40)
                 .background(Circle().fill(Color.white.opacity(0.08)))
             VStack(alignment: .leading, spacing: 4) {
@@ -366,7 +366,7 @@ private struct PermissionRows: View {
                     case .allowed:
                         Label("Allowed", systemImage: "checkmark").labelStyle(.iconOnly)
                             .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(Color.yellow)
+                            .foregroundStyle(Color.tan)
                             .frame(width: 44, height: 34)
                     case .ask:
                         Text("Allow")
@@ -374,7 +374,7 @@ private struct PermissionRows: View {
                             .foregroundStyle(.black)
                             .padding(.horizontal, 14)
                             .frame(height: 34)
-                            .background(Capsule().fill(Color.yellow))
+                            .background(Capsule().fill(Color.tan))
                     case .off:
                         Text("Settings")
                             .font(.system(size: 14, weight: .semibold))
@@ -408,21 +408,21 @@ private struct ApertureHero: View {
     var body: some View {
         ZStack {
             Circle()
-                .strokeBorder(Color.yellow.opacity(0.35), lineWidth: 1.5)
+                .strokeBorder(Color.tan.opacity(0.35), lineWidth: 1.5)
                 .frame(width: 210, height: 210)
             Circle()
                 .strokeBorder(Color.white.opacity(0.1), lineWidth: 1)
                 .frame(width: 170, height: 170)
             Image(systemName: "camera.aperture")
                 .font(.system(size: 120, weight: .ultraLight))
-                .foregroundStyle(Color.yellow)
+                .foregroundStyle(Color.tan)
                 .rotationEffect(.degrees(turn ? 360 : 0))
                 .animation(reduceMotion ? nil : .linear(duration: 30).repeatForever(autoreverses: false), value: turn)
             Text("RAW")
                 .font(.system(size: 13, weight: .heavy, design: .rounded))
                 .foregroundStyle(.black)
                 .padding(.horizontal, 10).padding(.vertical, 5)
-                .background(Capsule().fill(Color.yellow))
+                .background(Capsule().fill(Color.tan))
                 .offset(x: 82, y: 82)
         }
         .onAppear { turn = true }
@@ -456,7 +456,7 @@ private struct ViewfinderHero: View {
                 )
                 .frame(width: 172, height: 230)
             RoundedRectangle(cornerRadius: 3)
-                .strokeBorder(Color.yellow, lineWidth: 1.5)
+                .strokeBorder(Color.tan, lineWidth: 1.5)
                 .frame(width: 58, height: 58)
                 .scaleEffect(settled || reduceMotion ? 1 : 1.5)
                 .opacity(settled || reduceMotion ? 1 : 0.4)
@@ -466,7 +466,7 @@ private struct ViewfinderHero: View {
                 Image(systemName: "sun.max.fill").font(.system(size: 20))
                 Image(systemName: "chevron.down").font(.system(size: 11, weight: .bold))
             }
-            .foregroundStyle(Color.yellow)
+            .foregroundStyle(Color.tan)
             .offset(x: 30, y: -16)
             .symbolEffect(.bounce, value: active)
         }
@@ -509,7 +509,7 @@ private struct LooksHero: View {
                 .font(.system(size: 13, weight: .heavy, design: .rounded))
                 .foregroundStyle(.black)
                 .padding(.horizontal, 10).padding(.vertical, 5)
-                .background(Capsule().fill(Color.yellow))
+                .background(Capsule().fill(Color.tan))
                 .offset(y: 102)
         }
         .onAppear { fan() }

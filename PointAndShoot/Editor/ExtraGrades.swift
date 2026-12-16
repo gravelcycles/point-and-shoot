@@ -86,24 +86,46 @@ enum ExtraGrades {
 
         let ts = tint(hue: p.tints[0]), tm = tint(hue: p.tints[2]), th = tint(hue: p.tints[4])
         let ks = 0.18 * p.tints[1], km = 0.12 * p.tints[3], kh = 0.18 * p.tints[5]
-        func smooth(_ a: Double, _ b: Double, _ x: Double) -> Double {
-            let t = min(max((x - a) / (b - a), 0), 1); return t * t * (3 - 2 * t)
-        }
+        let hasTints = ks != 0 || km != 0 || kh != 0
         var cube = [Float](repeating: 1, count: n * n * n * 4)
         var o = 0
-        for b in 0..<n {
-            for g in 0..<n {
-                for r in 0..<n {
-                    var c = (tableR[r], tableG[g], tableB[b])
-                    let y = 0.2126 * c.0 + 0.7152 * c.1 + 0.0722 * c.2
-                    let ws = 1 - smooth(0, 0.6, y), wh = smooth(0.4, 1, y), wm = max(0, 1 - ws - wh)
-                    c.0 += ws * ks * ts.0 + wm * km * tm.0 + wh * kh * th.0
-                    c.1 += ws * ks * ts.1 + wm * km * tm.1 + wh * kh * th.1
-                    c.2 += ws * ks * ts.2 + wm * km * tm.2 + wh * kh * th.2
-                    cube[o] = Float(min(max(c.0, 0), 1))
-                    cube[o + 1] = Float(min(max(c.1, 0), 1))
-                    cube[o + 2] = Float(min(max(c.2, 0), 1))
-                    o += 4
+        if !hasTints {
+            // Fast path for pure tone-curve drags (no colour-grading tints): skip 35,937
+            // luminance and smoothstep calculations per drag frame.
+            let fR = tableR.map { Float(min(max($0, 0), 1)) }
+            let fG = tableG.map { Float(min(max($0, 0), 1)) }
+            let fB = tableB.map { Float(min(max($0, 0), 1)) }
+            for b in 0..<n {
+                let fb = fB[b]
+                for g in 0..<n {
+                    let fg = fG[g]
+                    for r in 0..<n {
+                        cube[o] = fR[r]
+                        cube[o + 1] = fg
+                        cube[o + 2] = fb
+                        o += 4
+                    }
+                }
+            }
+        } else {
+            func smooth(_ a: Double, _ b: Double, _ x: Double) -> Double {
+                let t = min(max((x - a) / (b - a), 0), 1); return t * t * (3 - 2 * t)
+            }
+            for b in 0..<n {
+                let cb = tableB[b]
+                let yb = 0.0722 * cb
+                for g in 0..<n {
+                    let cg = tableG[g]
+                    let ygb = 0.7152 * cg + yb
+                    for r in 0..<n {
+                        let cr = tableR[r]
+                        let y = 0.2126 * cr + ygb
+                        let ws = 1 - smooth(0, 0.6, y), wh = smooth(0.4, 1, y), wm = max(0, 1 - ws - wh)
+                        cube[o] = Float(min(max(cr + ws * ks * ts.0 + wm * km * tm.0 + wh * kh * th.0, 0), 1))
+                        cube[o + 1] = Float(min(max(cg + ws * ks * ts.1 + wm * km * tm.1 + wh * kh * th.1, 0), 1))
+                        cube[o + 2] = Float(min(max(cb + ws * ks * ts.2 + wm * km * tm.2 + wh * kh * th.2, 0), 1))
+                        o += 4
+                    }
                 }
             }
         }

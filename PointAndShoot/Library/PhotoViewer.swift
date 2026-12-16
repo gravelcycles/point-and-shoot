@@ -114,6 +114,7 @@ struct PhotoViewer: View {
     /// The library grid fills the screen in place of the photo (its own screen, with a way
     /// straight back to the camera).
     @State private var showGrid = false
+    @State private var showSettings = false
     @State private var confirmArchive = false
     /// The shot the trash button asked about (fixed when tapped, so paging meanwhile
     /// can't change what's deleted).
@@ -327,6 +328,12 @@ struct PhotoViewer: View {
         }
         // One presentation per anchor view.
         .background {
+            Color.clear
+                .sheet(isPresented: $showSettings) {
+                    SettingsView(camera: camera)
+                        .presentationDetents([.large])
+                        .presentationDragIndicator(.visible)
+                }
             Color.clear
                 .fullScreenCover(item: $editing) { shot in
                     EditorView(shot: shot, store: store, defaultGrade: camera.settings.defaultGrade,
@@ -692,6 +699,9 @@ struct PhotoViewer: View {
             Divider()
             Button { confirmArchive = true } label: { Label("Archive RAW…", systemImage: "archivebox") }
                 .accessibilityIdentifier("viewer.archive")
+            Divider()
+            Button { showSettings = true } label: { Label("Preferences…", systemImage: "gearshape") }
+                .accessibilityIdentifier("viewer.settings")
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 15, weight: .semibold))

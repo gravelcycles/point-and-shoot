@@ -22,7 +22,7 @@ struct FilterGuide: View {
                             ForEach(inSet) { row($0) }
                         } header: {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(set.name).font(.system(size: 13, weight: .bold)).foregroundStyle(.yellow)
+                                Text(set.name).font(.system(size: 13, weight: .bold)).foregroundStyle(Color.tan)
                                 Text(set.detail).font(.system(size: 12)).foregroundStyle(.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
@@ -40,7 +40,7 @@ struct FilterGuide: View {
             }
         }
         .preferredColorScheme(.dark)
-        .tint(.yellow)
+        .tint(.tan)
     }
 
     private func row(_ look: Look) -> some View {
@@ -54,7 +54,7 @@ struct FilterGuide: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(look.name)
                         .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(selected ? Color.yellow : Color.primary)
+                        .foregroundStyle(selected ? Color.tan : Color.primary)
                     Text(look.detail)
                         .font(.system(size: 13))
                         .foregroundStyle(.secondary)
@@ -62,7 +62,7 @@ struct FilterGuide: View {
                 }
                 Spacer(minLength: 0)
                 if selected {
-                    Image(systemName: "checkmark").foregroundStyle(.yellow).font(.system(size: 15, weight: .bold))
+                    Image(systemName: "checkmark").foregroundStyle(Color.tan).font(.system(size: 15, weight: .bold))
                 }
             }
             .padding(.vertical, 4)
@@ -91,7 +91,7 @@ struct FilterSwatch: View {
         .clipShape(RoundedRectangle(cornerRadius: side * 0.16, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: side * 0.16, style: .continuous)
-                .stroke(selected ? Color.yellow : Color.white.opacity(0.15), lineWidth: selected ? 2.5 : 1)
+                .stroke(selected ? Color.tan : Color.white.opacity(0.15), lineWidth: selected ? 2.5 : 1)
         )
     }
 }

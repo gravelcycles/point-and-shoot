@@ -5,7 +5,9 @@ enum DialKind: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
-/// The row of exposure readouts. Yellow = you're in control; white = the camera is.
+/// The row of exposure readouts. Tan = you're in control; white = the camera is.
+/// Fast-changing live readings (ISO, shutter, Kelvin, meter) live inside `LiveControlValue`
+/// so 15 Hz meter updates never re-evaluate the whole strip or its gestures.
 struct ControlStrip: View {
     let camera: CameraController
     @Binding var active: DialKind?
@@ -16,41 +18,23 @@ struct ControlStrip: View {
     var body: some View {
         // Everything in one row: six cells of ~60 pt even on a 375 pt-wide phone.
         HStack(spacing: 0) {
-            item(.focus, title: "FOCUS", value: focusText,
+            item(.focus, title: "FOCUS",
                  manual: camera.focusMode != .auto, enabled: camera.supportsManualFocus)
-            item(.wb, title: "WB", value: wbText,
+            item(.wb, title: "WB",
                  manual: camera.whiteBalance != .auto, enabled: camera.supportsCustomWB)
-            item(.iso, title: "ISO", value: "\(Int(camera.iso.rounded()))",
+            item(.iso, title: "ISO",
                  manual: camera.exposureMode == .manual, enabled: camera.supportsCustomExposure)
-            item(.shutter, title: "SHUTTER", value: Stops.shutterLabel(camera.shutter),
+            item(.shutter, title: "SHUTTER",
                  manual: camera.exposureMode != .auto, enabled: camera.supportsCustomExposure)
             item(.ev, title: camera.exposureMode == .manual ? "METER" : "EV",
-                 value: camera.exposureMode == .manual ? Stops.evLabel(camera.meterOffset) : Stops.evLabel(camera.exposureBias),
                  manual: camera.exposureBias != 0, enabled: camera.exposureMode != .manual)
-            item(.look, title: "LOOK", value: Look.named(camera.settings.activeLook)?.name ?? "Off",
+            item(.look, title: "LOOK",
                  manual: camera.settings.activeLook != nil, enabled: true)
         }
         .padding(.horizontal, 6)
     }
 
-    private var focusText: String {
-        switch camera.focusMode {
-        case .manual: String(format: "%.2f", camera.lensPosition)
-        case .locked: "LOCK"
-        case .auto: "AF"
-        }
-    }
-
-    private var wbText: String {
-        switch camera.whiteBalance {
-        // White = auto, yellow = set by you (like the other cells), so no "A" prefix needed.
-        case .auto: "\(Int((camera.measuredKelvin / 100).rounded()) * 100)K"
-        case .kelvin(let k): "\(Int(k))K"
-        case .picked(let k, _): "\(Int(k))K"
-        }
-    }
-
-    private func item(_ kind: DialKind, title: String, value: String, manual: Bool, enabled: Bool) -> some View {
+    private func item(_ kind: DialKind, title: String, manual: Bool, enabled: Bool) -> some View {
         Button {
             if kind == .ev && heldEV { heldEV = false; return }
             withAnimation(.snappy(duration: 0.25)) { active = active == kind ? nil : kind }
@@ -62,13 +46,7 @@ struct ControlStrip: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
                     .foregroundStyle(.white.opacity(0.5))
-                Text(value)
-                    .font(.system(size: 14, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.65)
-                    .foregroundStyle(manual ? Color.yellow : Color.white)
-                    .contentTransition(.numericText())
+                LiveControlValue(camera: camera, kind: kind, manual: manual)
             }
             .padding(.horizontal, 2)
             .frame(maxWidth: .infinity, minHeight: 44)
@@ -111,6 +89,48 @@ struct ControlStrip: View {
         .opacity(enabled ? 1 : 0.35)
         .accessibilityIdentifier("strip.\(kind.rawValue)")
         .accessibilityHint("Double-tap to reset to automatic")
+    }
+}
+
+/// Leaf view for each readout value so 15 Hz auto-exposure/WB ticks redraw only this text.
+private struct LiveControlValue: View {
+    let camera: CameraController
+    let kind: DialKind
+    let manual: Bool
+
+    var body: some View {
+        Text(value)
+            .font(.system(size: 14, weight: .semibold, design: .rounded))
+            .monospacedDigit()
+            .lineLimit(1)
+            .minimumScaleFactor(0.65)
+            .foregroundStyle(manual ? Color.tan : Color.white)
+            .contentTransition(.numericText())
+    }
+
+    private var value: String {
+        switch kind {
+        case .focus:
+            switch camera.focusMode {
+            case .manual: String(format: "%.2f", camera.lensPosition)
+            case .locked: "LOCK"
+            case .auto: "AF"
+            }
+        case .wb:
+            switch camera.whiteBalance {
+            case .auto: "\(Int((camera.measuredKelvin / 100).rounded()) * 100)K"
+            case .kelvin(let k): "\(Int(k))K"
+            case .picked(let k, _): "\(Int(k))K"
+            }
+        case .iso:
+            "\(Int(camera.iso.rounded()))"
+        case .shutter:
+            Stops.shutterLabel(camera.shutter)
+        case .ev:
+            camera.exposureMode == .manual ? Stops.evLabel(camera.meterOffset) : Stops.evLabel(camera.exposureBias)
+        case .look:
+            Look.named(camera.settings.activeLook)?.name ?? "Off"
+        }
     }
 }
 
@@ -157,7 +177,7 @@ struct DialPanel: View {
                 Text("A")
                     .font(.system(size: 14, weight: .heavy, design: .rounded))
                     .frame(width: 34, height: 34)
-                    .background(Circle().fill(isAuto ? Color.yellow : Color.white.opacity(0.15)))
+                    .background(Circle().fill(isAuto ? Color.tan : Color.white.opacity(0.15)))
                     .foregroundStyle(isAuto ? Color.black : Color.white)
             }
             .buttonStyle(.plain)
@@ -178,7 +198,7 @@ struct DialPanel: View {
             Image(systemName: "eyedropper")
                 .font(.system(size: 15, weight: .semibold))
                 .frame(width: 34, height: 34)
-                .background(Circle().fill(armed ? Color.yellow : Color.white.opacity(0.15)))
+                .background(Circle().fill(armed ? Color.tan : Color.white.opacity(0.15)))
                 .foregroundStyle(armed ? Color.black : Color.white)
                 .contentShape(Circle().inset(by: -5))
         }
@@ -272,12 +292,12 @@ struct DialPanel: View {
             VStack(spacing: 4) {
                 Image(systemName: "square.stack.3d.up")
                     .font(.system(size: 18, weight: .medium))
-                    .foregroundStyle(current == nil ? Color.white : Color.yellow)
+                    .foregroundStyle(current == nil ? Color.white : Color.tan)
                     .frame(width: 44, height: 50)
                     .background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 Text(current?.name ?? "All")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(current == nil ? Color.white : Color.yellow)
+                    .foregroundStyle(current == nil ? Color.white : Color.tan)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
             }
@@ -302,7 +322,7 @@ struct DialPanel: View {
                                 FilterSwatch(image: thumbnails[look.id], selected: selected, side: 50)
                                 Text(look.name)
                                     .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(selected ? Color.yellow : Color.white)
+                                    .foregroundStyle(selected ? Color.tan : Color.white)
                                     .lineLimit(1)
                             }
                             .frame(width: 58)
