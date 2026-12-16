@@ -22,6 +22,8 @@ struct MetalImageView: UIViewRepresentable {
     let image: CIImage?
     /// Changes whenever what the image shows changes (the edit, compare, crop).
     var contentKey = 0
+    /// Changes when a sharper source arrives for the same edit (e.g. zoomed-in 4096 px RAW).
+    var sourceKey = 0
     var zoomable = false
     var oneFingerPan = false
     /// Native pixel size of the photo, for the maximum zoom.
@@ -59,10 +61,13 @@ struct MetalImageView: UIViewRepresentable {
 
     func updateUIView(_ view: MTKView, context: Context) {
         let c = context.coordinator
-        let changed = c.image !== image || c.contentKey != contentKey
         let keyChanged = c.contentKey != contentKey
+        let sourceChanged = c.sourceKey != sourceKey
+        let presenceChanged = (c.image == nil) != (image == nil)
+        let changed = keyChanged || sourceChanged || presenceChanged
         c.image = image
         c.contentKey = contentKey
+        c.sourceKey = sourceKey
         c.placement = placement
         placement?.view = view
         if changed { c.scheduleRaster() }
@@ -78,12 +83,13 @@ struct MetalImageView: UIViewRepresentable {
         // Zoom off (Crop, still loading): back to fit, so the crop handles line up.
         if !zoomable { c.reset() }
         c.updateGestures()
-        view.setNeedsDisplay()
+        if changed { view.setNeedsDisplay() }
     }
 
     final class Coordinator: NSObject, MTKViewDelegate, UIGestureRecognizerDelegate {
         var image: CIImage?
         var contentKey = 0
+        var sourceKey = 0
         var zoomable = false
         var oneFingerPan = false
         var placement: CanvasPlacement?

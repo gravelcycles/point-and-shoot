@@ -365,7 +365,7 @@ struct CropPanel: View {
                         .foregroundStyle(.black)
                         .padding(.horizontal, 12)
                         .frame(height: 32)
-                        .background(Color.yellow, in: Capsule())
+                        .background(Color.tan, in: Capsule())
                         .frame(minHeight: 44)
                 }
                 .buttonStyle(PressScaleStyle(scale: 0.94))
@@ -379,7 +379,7 @@ struct CropPanel: View {
                 Button { controller.reset() } label: {
                     Text("Reset")
                         .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(.yellow)
+                        .foregroundStyle(Color.tan)
                         .padding(.horizontal, 12)
                         .frame(minWidth: 64, minHeight: 44)
                 }
@@ -434,7 +434,7 @@ struct CropPanel: View {
             Text(String(format: "%+.1f°", controller.straighten))
                 .font(.system(size: 12, weight: .semibold, design: .rounded))
                 .monospacedDigit()
-                .foregroundStyle(abs(controller.straighten) < 0.05 ? Color.white : Color.yellow)
+                .foregroundStyle(abs(controller.straighten) < 0.05 ? Color.white : Color.tan)
                 .frame(width: 54)
             ScrubDial(count: angles.count,
                       index: Stops.nearestIndex(controller.straighten, in: angles),

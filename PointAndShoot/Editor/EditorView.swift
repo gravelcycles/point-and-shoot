@@ -1,17 +1,17 @@
 import SwiftUI
 
-/// The editor's tools, Chromagraph-style: each has sub-tabs, each sub-tab one to three
-/// labelled sliders (or toggles) under the photo.
+/// The editor's tools: Looks · Tone · Color · Film (on film looks) · Texture · Crop.
+/// Export lives in the top header so the bottom bar stays balanced.
 enum EditorTool: String, CaseIterable, Identifiable {
-    case looks, tone, color, texture, film, crop
+    case looks, tone, color, film, texture, crop
     var id: String { rawValue }
     var label: String {
         switch self {
         case .looks: "Looks"
         case .tone: "Tone"
         case .color: "Color"
-        case .texture: "Texture"
         case .film: "Film"
+        case .texture: "Texture"
         case .crop: "Crop"
         }
     }
@@ -20,16 +20,14 @@ enum EditorTool: String, CaseIterable, Identifiable {
         case .looks: "camera.filters"
         case .tone: "chart.line.uptrend.xyaxis"
         case .color: "paintpalette"
-        case .texture: "circle.dotted"
         case .film: "film"
+        case .texture: "circle.dotted"
         case .crop: "crop.rotate"
         }
     }
 }
 
-/// The editor's optional controls, each switchable in Preferences → Processing → Editor
-/// Controls (`@AppStorage("editor.hiddenControls")`, a comma-separated list of hidden ids;
-/// everything shows by default). The film ones live in the Film tool (film looks only).
+/// Optional control groups (kept for backwards-compatible Preferences & tests).
 enum EditorExtra: String, CaseIterable, Identifiable {
     case printer, process, silver, halation, grading, curve, dehaze, masks, localTone, blackPoint
     var id: String { rawValue }
@@ -86,6 +84,8 @@ enum EditorControl: Identifiable {
     case bands
     /// The mixer's Hue / Saturation / Luminance switch (one slider at a time fits any phone).
     case mixChannel
+    /// Colour grading's Shadows / Midtones / Highlights zone switch (combines 3 tabs into 1).
+    case gradeZone
     /// Lightroom-style interactive RGB / R / G / B point curve + parametric sliders.
     case toneCurve
 
@@ -95,6 +95,7 @@ enum EditorControl: Identifiable {
         case .toggle(let id, _, _): id
         case .bands: "bands"
         case .mixChannel: "mixChannel"
+        case .gradeZone: "gradeZone"
         case .toneCurve: "toneCurve"
         }
     }
@@ -106,6 +107,7 @@ enum EditorControl: Identifiable {
         case .toggle(let id, let name, _): (id, name)
         case .bands: ("mixerBands", "Colour Band")
         case .mixChannel: ("mixerChannel", "Hue · Saturation · Luminance")
+        case .gradeZone: ("gradeZone", "Shadows · Midtones · Highlights")
         case .toneCurve: ("toneCurve", "Tone Curve")
         }
     }
@@ -136,6 +138,8 @@ struct EditorView: View {
     /// The mixer slider shown: 0 hue, 1 saturation, 2 luminance (all three didn't fit an
     /// iPhone 12 Pro's panel: Luminance was cut off).
     @State private var mixerChannel = 0
+    /// Colour grading zone: 0 shadows, 1 midtones, 2 highlights.
+    @State private var gradeZone = 0
     @State private var showFilterGuide = false
     /// The ⓘ card for the current sub-tab.
     @State private var showControlHelp = false
@@ -143,15 +147,15 @@ struct EditorView: View {
     @AppStorage("editor.lookSet") private var lookSet = "all"
     /// Optional live histogram overlay on the editor canvas (with shadow/highlight clipping triangles).
     @AppStorage("editor.showHistogram") private var showHistogram = false
-    /// Optional controls switched off in Preferences.
+    /// Per-panel `+ More` expansion — automatically resets to collapsed when switching tools.
+    @State private var showMoreInTool = false
+    /// Legacy per-control hidden list (honored if previously configured).
     @AppStorage(EditorExtra.storageKey) private var hiddenExtras = ""
     @State private var hiddenSet: Set<EditorExtra> = []
     private func shows(_ extra: EditorExtra) -> Bool { !hiddenSet.contains(extra) }
-    /// The tools on the bar: Film only under a film look with any of its controls on.
-    private var tools: [EditorTool] {
-        let film = isFilm && EditorExtra.allCases.contains { $0.isFilm && shows($0) }
-        return EditorTool.allCases.filter { $0 != .film || film }
-    }
+    /// Keep all 6 tools in stable positions so muscle memory never shifts; Film shows a
+    /// clean prompt to pick a film look when editing Original.
+    private var tools: [EditorTool] { EditorTool.allCases }
 
     /// Called with a short message ("Saved") after a successful save.
     private let onSaved: (String) -> Void
@@ -176,15 +180,15 @@ struct EditorView: View {
         Adjustment.catalog[id]!
     }
 
-    /// The Tone tool's sub-tabs in order. Black Point sits right after Contrast so RAW shadow
-    /// shaping is next to Contrast rather than at the far end of the strip.
-    static func toneSubTabs(isFilm: Bool, hasRAW: Bool, hidden: Set<EditorExtra>) -> [EditorSubTab] {
+    /// The Tone tool's sub-tabs in order. Black Point sits right after Contrast.
+    /// Light (People/Foreground) and Whites/Blacks were removed — Tone Curve handles endpoints cleanly;
+    /// older photos edited with them still render identically.
+    static func toneSubTabs(isFilm: Bool, hasRAW: Bool, hidden: Set<EditorExtra>, advanced: Bool = false) -> [EditorSubTab] {
         let adj: (String) -> Adjustment = { Adjustment.catalog[$0]! }
         let shows: (EditorExtra) -> Bool = { !hidden.contains($0) }
         var tabs = [
             EditorSubTab(id: "exposure", name: "Exposure", controls: [.slider(adj("exposure"))]),
-            // Film looks: Contrast turns about a Pivot (like Chromagraph's), so Fade
-            // gets its own tab (the panel fits two sliders).
+            // Film looks: Contrast turns about a Pivot (like Chromagraph's); Fade lives in Film.
             EditorSubTab(id: "contrast", name: "Contrast",
                          controls: [.slider(adj("contrast")), .slider(adj(isFilm ? "pivot" : "fade"))]),
         ]
@@ -192,40 +196,43 @@ struct EditorView: View {
         if hasRAW && shows(.blackPoint) {
             tabs.append(EditorSubTab(id: "blackPoint", name: "Black Point", controls: [.slider(adj("rawBlack"))]))
         }
-        tabs.append(EditorSubTab(id: "shadowHighlight", name: "Shadow/Highlight",
-                                 controls: [.slider(adj("highlights")), .slider(adj("shadows"))]))
-        if isFilm {
-            // Skies that run to white (the owner: "the sky oftentimes goes white").
-            tabs.append(EditorSubTab(id: "recovery", name: "Highlight Recovery",
-                                     controls: [.slider(adj("highlightRecovery"))]))
-        }
-        tabs.append(EditorSubTab(id: "whitesBlacks", name: "Whites/Blacks",
-                                 controls: [.slider(adj("whites")), .slider(adj("blacks"))]))
-        if isFilm {
-            tabs.append(EditorSubTab(id: "fade", name: "Fade", controls: [.slider(adj("fade"))]))
-        }
         if shows(.curve) {
             tabs.append(EditorSubTab(id: "toneCurve", name: "Curve", controls: [.toneCurve]))
         }
+        tabs.append(EditorSubTab(id: "shadowHighlight", name: "Shadow/Highlight",
+                                 controls: [.slider(adj("highlights")), .slider(adj("shadows"))]))
+        if isFilm {
+            tabs.append(EditorSubTab(id: "recovery", name: "Highlight Recovery",
+                                     controls: [.slider(adj("highlightRecovery"))]))
+        }
         if shows(.masks) {
-            // People and Foreground (the owner: "lift the faces and maybe, the foreground
-            // overall"), then the sky: two tabs, since the panel fits two sliders.
-            tabs.append(EditorSubTab(id: "light", name: "Light",
-                                     controls: [.slider(adj("peopleExposure")), .slider(adj("foregroundExposure"))]))
             tabs.append(EditorSubTab(id: "sky", name: "Sky",
                                      controls: [.slider(adj("skyExposure")), .slider(adj("skySaturation"))]))
         }
-        // Tone → RAW (Apple Local Tone, Film Contrast) is gone: Apple Tone under the looks
-        // strip took its place (the owner: "remove the other RAW feature we had").
         return tabs
     }
 
-    private func subTabs(_ tool: EditorTool) -> [EditorSubTab] {
+    /// Whether a tool currently has extra controls hidden behind `+ More`.
+    private func hasAdvancedControls(in t: EditorTool) -> Bool {
+        switch t {
+        case .color:
+            return shows(.grading)
+        case .film:
+            return isFilm && (shows(.silver) || shows(.halation))
+        case .texture:
+            return shows(.dehaze) || isFilm
+        case .looks, .tone, .crop:
+            return false
+        }
+    }
+
+    private func subTabs(_ tool: EditorTool, advanced: Bool? = nil) -> [EditorSubTab] {
+        let showAdv = advanced ?? showMoreInTool
         switch tool {
         case .looks, .crop:
             return []
         case .tone:
-            return Self.toneSubTabs(isFilm: isFilm, hasRAW: session.hasRAW, hidden: hiddenSet)
+            return Self.toneSubTabs(isFilm: isFilm, hasRAW: session.hasRAW, hidden: hiddenSet, advanced: showAdv)
         case .color:
             var tabs = [
                 EditorSubTab(id: "balance", name: "Balance", controls: [.slider(adj("warmth")), .slider(adj("tint"))]),
@@ -233,39 +240,21 @@ struct EditorView: View {
                     .slider(adj("saturation")), .slider(adj("vibrance")),
                     .toggle(id: "mono", name: "B&W", keyPath: \.mono),
                 ]),
+                EditorSubTab(id: "mixer", name: "Mixer",
+                             controls: [.bands, .mixChannel, .slider(Adjustment.mixer(colorBand)[mixerChannel])]),
             ]
-            if isFilm {
-                tabs.append(EditorSubTab(id: "crossover", name: "Crossover", controls: [.slider(adj("crossover"))]))
-            }
-            tabs.append(EditorSubTab(id: "mixer", name: "Mixer",
-                                     controls: [.bands, .mixChannel, .slider(Adjustment.mixer(colorBand)[mixerChannel])]))
-            // After the existing tabs, so they keep their places on the pill row.
-            if shows(.grading) {
-                tabs.append(EditorSubTab(id: "gradeShadows", name: "Shadows Tint",
-                                         controls: [.slider(adj("gradeShadowHue")), .slider(adj("gradeShadowAmount"))]))
-                tabs.append(EditorSubTab(id: "gradeMids", name: "Midtones Tint",
-                                         controls: [.slider(adj("gradeMidHue")), .slider(adj("gradeMidAmount"))]))
-                tabs.append(EditorSubTab(id: "gradeHighlights", name: "Highlights Tint",
-                                         controls: [.slider(adj("gradeHighlightHue")), .slider(adj("gradeHighlightAmount"))]))
-            }
-            return tabs
-        case .texture:
-            var tabs = [EditorSubTab(id: "grain", name: "Grain",
-                                     controls: [.slider(adj("grain")), .slider(adj("grainSize"))]
-                                        + (isFilm ? [.toggle(id: "pixelGrain", name: "Pixel Size Grain", keyPath: \.filmPixelGrain)] : []))]
-            if isFilm {
-                tabs.append(EditorSubTab(id: "halation", name: "Halation", controls: [.slider(adj("halation"))]))
-            }
-            tabs.append(EditorSubTab(id: "detail", name: "Detail", controls: [.slider(adj("structure")), .slider(adj("sharpen"))]))
-            if shows(.dehaze) {
-                tabs.append(EditorSubTab(id: "dehaze", name: "Dehaze", controls: [.slider(adj("dehaze"))]))
-            }
-            tabs.append(EditorSubTab(id: "vignette", name: "Vignette", controls: [.slider(adj("vignette"))]))
-            if session.hasRAW {
-                tabs.append(EditorSubTab(id: "noise", name: "Noise", controls: [.slider(adj("rawNR"))]))
+            if showAdv && shows(.grading) {
+                let pair: (String, String) = switch gradeZone {
+                case 1: ("gradeMidHue", "gradeMidAmount")
+                case 2: ("gradeHighlightHue", "gradeHighlightAmount")
+                default: ("gradeShadowHue", "gradeShadowAmount")
+                }
+                tabs.append(EditorSubTab(id: "tinting", name: "Tinting",
+                                         controls: [.gradeZone, .slider(adj(pair.0)), .slider(adj(pair.1))]))
             }
             return tabs
         case .film:
+            guard isFilm else { return [] }
             var tabs: [EditorSubTab] = []
             if shows(.printer) {
                 tabs.append(EditorSubTab(id: "printer", name: "Printer Lights",
@@ -275,13 +264,35 @@ struct EditorView: View {
                 tabs.append(EditorSubTab(id: "process", name: "Push / Pull",
                                          controls: [.slider(adj("push")), .slider(adj("flash"))]))
             }
-            if shows(.silver) {
-                tabs.append(EditorSubTab(id: "silver", name: "Silver",
-                                         controls: [.slider(adj("silver")), .slider(adj("grainColor"))]))
+            tabs.append(EditorSubTab(id: "crossover", name: "Crossover", controls: [.slider(adj("crossover"))]))
+            tabs.append(EditorSubTab(id: "fade", name: "Fade", controls: [.slider(adj("fade"))]))
+            if showAdv {
+                if shows(.silver) {
+                    tabs.append(EditorSubTab(id: "silver", name: "Silver",
+                                             controls: [.slider(adj("silver")), .slider(adj("grainColor"))]))
+                }
+                if shows(.halation) {
+                    tabs.append(EditorSubTab(id: "halationShape", name: "Halation",
+                                             controls: [.slider(adj("halationSize")), .slider(adj("halationColor"))]))
+                }
             }
-            if shows(.halation) {
-                tabs.append(EditorSubTab(id: "halationShape", name: "Halation",
-                                         controls: [.slider(adj("halationSize")), .slider(adj("halationColor"))]))
+            return tabs
+        case .texture:
+            var grainControls: [EditorControl] = [.slider(adj("grain")), .slider(adj("grainSize"))]
+            if isFilm && showAdv {
+                grainControls.append(.toggle(id: "pixelGrain", name: "Pixel Size Grain", keyPath: \.filmPixelGrain))
+            }
+            var tabs = [EditorSubTab(id: "grain", name: "Grain", controls: grainControls)]
+            if isFilm {
+                tabs.append(EditorSubTab(id: "halation", name: "Halation", controls: [.slider(adj("halation"))]))
+            }
+            tabs.append(EditorSubTab(id: "detail", name: "Detail", controls: [.slider(adj("structure")), .slider(adj("sharpen"))]))
+            tabs.append(EditorSubTab(id: "vignette", name: "Vignette", controls: [.slider(adj("vignette"))]))
+            if session.hasRAW {
+                tabs.append(EditorSubTab(id: "noise", name: "Noise", controls: [.slider(adj("rawNR"))]))
+            }
+            if showAdv && shows(.dehaze) {
+                tabs.append(EditorSubTab(id: "dehaze", name: "Dehaze", controls: [.slider(adj("dehaze"))]))
             }
             return tabs
         }
@@ -294,6 +305,15 @@ struct EditorView: View {
 
     private var isCurveTab: Bool { tool == .tone && currentSubTab?.id == "toneCurve" }
     private var needsHistogram: Bool { (showHistogram && tool != .crop) || isCurveTab }
+    /// Dynamic panel height so 3–4 control tabs (Saturation, Tinting, Advanced Grain/Halation) never clip.
+    private var panelHeight: CGFloat {
+        if isCurveTab { return 266 }
+        guard tool != .looks && tool != .crop else { return 190 }
+        let count = currentSubTab?.controls.count ?? 0
+        if count >= 4 { return 262 }
+        if count >= 3 { return 220 }
+        return 190
+    }
 
     // MARK: Body
 
@@ -303,8 +323,9 @@ struct EditorView: View {
             infoRow
             canvas
             toolPanel
-                .frame(height: isCurveTab ? 266 : 190)
-                .animation(.snappy(duration: 0.22), value: isCurveTab)
+                .frame(height: panelHeight)
+                .animation(.snappy(duration: 0.22), value: panelHeight)
+                .disabled(session.isLoading)
             toolTabs
         }
         .background(Color.black.ignoresSafeArea())
@@ -333,9 +354,9 @@ struct EditorView: View {
             if !Task.isCancelled { cropper.setHorizon(angle) }
         }
         .sensoryFeedback(.selection, trigger: selectionTick)
-        // The Film tool leaves the bar when the look stops being a film look.
-        .onChange(of: tools) { _, available in
-            if !available.contains(tool) { withAnimation(.snappy(duration: 0.25)) { tool = .tone } }
+        // Auto-collapse `+ More` whenever switching between panels.
+        .onChange(of: tool) { _, _ in
+            if showMoreInTool { showMoreInTool = false }
         }
         .interactiveDismissDisabled(session.hasChanges)
         .confirmationDialog("Discard your changes?", isPresented: $confirmDiscard, titleVisibility: .visible) {
@@ -366,23 +387,25 @@ struct EditorView: View {
     // MARK: Header
 
     private var header: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 4) {
+            // Visible Cancel / Close button (prompts only when there are unsaved changes).
             Button {
-                Task { await saveAndClose() }
+                if tool == .crop { cropper.commitNow() }
+                if session.hasChanges { confirmDiscard = true } else { dismiss() }
             } label: {
-                Image(systemName: "checkmark")
-                    .font(.system(size: 16, weight: .bold))
-                    .foregroundStyle(.black)
-                    .frame(width: 38, height: 38)
-                    .background(Color.tan, in: Circle())
+                Image(systemName: "xmark")
+                    .font(.system(size: 15, weight: .semibold))
+                    .frame(width: 36, height: 36)
+                    .background(Color.white.opacity(0.12), in: Circle())
                     .frame(width: 44, height: 44)
             }
             .buttonStyle(PressScaleStyle(scale: 0.94))
-            .disabled(session.isLoading || session.isSaving)
-            .accessibilityIdentifier("editor.save")
+            .disabled(session.isSaving)
+            .accessibilityLabel("Close")
+            .accessibilityIdentifier("editor.cancel")
 
             Button(action: undo) {
-                Image(systemName: "arrow.uturn.backward").font(.system(size: 17, weight: .semibold))
+                Image(systemName: "arrow.uturn.backward").font(.system(size: 16, weight: .semibold))
                     .frame(width: 38, height: 44)
                     .contentShape(Rectangle())
             }
@@ -390,7 +413,7 @@ struct EditorView: View {
             .opacity(undoStack.isEmpty ? 0.35 : 1)
             .accessibilityIdentifier("editor.undo")
 
-            Spacer()
+            Spacer(minLength: 4)
 
             Button {
                 withAnimation(.snappy(duration: 0.2)) { showHistogram.toggle() }
@@ -399,7 +422,7 @@ struct EditorView: View {
                 Image(systemName: "chart.bar.xaxis")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(showHistogram ? Color.tan : Color.white.opacity(0.85))
-                    .frame(width: 38, height: 44)
+                    .frame(width: 36, height: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(PressScaleStyle())
@@ -407,9 +430,9 @@ struct EditorView: View {
             .accessibilityIdentifier("editor.histogram.toggle")
 
             Image(systemName: showOriginal ? "square.split.2x1.fill" : "square.split.2x1")
-                .font(.system(size: 18, weight: .semibold))
+                .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(showOriginal ? Color.tan : Color.white)
-                .frame(width: 38, height: 44)
+                .frame(width: 36, height: 44)
                 .contentShape(Rectangle())
                 .onLongPressGesture(minimumDuration: 0, maximumDistance: 60, pressing: { pressing in
                     showOriginal = pressing
@@ -430,7 +453,6 @@ struct EditorView: View {
                     onSetDefault(session.recipe.asDefaultGrade)
                     Haptics.success()
                 } label: { Label("Set as Default Grade", systemImage: "star") }
-                // A retired look can't start new shots: pick a current one first.
                 .disabled(session.recipe.look != nil && Look.named(session.recipe.look) == nil)
                 Divider()
                 Button(role: .destructive) {
@@ -441,22 +463,35 @@ struct EditorView: View {
                     pushUndo()
                     withAnimation(.snappy) { session.resetToGrade(nil) }
                 } label: { Label("Reset to Original", systemImage: "arrow.uturn.backward.circle") }
-                Divider()
-                Button(role: .destructive) {
-                    if session.hasChanges { confirmDiscard = true } else { dismiss() }
-                } label: { Label("Discard Changes", systemImage: "xmark") }
             } label: {
                 Image(systemName: "ellipsis")
-                    .font(.system(size: 17, weight: .semibold))
-                    .frame(width: 38, height: 38)
+                    .font(.system(size: 16, weight: .semibold))
+                    .frame(width: 36, height: 36)
                     .background(Color.white.opacity(0.12), in: Circle())
-                    .frame(width: 44, height: 44)
+                    .frame(width: 40, height: 44)
             }
             .disabled(session.isLoading || session.isSaving)
             .accessibilityIdentifier("editor.more")
+
+            // Pill-sized breathing room between ⋯ and ✓ so reaching for the menu never saves by accident.
+            Spacer().frame(width: 24)
+
+            Button {
+                Task { await saveAndClose() }
+            } label: {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(.black)
+                    .frame(width: 36, height: 36)
+                    .background(Color.tan, in: Circle())
+                    .frame(width: 44, height: 44)
+            }
+            .buttonStyle(PressScaleStyle(scale: 0.94))
+            .disabled(session.isLoading || session.isSaving)
+            .accessibilityIdentifier("editor.save")
         }
         .foregroundStyle(.white)
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 10)
         .frame(height: 52)
     }
 
@@ -520,6 +555,7 @@ struct EditorView: View {
             ZStack {
                 MetalImageView(image: image,
                                contentKey: canvasKey,
+                               sourceKey: session.detailSourceKey,
                                zoomable: tool != .crop && !session.isLoading,
                                oneFingerPan: true,
                                pixelSize: session.pixelSize,
@@ -574,8 +610,14 @@ struct EditorView: View {
         switch tool {
         case .looks:
             looksPanel
-        case .tone, .color, .texture, .film:
+        case .tone, .color, .texture:
             gradePanel
+        case .film:
+            if isFilm {
+                gradePanel
+            } else {
+                filmRequiresLookPanel
+            }
         case .crop:
             cropPanel
         }
@@ -590,6 +632,7 @@ struct EditorView: View {
                 HStack(spacing: 6) {
                     ForEach(tabs) { tab in
                         let selected = tab.id == current?.id
+                        let edited = isSubTabEdited(tab)
                         Button {
                             withAnimation(.snappy(duration: 0.2)) { subTab[tool] = tab.id }
                             selectionTick += 1
@@ -597,11 +640,40 @@ struct EditorView: View {
                             Text(tab.name)
                                 .font(.system(size: 12, weight: .semibold))
                                 .padding(.horizontal, 12).padding(.vertical, 6)
-                                .foregroundStyle(selected ? Color.black : Color.white.opacity(0.8))
-                                .background(selected ? Color.white : Color.white.opacity(0.1), in: Capsule())
+                                .foregroundStyle(selected ? Color.black : (edited ? Color.tan : Color.white.opacity(0.8)))
+                                .background(selected ? Color.white : (edited ? Color.tan.opacity(0.14) : Color.white.opacity(0.1)), in: Capsule())
+                                .overlay(
+                                    Capsule().stroke(edited ? Color.tan.opacity(selected ? 1.0 : 0.78) : Color.clear,
+                                                     lineWidth: selected ? 1.5 : 1.25)
+                                )
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("editor.sub.\(tab.id)")
+                    }
+                    // Per-panel `+ More` / `- Less` toggle (only shown on tools with extra controls;
+                    // auto-collapses whenever you switch panels).
+                    if hasAdvancedControls(in: tool) {
+                        let hiddenEdited = !showMoreInTool && hasHiddenAdvancedEdits(in: tool)
+                        Button {
+                            withAnimation(.snappy(duration: 0.22)) { showMoreInTool.toggle() }
+                            selectionTick += 1
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: showMoreInTool ? "minus" : "plus")
+                                    .font(.system(size: 10, weight: .bold))
+                                Text(showMoreInTool ? "Less" : "More")
+                                    .font(.system(size: 12, weight: .semibold))
+                            }
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            .foregroundStyle((showMoreInTool || hiddenEdited) ? Color.tan : Color.white.opacity(0.65))
+                            .background(hiddenEdited ? Color.tan.opacity(0.14) : Color.white.opacity(0.06), in: Capsule())
+                            .overlay(
+                                Capsule().stroke(hiddenEdited ? Color.tan.opacity(0.78) : Color.white.opacity(0.16),
+                                                 lineWidth: hiddenEdited ? 1.25 : 0.75)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("editor.advancedToggle")
                     }
                 }
                 .padding(.leading, 16)
@@ -649,11 +721,10 @@ struct EditorView: View {
             GradeSlider(adjustment: a,
                         value: Binding(get: { session.recipe[keyPath: a.keyPath] },
                                        set: { v in
-                                           // An edit still on older film math moves to today's
-                                           // with the sliders that match its look (the store
-                                           // does this at launch; this covers the rest).
-                                           var r = FilmMigration.migrate(session.recipe,
-                                                                         developsFromRAW: session.developsFromRAW).recipe
+                                           // Fast-path: skip migration check on every drag tick once already on current engine.
+                                           var r = (session.recipe.film != nil && session.recipe.film?.engine != FilmRecipe.currentEngine)
+                                               ? FilmMigration.migrate(session.recipe, developsFromRAW: session.developsFromRAW).recipe
+                                               : session.recipe
                                            r[keyPath: a.keyPath] = v
                                            session.recipe = r
                                        }),
@@ -679,12 +750,22 @@ struct EditorView: View {
             }
             .pickerStyle(.segmented)
             .accessibilityIdentifier("editor.mixChannel")
+        case .gradeZone:
+            Picker("Zone", selection: $gradeZone) {
+                Text("Shadows").tag(0)
+                Text("Midtones").tag(1)
+                Text("Highlights").tag(2)
+            }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier("editor.gradeZone")
         case .toneCurve:
             ToneCurveView(
                 recipe: Binding(
                     get: { session.recipe },
                     set: { next in
-                        let migrated = FilmMigration.migrate(next, developsFromRAW: session.developsFromRAW).recipe
+                        let migrated = (next.film != nil && next.film?.engine != FilmRecipe.currentEngine)
+                            ? FilmMigration.migrate(next, developsFromRAW: session.developsFromRAW).recipe
+                            : next
                         session.recipe = migrated
                     }),
                 histogram: session.histogram,
@@ -801,49 +882,57 @@ struct EditorView: View {
     }
 
     private var looksStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 10) {
-                lookSetMenu
-                ForEach(shownLooks) { look in
-                    let selected = (session.recipe.look ?? "none") == look.id
-                    Button {
-                        pushUndo()
-                        withAnimation(.snappy) { session.apply(look: look) }
-                    } label: {
-                        VStack(spacing: 6) {
-                            Group {
-                                if let thumb = session.lookThumbnails[look.id] {
-                                    Image(uiImage: thumb).resizable().scaledToFill()
-                                } else {
-                                    Color.white.opacity(0.08)
+        HStack(spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    lookSetMenu
+                    ForEach(shownLooks) { look in
+                        let selected = (session.recipe.look ?? "none") == look.id
+                        Button {
+                            pushUndo()
+                            withAnimation(.snappy) { session.apply(look: look) }
+                        } label: {
+                            VStack(spacing: 6) {
+                                Group {
+                                    if let thumb = session.lookThumbnails[look.id] {
+                                        Image(uiImage: thumb).resizable().scaledToFill()
+                                    } else {
+                                        Color.white.opacity(0.08)
+                                    }
                                 }
+                                .frame(width: 68, height: 68)
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .stroke(selected ? Color.tan : Color.clear, lineWidth: 2))
+                                Text(look.name)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(selected ? Color.tan : Color.white.opacity(0.8))
+                                    .lineLimit(1)
                             }
-                            .frame(width: 68, height: 68)
-                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .stroke(selected ? Color.tan : Color.clear, lineWidth: 2))
-                            Text(look.name)
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(selected ? Color.tan : Color.white.opacity(0.8))
                         }
+                        .buttonStyle(PressScaleStyle(scale: 0.94))
                     }
-                    .buttonStyle(PressScaleStyle(scale: 0.94))
                 }
-                Button { showFilterGuide = true } label: {
-                    VStack(spacing: 6) {
-                        Image(systemName: "info.circle")
-                            .font(.system(size: 22, weight: .medium))
-                            .frame(width: 68, height: 68)
-                            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        Text("About").font(.system(size: 11, weight: .semibold))
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(PressScaleStyle(scale: 0.94))
-                .accessibilityLabel("About looks")
+                .padding(.leading, 16)
+                .padding(.trailing, 4)
+                .padding(.top, 10)
             }
-            .padding(.horizontal, 16)
+            // Pinned at right (just like Camera's LOOK strip) so About is never buried past 25+ cards.
+            Button { showFilterGuide = true } label: {
+                VStack(spacing: 6) {
+                    Image(systemName: "info.circle")
+                        .font(.system(size: 20, weight: .medium))
+                        .frame(width: 46, height: 68)
+                        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    Text("About").font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.8))
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressScaleStyle(scale: 0.94))
+            .padding(.trailing, 12)
             .padding(.top, 10)
+            .accessibilityLabel("About looks")
         }
         .sheet(isPresented: $showFilterGuide) {
             FilterGuide(thumbnails: session.lookThumbnails, selectedID: session.recipe.look, looks: shownLooks) { id in
@@ -889,43 +978,50 @@ struct EditorView: View {
         CropPanel(controller: cropper)
     }
 
+    private var filmRequiresLookPanel: some View {
+        VStack(spacing: 12) {
+            Spacer(minLength: 0)
+            Text("Pick a film look to edit Printer Lights, Push / Pull, Crossover, Silver and Halation.")
+                .font(.system(size: 13))
+                .foregroundStyle(.white.opacity(0.65))
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 28)
+            Button {
+                select(.looks)
+            } label: {
+                Text("Choose a Look")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 16).padding(.vertical, 8)
+                    .background(Color.tan, in: Capsule())
+            }
+            .buttonStyle(PressScaleStyle(scale: 0.96))
+            Spacer(minLength: 0)
+        }
+    }
+
     private var toolTabs: some View {
         HStack(spacing: 0) {
             ForEach(tools) { t in
+                let edited = isToolEdited(t)
+                let unavailable = t == .film && !isFilm
                 Button {
                     select(t)
                 } label: {
-                    VStack(spacing: 4) {
+                    VStack(spacing: 3) {
                         Image(systemName: t.symbol).font(.system(size: 18, weight: .medium))
                         Text(t.label).font(.system(size: 10, weight: .semibold))
+                        Circle()
+                            .fill(edited ? Color.tan : Color.clear)
+                            .frame(width: 4, height: 4)
                     }
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .foregroundStyle(tool == t ? Color.white : Color.white.opacity(0.4))
+                    .frame(maxWidth: .infinity, minHeight: 46)
+                    .foregroundStyle(tool == t ? Color.white : Color.white.opacity(unavailable ? 0.24 : 0.42))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("editor.tool.\(t.rawValue)")
             }
-            Button {
-                if tool == .crop { cropper.commitNow() }
-                Task { if await session.saveCopy() { finish("Saved to Photos") } }
-            } label: {
-                ZStack {
-                    Circle().fill(Color.tan)
-                    if session.isSaving {
-                        ProgressView().tint(.black)
-                    } else {
-                        Image(systemName: "square.and.arrow.down")
-                            .font(.system(size: 16, weight: .bold))
-                            .foregroundStyle(.black)
-                    }
-                }
-                .frame(width: 42, height: 42)
-                .padding(.horizontal, 10)
-            }
-            .buttonStyle(PressScaleStyle(scale: 0.94))
-            .disabled(session.isLoading || session.isSaving)
-            .accessibilityIdentifier("editor.export")
         }
         .padding(.top, 8)
         .padding(.bottom, 4)
@@ -980,29 +1076,91 @@ struct EditorView: View {
         withAnimation(.snappy) { session.recipe = last }
     }
 
+    // MARK: Edited indicators
+
+    /// Baseline recipe for the active look (used for reset detents and edited-state dots).
+    private var lookBaseline: EditRecipe {
+        if let look = Look.named(session.recipe.look) { return look.recipe }
+        var base = EditRecipe()
+        if session.recipe.film != nil { base.grain = FilmRecipe.defaultGrain }
+        return base
+    }
+
+    private func isSubTabEdited(_ tab: EditorSubTab) -> Bool {
+        let r = session.recipe
+        let base = lookBaseline
+        switch tab.id {
+        case "toneCurve":
+            return r.hasAnyPointCurve || r.hasParametricCurve
+        case "mixer":
+            return r.mixer?.contains { $0 != 0 } == true
+        case "tinting":
+            return r.gradeShadowAmountValue != 0 || r.gradeMidAmountValue != 0 || r.gradeHighlightAmountValue != 0
+        default:
+            for control in tab.controls {
+                switch control {
+                case .slider(let a):
+                    if abs(r[keyPath: a.keyPath] - defaultValue(a)) > 0.5 { return true }
+                case .toggle(_, _, let kp):
+                    if r[keyPath: kp] != base[keyPath: kp] { return true }
+                default:
+                    break
+                }
+            }
+            return false
+        }
+    }
+
+    private func hasHiddenAdvancedEdits(in t: EditorTool) -> Bool {
+        let r = session.recipe
+        switch t {
+        case .color:
+            return r.gradeShadowAmountValue != 0 || r.gradeMidAmountValue != 0 || r.gradeHighlightAmountValue != 0
+        case .film:
+            return isFilm && (r.filmSilver != 0 || r.filmGrainColor != 0
+                              || r.filmHalationSize != 100 || r.filmHalationColor != 0)
+        case .texture:
+            return r.dehazeValue != 0 || (isFilm && r.filmPixelGrain)
+        default:
+            return false
+        }
+    }
+
+    private func isToolEdited(_ t: EditorTool) -> Bool {
+        switch t {
+        case .looks:
+            return session.recipe.look != nil || session.recipe.appleToneOn
+        case .crop:
+            return !session.recipe.isGeometryIdentity
+        case .tone, .color, .film, .texture:
+            let expanded = t == tool && showMoreInTool
+            if subTabs(t, advanced: expanded).contains(where: isSubTabEdited) { return true }
+            return !expanded && hasHiddenAdvancedEdits(in: t)
+        }
+    }
+
     private func defaultValue(_ adj: Adjustment) -> Double {
-        // A film look's grain is part of the look; reset to that, not to none.
-        if adj.id == "grain" && session.recipe.film != nil { return FilmRecipe.defaultGrain }
         switch adj.id {
-        case "rawNR", "rawLTM", "rawBoost": return session.rawDefault(adj.id) ?? EditRecipe()[keyPath: adj.keyPath]
-        // Original's Apple Tone is Apple's own local tone mapping: the camera's amount.
+        case "rawNR", "rawLTM", "rawBoost":
+            return session.rawDefault(adj.id) ?? EditRecipe()[keyPath: adj.keyPath]
         case "appleTone" where session.recipe.film == nil:
             return session.rawDefault("rawLTM") ?? EditRecipe()[keyPath: adj.keyPath]
-        // Apple Tone's Amount: all of Apple Tone under a film look (0 is the photo with it
-        // off); on Original, the camera's own local tone mapping.
         case "appleToneAmount" where isFilm:
             return 100
         case "appleToneAmount":
             let camera = session.rawDefault("rawLTM") ?? 0
             return camera > 0 ? camera : 100
-        default: return EditRecipe()[keyPath: adj.keyPath]
+        default:
+            // Reset to the active look's own starting value (e.g. Phromagraph grain = 0,
+            // Noir vignette = 34, Portrait 400+ highlightRecovery = 60).
+            return lookBaseline[keyPath: adj.keyPath]
         }
     }
 }
 
 /// A labelled slider: name and value above the track, a mark at the default, the fill
 /// running from the default to the value. Double-tap resets; a tick when it crosses the
-/// default.
+/// default. Dragging vertically away from the track slows scrubbing for fine precision.
 struct GradeSlider: View {
     let adjustment: Adjustment
     @Binding var value: Double
@@ -1011,7 +1169,8 @@ struct GradeSlider: View {
     /// The accessibility identifier, when not `editor.slider.<id>`.
     var identifier: String? = nil
 
-    @State private var dragStart: Double?
+    @State private var lastDragX: CGFloat?
+    @State private var rawValue: Double?
     /// True while a drag is in progress; SwiftUI resets it even when the drag is cancelled
     /// (which `onEnded` never hears about), so a stale start never leaks into the next drag.
     @GestureState private var dragging = false
@@ -1056,12 +1215,19 @@ struct GradeSlider: View {
                     DragGesture(minimumDistance: 0)
                         .updating($dragging) { _, state, _ in state = true }
                         .onChanged { g in
-                            if dragStart == nil { dragStart = value }
-                            // Relative drag (the thumb doesn't jump to the finger), full
-                            // range across the track.
-                            let start = dragStart ?? value
-                            let delta = Double(g.translation.width / max(w, 1)) * span
-                            var v = min(max(start + delta, range.lowerBound), range.upperBound)
+                            if lastDragX == nil {
+                                lastDragX = g.translation.width
+                                rawValue = value
+                            }
+                            let dx = g.translation.width - (lastDragX ?? g.translation.width)
+                            lastDragX = g.translation.width
+                            // Pulling vertically away from the track scales down sensitivity for fine control.
+                            let vy = abs(g.translation.height)
+                            let precision: Double = vy < 30 ? 1.0 : vy < 90 ? 0.4 : 0.15
+                            let delta = Double(dx / max(w, 1)) * span * precision
+                            let nextRaw = min(max((rawValue ?? value) + delta, range.lowerBound), range.upperBound)
+                            rawValue = nextRaw
+                            var v = nextRaw
                             // A little detent at the default.
                             if abs(v - defaultValue) < span * 0.012 { v = defaultValue }
                             v = v.rounded()
@@ -1073,7 +1239,8 @@ struct GradeSlider: View {
                             }
                         }
                         .onEnded { _ in
-                            dragStart = nil
+                            lastDragX = nil
+                            rawValue = nil
                             dragMoved = false
                         }
                 )
@@ -1087,7 +1254,8 @@ struct GradeSlider: View {
         }
         .onChange(of: dragging) { _, active in
             if !active {
-                dragStart = nil
+                lastDragX = nil
+                rawValue = nil
                 dragMoved = false
             }
         }

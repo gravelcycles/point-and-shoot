@@ -52,7 +52,8 @@ struct SettingsView: View {
                 }
 
                 Section {} footer: {
-                    Text("Point & Shoot \(Diag.buildDescription)")
+                    let appName = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Point & Shoot"
+                    Text("\(appName) \(Diag.buildDescription)")
                         .frame(maxWidth: .infinity)
                 }
             }
@@ -271,16 +272,6 @@ struct SettingsView: View {
             }
         }
         Section {
-            Picker("Flash", selection: camera.binding(\.flash)) {
-                ForEach(FlashSetting.allCases) { Text($0.menuLabel).tag($0) }
-            }
-            Picker("Self-timer", selection: camera.binding(\.selfTimer)) {
-                ForEach(SelfTimer.allCases) { Text($0.label).tag($0) }
-            }
-        } header: {
-            Text("Shooting")
-        }
-        Section {
             Toggle("Grid", isOn: camera.binding(\.showGrid))
             Toggle("Level", isOn: camera.binding(\.showLevel))
             Toggle("Histogram", isOn: camera.binding(\.showHistogram))
@@ -382,7 +373,6 @@ struct SettingsView: View {
             Text("For every export and share. Export Size is the longest side; Actual Size keeps each photo's own (cropped) resolution.")
         }
         DefaultGradeSection(camera: camera)
-        EditorControlsSection()
     }
 
     /// "Importing 3 of 12" and a bar, under the import buttons while an import runs.
@@ -468,6 +458,10 @@ struct DefaultGradeSection: View {
         return "New photos start from \(activeName) until you pick \(targetName)."
     }
 
+    private func fmt(_ id: String, _ value: Double) -> String {
+        Adjustment.catalog[id]?.label(value) ?? "\(Int(value.rounded()))"
+    }
+
     private func slider(_ id: String) -> some View {
         let a = Adjustment.catalog[id]!
         return SettingsGradeRow(adjustment: a, value: base[keyPath: a.keyPath]) { v in
@@ -522,19 +516,19 @@ struct DefaultGradeSection: View {
                     }
                     .font(.footnote.weight(.semibold))
                     .buttonStyle(.bordered)
-                    .tint(.yellow)
+                    .tint(.tan)
                     .fixedSize()
                     .accessibilityIdentifier("settings.useDefaultGrade")
                 }
             }
-            group("tone", "Tone", summary: String(format: "%+.1f Stops · Contrast %d", g.exposure / 50, Int(g.contrast))) {
+            group("tone", "Tone", summary: "\(fmt("exposure", g.exposure)) Stops · Contrast \(fmt("contrast", g.contrast))") {
                 slider("exposure")
                 slider("contrast")
                 if g.film != nil { slider("pivot") }
                 slider("highlights")
                 slider("shadows")
             }
-            group("color", "Color", summary: "Warmth \(Int(g.warmth)) · Sat \(Int(g.saturation))") {
+            group("color", "Color", summary: "Warmth \(fmt("warmth", g.warmth)) · Sat \(fmt("saturation", g.saturation))") {
                 slider("warmth")
                 slider("tint")
                 slider("saturation")
@@ -546,9 +540,9 @@ struct DefaultGradeSection: View {
                 if g.film != nil { slider("crossover") }
             }
             // Grain is the film's: a photo without a look starts clean, and grain is added
-            // in the editor (Details → Grain).
+            // in the editor (Texture → Grain).
             group("texture", "Texture", summary: g.film != nil
-                  ? "Grain \(Int(g.grain)) · Halation \(Int(g.filmHalation))" : "Vignette \(Int(g.vignette))") {
+                  ? "Grain \(fmt("grain", g.grain)) · Halation \(fmt("halation", g.filmHalation))" : "Vignette \(fmt("vignette", g.vignette))") {
                 if g.film != nil {
                     slider("grain")
                     slider("grainSize")
@@ -563,35 +557,6 @@ struct DefaultGradeSection: View {
             Text("Default Grade")
         } footer: {
             Text("Saved independently of the camera's LOOK strip: turning a look on or off while shooting won't change this grade. Applies to new photos whenever the camera is on this look, and to Reset This Image in the editor. Without a look, photos start without grain; add it in the editor.")
-        }
-    }
-}
-
-/// Which of the editor's optional controls show (all by default). Stored in the same
-/// place the editor reads (`EditorExtra.storageKey`).
-private struct EditorControlsSection: View {
-    @AppStorage(EditorExtra.storageKey) private var hidden = ""
-
-    var body: some View {
-        Section {
-            ForEach(EditorExtra.allCases) { extra in
-                Toggle(isOn: Binding(get: { !EditorExtra.hidden(hidden).contains(extra) },
-                                     set: { on in
-                                         var set = EditorExtra.hidden(hidden)
-                                         if on { set.remove(extra) } else { set.insert(extra) }
-                                         hidden = EditorExtra.store(set)
-                                     })) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(extra.name)
-                        Text(extra.detail).font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                .accessibilityIdentifier("settings.extra.\(extra.rawValue)")
-            }
-        } header: {
-            Text("Editor Controls")
-        } footer: {
-            Text("Extra controls in the editor. Turning one off hides it; photos already edited with it keep the edit.")
         }
     }
 }
