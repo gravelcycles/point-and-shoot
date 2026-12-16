@@ -605,8 +605,9 @@ struct PhotoViewer: View {
                 }
                     .disabled(shot == nil)
             }
-            if let shot {
-                infoLine(shot)
+            if shot != nil {
+                LiveInfoLine(store: store, scrubState: scrubState, fallbackShot: shot,
+                             storeForever: camera.settings.storeForever)
             } else if selectedID == Self.pendingID {
                 Text("Saving…").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
             }
@@ -620,65 +621,6 @@ struct PhotoViewer: View {
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
         )
-    }
-
-    private func infoLine(_ shot: Shot) -> some View {
-        HStack(spacing: 8) {
-            Text(shot.badge)
-                .font(.system(size: 9, weight: .bold, design: .rounded))
-                .padding(.horizontal, 5).padding(.vertical, 2)
-                .background(Color.white.opacity(0.18), in: RoundedRectangle(cornerRadius: 3))
-                .accessibilityIdentifier("viewer.info.badge")
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 4) {
-                    Text(shot.captured, format: .dateTime.month(.abbreviated).day().year().hour().minute())
-                    // One of an all-lenses group: which lens.
-                    if let zoom = shot.groupZoom {
-                        Text("· \(LensZoom.label(zoom))× of all")
-                            .accessibilityIdentifier("viewer.info.lens")
-                    }
-                    // The look its grade uses (retired looks keep their names).
-                    if let look = Look.displayName((store.cachedRecipe(for: shot.id) ?? store.recipe(for: shot.id)).look) {
-                        Text("· \(look)").foregroundStyle(Color.tan)
-                            .accessibilityIdentifier("viewer.info.look")
-                    }
-                }
-                .font(.system(size: 11, weight: .semibold))
-                .lineLimit(1)
-                if !shot.exposureLine.isEmpty || shot.exposureNote.clipped != nil || shot.exposureNote.dark {
-                    HStack(spacing: 6) {
-                        if !shot.exposureLine.isEmpty {
-                            Text(shot.exposureLine).foregroundStyle(.secondary)
-                        }
-                        // What the RAW itself recorded (`RawExposureCheck`).
-                        if let clipped = shot.exposureNote.clipped {
-                            Label(clipped, systemImage: "arrowtriangle.up.fill")
-                                .foregroundStyle(Color(red: 1, green: 0.4, blue: 0.35))
-                                .accessibilityIdentifier("viewer.info.clipped")
-                        }
-                        if shot.exposureNote.dark {
-                            Label("dark", systemImage: "arrowtriangle.down.fill")
-                                .foregroundStyle(Color(red: 0.45, green: 0.65, blue: 1))
-                                .accessibilityIdentifier("viewer.info.dark")
-                        }
-                    }
-                    .font(.system(size: 10))
-                    .labelStyle(TightLabel())
-                    .lineLimit(1)
-                }
-            }
-            Spacer()
-            if shot.keep {
-                Label("Kept", systemImage: "bookmark.fill")
-                    .font(.system(size: 10, weight: .semibold)).foregroundStyle(Color.tan)
-            } else if let days = ShotRetention.daysLeft(shot, now: Date(), storeForever: camera.settings.storeForever) {
-                Text(days == 1 ? "1 day left" : "\(days) days left")
-                    .font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
-            }
-        }
-        .padding(.horizontal, 10).padding(.vertical, 6)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
-        .accessibilityIdentifier("viewer.info")
     }
 
     private func bottomBar(_ shot: Shot?) -> some View {
@@ -908,9 +850,76 @@ struct ShareItem: Identifiable {
 
 // MARK: - Filmstrip
 
+/// Isolated viewer info bar that follows live filmstrip scrubbing without re-evaluating
+/// `PhotoViewer.body` or the heavy 200-page pager.
+private struct LiveInfoLine: View {
+    let store: ShotStore
+    let scrubState: FilmstripScrubState
+    let fallbackShot: Shot?
+    let storeForever: Bool
+
+    var body: some View {
+        if let shot = scrubState.shotID.flatMap({ store.shot($0) }) ?? fallbackShot {
+            HStack(spacing: 8) {
+                Text(shot.badge)
+                    .font(.system(size: 9, weight: .bold, design: .rounded))
+                    .padding(.horizontal, 5).padding(.vertical, 2)
+                    .background(Color.white.opacity(0.18), in: RoundedRectangle(cornerRadius: 3))
+                    .accessibilityIdentifier("viewer.info.badge")
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 4) {
+                        Text(shot.captured, format: .dateTime.month(.abbreviated).day().year().hour().minute())
+                        if let zoom = shot.groupZoom {
+                            Text("· \(LensZoom.label(zoom))× of all")
+                                .accessibilityIdentifier("viewer.info.lens")
+                        }
+                        if let look = Look.displayName((store.cachedRecipe(for: shot.id) ?? store.recipe(for: shot.id)).look) {
+                            Text("· \(look)").foregroundStyle(Color.tan)
+                                .accessibilityIdentifier("viewer.info.look")
+                        }
+                    }
+                    .font(.system(size: 11, weight: .semibold))
+                    .lineLimit(1)
+                    if !shot.exposureLine.isEmpty || shot.exposureNote.clipped != nil || shot.exposureNote.dark {
+                        HStack(spacing: 6) {
+                            if !shot.exposureLine.isEmpty {
+                                Text(shot.exposureLine).foregroundStyle(.secondary)
+                            }
+                            if let clipped = shot.exposureNote.clipped {
+                                Label(clipped, systemImage: "arrowtriangle.up.fill")
+                                    .foregroundStyle(Color(red: 1, green: 0.4, blue: 0.35))
+                                    .accessibilityIdentifier("viewer.info.clipped")
+                            }
+                            if shot.exposureNote.dark {
+                                Label("dark", systemImage: "arrowtriangle.down.fill")
+                                    .foregroundStyle(Color(red: 0.45, green: 0.65, blue: 1))
+                                    .accessibilityIdentifier("viewer.info.dark")
+                            }
+                        }
+                        .font(.system(size: 10))
+                        .labelStyle(TightLabel())
+                        .lineLimit(1)
+                    }
+                }
+                Spacer()
+                if shot.keep {
+                    Label("Kept", systemImage: "bookmark.fill")
+                        .font(.system(size: 10, weight: .semibold)).foregroundStyle(Color.tan)
+                } else if let days = ShotRetention.daysLeft(shot, now: Date(), storeForever: storeForever) {
+                    Text(days == 1 ? "1 day left" : "\(days) days left")
+                        .font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
+            .accessibilityIdentifier("viewer.info")
+        }
+    }
+}
+
 /// Lightweight full-screen preview shown only while actively scrubbing the bottom filmstrip.
-/// Reads cached thumb/preview images synchronously (0 ms) without touching the heavy
-/// `LazyHStack` / `ZoomableImageView` pager; upgrades to full preview if the finger pauses.
+/// Uses the exact same full-screen `.ignoresSafeArea()` bounds as `ZoomableImageView` so
+/// handing off on release never shifts scale or position.
 private struct ScrubPreviewOverlay: View {
     let store: ShotStore
     let scrubState: FilmstripScrubState
@@ -923,29 +932,29 @@ private struct ScrubPreviewOverlay: View {
             let shown: UIImage? = (upgradedID == id ? upgradedImage : nil)
                 ?? store.cachedImage(shot, .preview)
                 ?? store.cachedImage(shot, .thumb)
-            ZStack {
-                Color.black.ignoresSafeArea()
-                if let shown {
-                    Image(uiImage: shown)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .ignoresSafeArea()
+            GeometryReader { geo in
+                ZStack {
+                    Color.black
+                    if let shown {
+                        Image(uiImage: shown)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: geo.size.width, height: geo.size.height)
+                    }
                 }
             }
+            .ignoresSafeArea()
             .allowsHitTesting(false)
             .task(id: id) {
                 upgradedID = nil
                 upgradedImage = nil
                 if store.cachedImage(shot, .preview) != nil { return }
-                // Cold-cache safety net: if even the thumb isn't cached yet, fetch it immediately (~2 ms).
                 if store.cachedImage(shot, .thumb) == nil,
                    let thumb = await store.image(shot, .thumb),
                    !Task.isCancelled, scrubState.shotID == id {
                     upgradedID = id
                     upgradedImage = thumb
                 }
-                // Wait briefly so rapid flicks don't spawn 2048px decodes for passed frames.
                 try? await Task.sleep(for: .milliseconds(90))
                 guard !Task.isCancelled, scrubState.shotID == id else { return }
                 if let loaded = await store.image(shot, .preview), !Task.isCancelled, scrubState.shotID == id {
@@ -957,175 +966,332 @@ private struct ScrubPreviewOverlay: View {
     }
 }
 
-/// Centered square filmstrip scrubber:
-/// - Every thumbnail is a fixed 42×42 square (never changes size or aspect ratio).
-/// - A stationary white frame sits dead-center, so scrolling causes zero cell re-renders
-///   and the highlight never lags.
-/// - Scrubbing updates `scrubState.shotID` directly from the live scroll geometry (120 fps,
-///   zero pager teardown/jumpiness), and commits `selectedID` once when scrolling settles.
-/// - Swiping the main photo above smoothly scrolls the strip to center the new photo;
-///   tapping any square jumps straight to it.
+/// Native UIKit `UICollectionView` centered square filmstrip scrubber:
+/// - Every thumbnail is a fixed 42×42 square (`pitch = 46pt`) laid out with exact flow
+///   geometry so `contentOffset.x == i * 46` places item `i` dead-center inside the
+///   stationary white frame with 0.00px drift.
+/// - `scrollViewWillEndDragging` snaps every flick/release to exact `round(x / 46) * 46`.
+/// - `scrollViewDidScroll` emits the exact centered shot at 120 fps via `scrubState` with
+///   zero SwiftUI view invalidations on the cells or the 200-page pager.
 struct Filmstrip: View {
     let store: ShotStore
     @Binding var selectedID: String?
     let scrubState: FilmstripScrubState
 
-    private static let cellSide: CGFloat = 42
-    private static let spacing: CGFloat = 4
-    private static let pitch: CGFloat = cellSide + spacing
-
-    /// Non-reactive tracking so scrolling the filmstrip never triggers SwiftUI re-renders
-    /// of the `ScrollView` itself (eliminating mid-scroll jumpiness).
-    private final class ScrollTracker {
-        var isScrubbing = false
-        var syncingFromPager = false
-        var syncGeneration = 0
-        var lastScrubbedIndex: Int?
-    }
-
-    @State private var tracker = ScrollTracker()
+    static let cellSide: CGFloat = 42
+    static let spacing: CGFloat = 4
+    static let pitch: CGFloat = cellSide + spacing
 
     var body: some View {
-        GeometryReader { geo in
-            let sideInset = max(0, (geo.size.width - Self.cellSide) / 2)
-            let shots = store.orderedShots
-            ZStack {
-                ScrollViewReader { proxy in
-                    let scroll = ScrollView(.horizontal, showsIndicators: false) {
-                        LazyHStack(spacing: Self.spacing) {
-                            // Oldest on the left, newest on the right, like the pager above.
-                            ForEach(shots) { shot in
-                                let id = shot.id.uuidString
-                                FilmstripCell(shot: shot, store: store, side: Self.cellSide) {
-                                    Haptics.selectionChanged()
-                                    scrubState.shotID = nil
-                                    selectedID = id
-                                    scrollStrip(proxy, to: id, animated: true)
-                                }
-                                .equatable()
-                                .id(id)
-                            }
-                        }
-                        .padding(.horizontal, sideInset)
-                        .frame(height: 54)
-                        .scrollTargetLayout()
-                    }
-                    .defaultScrollAnchor(.trailing)
-                    .scrollTargetBehavior(.viewAligned)
+        ZStack {
+            FilmstripCollectionRepresentable(
+                store: store,
+                shots: store.orderedShots,
+                membershipVersion: store.membershipVersion,
+                selectedID: $selectedID,
+                scrubState: scrubState)
 
-                    Group {
-                        if #available(iOS 18.0, *) {
-                            scroll
-                                .onScrollPhaseChange { _, phase in
-                                    switch phase {
-                                    case .interacting, .decelerating:
-                                        tracker.syncingFromPager = false
-                                        tracker.isScrubbing = true
-                                    case .animating, .tracking:
-                                        break
-                                    case .idle:
-                                        let wasScrubbing = tracker.isScrubbing
-                                        tracker.syncingFromPager = false
-                                        tracker.isScrubbing = false
-                                        tracker.lastScrubbedIndex = nil
-                                        if wasScrubbing, let finalUUID = scrubState.shotID {
-                                            commitScrub(finalUUID)
-                                        }
-                                    @unknown default:
-                                        break
-                                    }
-                                }
-                                .onScrollGeometryChange(for: Int.self) { g in
-                                    let centerX = g.visibleRect.midX - sideInset - Self.cellSide / 2
-                                    let raw = Int((centerX / Self.pitch).rounded())
-                                    return min(max(raw, 0), max(0, shots.count - 1))
-                                } action: { _, index in
-                                    guard tracker.isScrubbing, !tracker.syncingFromPager,
-                                          shots.indices.contains(index),
-                                          tracker.lastScrubbedIndex != index else { return }
-                                    tracker.lastScrubbedIndex = index
-                                    let shot = shots[index]
-                                    if scrubState.shotID != shot.id {
-                                        Haptics.selectionChanged()
-                                        scrubState.shotID = shot.id
-                                    }
-                                }
-                        } else {
-                            scroll
-                        }
-                    }
-                    .onAppear {
-                        if let id = selectedID {
-                            scrollStrip(proxy, to: id, animated: false)
-                        }
-                    }
-                    .onChange(of: selectedID) { _, id in
-                        guard let id, !tracker.isScrubbing else { return }
-                        scrollStrip(proxy, to: id, animated: true)
-                    }
-                }
-
-                // Stationary centered selection border: always square, zero lag, zero cell diffs.
-                if !shots.isEmpty {
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .stroke(Color.white, lineWidth: 2)
-                        .frame(width: Self.cellSide + 2, height: Self.cellSide + 2)
-                        .shadow(color: .black.opacity(0.6), radius: 3)
-                        .allowsHitTesting(false)
-                }
+            // Stationary centered white selection border — exact 42×42 square frame.
+            if !store.orderedShots.isEmpty {
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .stroke(Color.white, lineWidth: 2)
+                    .frame(width: Self.cellSide + 2, height: Self.cellSide + 2)
+                    .shadow(color: .black.opacity(0.6), radius: 3)
+                    .allowsHitTesting(false)
             }
-        }
-    }
-
-    private func commitScrub(_ id: UUID) {
-        let idString = id.uuidString
-        var t = Transaction()
-        t.disablesAnimations = true
-        withTransaction(t) { selectedID = idString }
-        // Keep the scrub overlay up for one tick while the pager positions on `idString` so
-        // there is never a single-frame flash of the previous page.
-        DispatchQueue.main.async {
-            if !tracker.isScrubbing && scrubState.shotID == id {
-                scrubState.shotID = nil
-            }
-        }
-    }
-
-    private func scrollStrip(_ proxy: ScrollViewProxy, to id: String, animated: Bool) {
-        tracker.syncingFromPager = true
-        tracker.syncGeneration &+= 1
-        let gen = tracker.syncGeneration
-        if animated {
-            withAnimation(.snappy(duration: 0.22)) { proxy.scrollTo(id, anchor: .center) }
-        } else {
-            proxy.scrollTo(id, anchor: .center)
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-            if tracker.syncGeneration == gen { tracker.syncingFromPager = false }
         }
     }
 }
 
-private struct FilmstripCell: View, Equatable {
-    let shot: Shot
+private struct FilmstripCollectionRepresentable: UIViewRepresentable {
     let store: ShotStore
-    let side: CGFloat
-    let onTap: () -> Void
+    let shots: [Shot]
+    let membershipVersion: Int
+    @Binding var selectedID: String?
+    let scrubState: FilmstripScrubState
 
-    static func == (lhs: FilmstripCell, rhs: FilmstripCell) -> Bool {
-        lhs.shot.id == rhs.shot.id
-            && lhs.shot.revision == rhs.shot.revision
-            && lhs.side == rhs.side
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    func makeUIView(context: Context) -> FilmstripCollectionView {
+        let layout = UICollectionViewFlowLayout()
+        layout.scrollDirection = .horizontal
+        layout.itemSize = CGSize(width: Filmstrip.cellSide, height: Filmstrip.cellSide)
+        layout.minimumLineSpacing = Filmstrip.spacing
+        layout.minimumInteritemSpacing = 0
+
+        let cv = FilmstripCollectionView(frame: .zero, collectionViewLayout: layout)
+        cv.backgroundColor = .clear
+        cv.showsHorizontalScrollIndicator = false
+        cv.showsVerticalScrollIndicator = false
+        cv.contentInsetAdjustmentBehavior = .never
+        cv.alwaysBounceHorizontal = true
+        cv.decelerationRate = .normal
+        cv.dataSource = context.coordinator
+        cv.delegate = context.coordinator
+        cv.register(FilmstripThumbnailCell.self, forCellWithReuseIdentifier: FilmstripThumbnailCell.reuseID)
+        cv.onWidthChanged = { [weak coord = context.coordinator] view in
+            coord?.handleWidthChange(view)
+        }
+        context.coordinator.collectionView = cv
+        return cv
     }
 
-    var body: some View {
-        ShotThumbnail(shot: shot, store: store)
-            .frame(width: side, height: side)
-            .clipped()
-            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-            .contentShape(Rectangle())
-            .onTapGesture(perform: onTap)
-            .accessibilityIdentifier("viewer.filmstrip.cell")
+    func updateUIView(_ cv: FilmstripCollectionView, context: Context) {
+        let c = context.coordinator
+        c.parent = self
+        c.syncDataAndSelection(in: cv)
+    }
+
+    final class Coordinator: NSObject, UICollectionViewDataSource, UICollectionViewDelegate {
+        var parent: FilmstripCollectionRepresentable
+        weak var collectionView: FilmstripCollectionView?
+
+        private var shots: [Shot] = []
+        private var lastMembershipVersion = -1
+        private var lastSyncedSelectedID: String?
+        private var didInitialPosition = false
+        private var isUserScrolling = false
+        private var lastLiveIndex: Int?
+
+        init(parent: FilmstripCollectionRepresentable) {
+            self.parent = parent
+            self.shots = parent.shots
+        }
+
+        private func index(for idString: String?) -> Int? {
+            guard let idString, let uuid = UUID(uuidString: idString) else { return nil }
+            return parent.store.orderedIndex(uuid)
+        }
+
+        private func indexForOffset(_ x: CGFloat) -> Int {
+            guard !shots.isEmpty else { return 0 }
+            let raw = Int((x / Filmstrip.pitch).rounded())
+            return min(max(raw, 0), shots.count - 1)
+        }
+
+        func handleWidthChange(_ cv: FilmstripCollectionView) {
+            guard cv.bounds.width > 0 else { return }
+            if let layout = cv.collectionViewLayout as? UICollectionViewFlowLayout {
+                let inset = max(0, (cv.bounds.width - Filmstrip.cellSide) / 2)
+                let vertical = max(0, (cv.bounds.height - Filmstrip.cellSide) / 2)
+                layout.sectionInset = UIEdgeInsets(top: vertical, left: inset, bottom: vertical, right: inset)
+                layout.invalidateLayout()
+                cv.layoutIfNeeded()
+            }
+            if !isUserScrolling, let idx = index(for: parent.selectedID) {
+                let targetX = CGFloat(idx) * Filmstrip.pitch
+                cv.setContentOffset(CGPoint(x: targetX, y: 0), animated: false)
+                didInitialPosition = true
+                lastSyncedSelectedID = parent.selectedID
+            }
+        }
+
+        func syncDataAndSelection(in cv: FilmstripCollectionView) {
+            let membershipChanged = parent.membershipVersion != lastMembershipVersion
+            shots = parent.shots
+
+            if membershipChanged {
+                lastMembershipVersion = parent.membershipVersion
+                cv.reloadData()
+                cv.layoutIfNeeded()
+            } else {
+                // Refresh any visible cells whose shot revision changed (e.g. after edit/develop).
+                for ip in cv.indexPathsForVisibleItems where ip.item < shots.count {
+                    if let cell = cv.cellForItem(at: ip) as? FilmstripThumbnailCell {
+                        cell.configure(shot: shots[ip.item], store: parent.store)
+                    }
+                }
+            }
+
+            guard cv.bounds.width > 0, !isUserScrolling else { return }
+            let targetID = parent.selectedID
+            guard membershipChanged || !didInitialPosition || targetID != lastSyncedSelectedID else { return }
+            guard let idx = index(for: targetID) else { return }
+
+            let targetX = CGFloat(idx) * Filmstrip.pitch
+            let animated = didInitialPosition && !membershipChanged
+            didInitialPosition = true
+            lastSyncedSelectedID = targetID
+            if abs(cv.contentOffset.x - targetX) > 0.5 {
+                cv.setContentOffset(CGPoint(x: targetX, y: 0), animated: animated)
+            }
+        }
+
+        // MARK: UICollectionViewDataSource
+
+        func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
+            shots.count
+        }
+
+        func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
+            let cell = collectionView.dequeueReusableCell(withReuseIdentifier: FilmstripThumbnailCell.reuseID,
+                                                          for: indexPath) as! FilmstripThumbnailCell
+            if indexPath.item < shots.count {
+                cell.configure(shot: shots[indexPath.item], store: parent.store)
+            }
+            return cell
+        }
+
+        // MARK: Tap
+
+        func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+            guard indexPath.item < shots.count else { return }
+            let shot = shots[indexPath.item]
+            let idString = shot.id.uuidString
+            isUserScrolling = false
+            lastLiveIndex = nil
+            parent.scrubState.shotID = nil
+            Haptics.selectionChanged()
+            lastSyncedSelectedID = idString
+            collectionView.setContentOffset(CGPoint(x: CGFloat(indexPath.item) * Filmstrip.pitch, y: 0), animated: true)
+            var t = Transaction()
+            t.disablesAnimations = true
+            withTransaction(t) { parent.selectedID = idString }
+        }
+
+        // MARK: Exact Center-Snapping Live Scrub
+
+        func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+            isUserScrolling = true
+            lastLiveIndex = nil
+            emitLiveIndex(from: scrollView, haptic: false)
+        }
+
+        func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            guard isUserScrolling else { return }
+            emitLiveIndex(from: scrollView, haptic: true)
+        }
+
+        func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint,
+                                       targetContentOffset: UnsafeMutablePointer<CGPoint>) {
+            guard !shots.isEmpty else { return }
+            let snappedIndex = indexForOffset(targetContentOffset.pointee.x)
+            targetContentOffset.pointee.x = CGFloat(snappedIndex) * Filmstrip.pitch
+        }
+
+        func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+            if !decelerate { finishUserScroll(scrollView) }
+        }
+
+        func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+            finishUserScroll(scrollView)
+        }
+
+        private func emitLiveIndex(from scrollView: UIScrollView, haptic: Bool) {
+            guard !shots.isEmpty else { return }
+            let idx = indexForOffset(scrollView.contentOffset.x)
+            guard idx != lastLiveIndex else { return }
+            let shouldTick = haptic && lastLiveIndex != nil
+            lastLiveIndex = idx
+            let shot = shots[idx]
+            if shouldTick { Haptics.selectionChanged() }
+            if parent.scrubState.shotID != shot.id {
+                parent.scrubState.shotID = shot.id
+            }
+        }
+
+        private func finishUserScroll(_ scrollView: UIScrollView) {
+            guard !shots.isEmpty else {
+                isUserScrolling = false
+                parent.scrubState.shotID = nil
+                return
+            }
+            let idx = indexForOffset(scrollView.contentOffset.x)
+            let exactX = CGFloat(idx) * Filmstrip.pitch
+            if abs(scrollView.contentOffset.x - exactX) > 0.5 {
+                scrollView.setContentOffset(CGPoint(x: exactX, y: 0), animated: false)
+            }
+            let shot = shots[idx]
+            let idString = shot.id.uuidString
+
+            // Ensure overlay holds the exact final shot while the pager commits underneath.
+            parent.scrubState.shotID = shot.id
+            lastSyncedSelectedID = idString
+            isUserScrolling = false
+            lastLiveIndex = nil
+
+            var t = Transaction()
+            t.disablesAnimations = true
+            withTransaction(t) { parent.selectedID = idString }
+
+            // Release overlay once the pager has positioned on `idString` (no single-frame flash).
+            let settledID = shot.id
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
+                guard let self, !self.isUserScrolling, self.parent.scrubState.shotID == settledID else { return }
+                self.parent.scrubState.shotID = nil
+            }
+        }
+    }
+}
+
+/// `UICollectionView` subclass that keeps `sectionInset` synchronized with its live width
+/// so item 0 and item N-1 always center dead-on in the stationary selection reticle.
+private final class FilmstripCollectionView: UICollectionView {
+    var onWidthChanged: ((FilmstripCollectionView) -> Void)?
+    private var lastBoundsSize: CGSize = .zero
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if bounds.size != lastBoundsSize, bounds.width > 0, bounds.height > 0 {
+            lastBoundsSize = bounds.size
+            onWidthChanged?(self)
+        }
+    }
+}
+
+/// Reusable 42×42 square thumbnail cell (UIKit-backed for 120 fps zero-diff scrolling).
+private final class FilmstripThumbnailCell: UICollectionViewCell {
+    static let reuseID = "FilmstripThumbnailCell"
+
+    private let imageView = UIImageView()
+    private var currentKey: ShotImageKey?
+    private var loadTask: Task<Void, Never>?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        contentView.backgroundColor = UIColor(white: 0.12, alpha: 1)
+        contentView.layer.cornerRadius = 4
+        contentView.layer.masksToBounds = true
+
+        imageView.contentMode = .scaleAspectFill
+        imageView.clipsToBounds = true
+        imageView.frame = contentView.bounds
+        imageView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        contentView.addSubview(imageView)
+
+        isAccessibilityElement = true
+        accessibilityIdentifier = "viewer.filmstrip.cell"
+        accessibilityTraits = .button
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        loadTask?.cancel()
+        loadTask = nil
+        currentKey = nil
+        imageView.image = nil
+    }
+
+    @MainActor
+    func configure(shot: Shot, store: ShotStore) {
+        let key = ShotImageKey(id: shot.id, revision: shot.revision)
+        if key == currentKey, imageView.image != nil { return }
+        loadTask?.cancel()
+        loadTask = nil
+        currentKey = key
+
+        if let cached = store.cachedImage(shot, .thumb) {
+            imageView.image = cached
+            return
+        }
+        imageView.image = nil
+        loadTask = Task { [weak self] in
+            let loaded = await store.image(shot, .thumb)
+            guard !Task.isCancelled, let self, self.currentKey == key else { return }
+            self.imageView.image = loaded
+        }
     }
 }
 
