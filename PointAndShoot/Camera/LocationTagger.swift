@@ -68,10 +68,10 @@ final class LocationTagger: NSObject, CLLocationManagerDelegate {
 
     var statusText: String {
         switch fix {
-        case .off: "Location tagging is off"
+        case .off: "GPS off"
         case .denied: "Location access is off — enable it in Settings to geotag"
         case .searching: "Searching for GPS… works in airplane mode, best with open sky"
-        case .good(let m): "GPS locked ±\(Int(m.rounded())) m"
+        case .good(let m): "GPS ±\(Int(m.rounded())) m"
         case .rough(let m): "Rough GPS ±\(Int(m.rounded())) m — still improving"
         }
     }

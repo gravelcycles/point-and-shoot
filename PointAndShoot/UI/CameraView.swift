@@ -432,7 +432,8 @@ func cycled<T: Equatable>(_ value: T, in options: [T]) -> T {
     return options[(i + 1) % options.count]
 }
 
-/// Green = locked, pulsing yellow = searching, slashed = off/denied. Tap for details.
+/// Green = fix, pulsing yellow = searching, red slashed = denied, dim slashed = off.
+/// Tap to toggle GPS geotagging on or off.
 struct GPSIndicator: View {
     let tagger: LocationTagger
     let rotation: Angle
@@ -449,8 +450,28 @@ struct GPSIndicator: View {
                 .rotationEffect(rotation)
         }
         .buttonStyle(PressScaleStyle())
-        .onAppear {
+        .accessibilityIdentifier("topbar.gps")
+        .accessibilityLabel("GPS")
+        .accessibilityValue(accessibilityValue)
+        .accessibilityHint("Toggles geotagging")
+        .onAppear { updatePulse() }
+        .onChange(of: isSearching) { _, _ in updatePulse() }
+    }
+
+    private func updatePulse() {
+        if isSearching {
             withAnimation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true)) { pulse = true }
+        } else {
+            withAnimation(.default) { pulse = false }
+        }
+    }
+
+    private var accessibilityValue: String {
+        switch tagger.fix {
+        case .off: "Off"
+        case .denied: "Denied"
+        case .searching: "Searching"
+        case .good, .rough: "On"
         }
     }
 

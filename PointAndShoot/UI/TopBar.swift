@@ -41,8 +41,7 @@ struct TopBar: View {
                          haptics: haptics, label: "Self-timer") { toggle(.timer) }
             .accessibilityIdentifier("topbar.timer")
             GPSIndicator(tagger: camera.location, rotation: rotation) {
-                camera.haptic(.light)
-                camera.toast = camera.location.statusText
+                camera.toggleLocation()
             }
             TopBarButton(symbol: "gearshape.fill", rotation: rotation,
                          haptics: haptics, label: "Settings") {

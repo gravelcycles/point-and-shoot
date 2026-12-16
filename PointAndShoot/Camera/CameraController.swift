@@ -866,6 +866,22 @@ final class CameraController: NSObject {
         update { $0.captureLook = (id == nil || id == "none") ? nil : id }
     }
 
+    /// Tapping the top-bar GPS icon toggles geotagging on or off.
+    func toggleLocation() {
+        haptic(.light)
+        let turningOn = !settings.saveLocation
+        update { $0.saveLocation = turningOn }
+        toast = Self.locationToggleToast(turningOn: turningOn, fix: location.fix)
+    }
+
+    static func locationToggleToast(turningOn: Bool, fix: LocationTagger.Fix) -> String {
+        guard turningOn else { return "GPS off" }
+        if case .denied = fix {
+            return "Location access is off — enable it in Settings to geotag"
+        }
+        return "GPS on"
+    }
+
     // MARK: - Lens & zoom
 
     func select(lens: Lens) {

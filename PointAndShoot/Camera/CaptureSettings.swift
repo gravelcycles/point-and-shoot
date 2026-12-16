@@ -428,16 +428,28 @@ extension CameraSettings {
         return g
     }
 
-    /// The saved default grade, if it belongs to the look the camera is on: what Settings →
-    /// Default Grade edits and new shots start from. A default grade saved for another look
-    /// doesn't apply (picking another look in the camera starts from that look as designed).
-    var defaultGradeForActiveLook: EditRecipe? {
-        // "none" and nil both mean no look.
+    /// The saved default grade (on today's film engine), independent of which look the camera
+    /// is currently shooting. What Settings → Default Grade shows and edits, and what the
+    /// editor's "Reset This Image" restores: turning a look on or off in the camera never
+    /// clears or hides it.
+    var savedDefaultGrade: EditRecipe? {
+        defaultGrade.map { FilmMigration.migrate($0, developsFromRAW: true).recipe }
+    }
+
+    /// Whether the saved default grade applies to new shots right now (true when no default
+    /// grade is saved, or when its look matches the camera's active look).
+    var defaultGradeMatchesActiveLook: Bool {
+        guard let g = defaultGrade else { return true }
         func norm(_ id: String?) -> String? { id == "none" ? nil : id }
-        // On today's film engine: a grade saved with older math moves to it with the sliders
-        // that match its look (`FilmMigration`), so new shots get today's controls.
-        guard let g = defaultGrade, norm(g.look) == norm(activeLook) else { return nil }
-        return FilmMigration.migrate(g, developsFromRAW: true).recipe
+        return norm(g.look) == norm(activeLook)
+    }
+
+    /// The saved default grade, if it belongs to the look the camera is on: what new shots
+    /// start from. A default grade saved for another look stays saved in Settings without
+    /// overriding the look picked in the camera.
+    var defaultGradeForActiveLook: EditRecipe? {
+        guard defaultGradeMatchesActiveLook else { return nil }
+        return savedDefaultGrade
     }
 
     /// The RAW choice: ProRAW, cleaner, by default; Bayer RAW, the sensor's single frame,
