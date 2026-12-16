@@ -154,7 +154,7 @@ final class StackCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
             let o = CGImagePropertyOrientation(rawValue: raw) ?? .up
             // Protect highlights: the frames are k stops dark; the stand-in shouldn't be.
             if plan.underexposure > 0, let bright = Self.brightened(cg, stops: plan.underexposure) { cg = bright }
-            previewJPEG = ShotRenderer.jpegData(of: cg, orientation: o)
+            previewJPEG = Shot.jpegData(of: cg, orientation: o)
             let image = UIImage(cgImage: cg, scale: 1, orientation: UIImage.Orientation(o))
             DispatchQueue.main.async { self.thumbnail(image) }
         }
@@ -343,6 +343,7 @@ final class StackCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
         let frames = stacked
         Task { @MainActor in
             do {
+                #if !APP_EXTENSION
                 let shot = try await ShotStore.shared.add(original: original, fileExtension: "dng", kind: .bayerRAW,
                                                           capturePreview: preview, recipe: look, id: self.plan.shotID,
                                                           exposureCheck: check, stackFrames: frames > 1 ? frames : nil,
@@ -351,6 +352,10 @@ final class StackCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
                                                           // down, so the shadows aren't crushed k stops.
                                                           shadowBiasStops: underexposure)
                 self.completion(note, shot.id)
+                #else
+                throw NSError(domain: "PointAndShoot", code: 4,
+                              userInfo: [NSLocalizedDescriptionKey: "Stacked RAW isn't available from the Lock Screen"])
+                #endif
             } catch {
                 Diag.error(.save, "couldn't store the stacked shot", error)
                 self.completion("Couldn't save: \(error.localizedDescription)", nil)

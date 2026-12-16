@@ -65,9 +65,49 @@
 		A10000000000000000000067 /* PointAndShootTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PointAndShootTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		A10000000000000000000070 /* Exceptions for "PointAndShoot" folder in "PointAndShootLockedCapture" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Assets.xcassets,
+				App/PointAndShootApp.swift,
+				App/Shortcuts.swift,
+				App/TestHooks.swift,
+				Camera/ZeroDeveloper.swift,
+				Editor/CropController.swift,
+				Editor/CropGeometry.swift,
+				Editor/CropOverlay.swift,
+				Editor/EditSession.swift,
+				Editor/EditorHelp.swift,
+				Editor/EditorView.swift,
+				Editor/MetalImageView.swift,
+				Editor/RecipeBaker.swift,
+				Editor/ToneCurveView.swift,
+				Library/GridSelectGestures.swift,
+				Library/LibraryView.swift,
+				Library/LockedCaptureImporter.swift,
+				Library/PhotoLibrary.swift,
+				Library/PhotoViewer.swift,
+				Library/RollLogic.swift,
+				Library/ShotArchive.swift,
+				Library/ShotExporter.swift,
+				Library/ShotRenderer.swift,
+				Library/ShotStore.swift,
+				Library/ZipArchive.swift,
+				UI/DiagnosticsView.swift,
+				UI/IntroView.swift,
+				UI/SettingsView.swift,
+			);
+			target = A10000000000000000000030 /* PointAndShootLockedCapture */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
+
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		A10000000000000000000002 /* PointAndShoot */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				A10000000000000000000070 /* Exceptions for "PointAndShoot" folder in "PointAndShootLockedCapture" target */,
+			);
 			path = PointAndShoot;
 			sourceTree = "<group>";
 		};
@@ -227,6 +267,7 @@
 			dependencies = (
 			);
 			fileSystemSynchronizedGroups = (
+				A10000000000000000000002 /* PointAndShoot */,
 				A1000000000000000000001D /* PointAndShootLockedCapture */,
 				A1000000000000000000001E /* Shared */,
 			);
@@ -640,7 +681,11 @@
 				INFOPLIST_FILE = "Config/LockedCapture-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = "Point & Shoot";
 				INFOPLIST_KEY_NSCameraUsageDescription = "Point & Shoot uses the camera to take photos from the Lock Screen.";
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Point & Shoot tags your Lock Screen photos with where they were taken. Works offline.";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Point & Shoot saves Lock Screen photos to your library.";
+				INFOPLIST_KEY_UIRequiresFullScreen = YES;
+				INFOPLIST_KEY_UIStatusBarHidden = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = UIInterfaceOrientationPortrait;
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -655,6 +700,7 @@
 				SUPPORTS_MACCATALYST = NO;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) APP_EXTENSION";
 				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = "Config/PointAndShoot-Bridging-Header.h";
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = 1;
 			};
@@ -670,7 +716,11 @@
 				INFOPLIST_FILE = "Config/LockedCapture-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = "Point & Shoot";
 				INFOPLIST_KEY_NSCameraUsageDescription = "Point & Shoot uses the camera to take photos from the Lock Screen.";
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Point & Shoot tags your Lock Screen photos with where they were taken. Works offline.";
 				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Point & Shoot saves Lock Screen photos to your library.";
+				INFOPLIST_KEY_UIRequiresFullScreen = YES;
+				INFOPLIST_KEY_UIStatusBarHidden = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = UIInterfaceOrientationPortrait;
 				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -685,6 +735,7 @@
 				SUPPORTS_MACCATALYST = NO;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) APP_EXTENSION";
 				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = "Config/PointAndShoot-Bridging-Header.h";
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = 1;
 			};

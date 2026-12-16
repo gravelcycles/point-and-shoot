@@ -85,6 +85,7 @@ extension AppleToneMap {
         return c
     }()
 
+    #if !APP_EXTENSION
     /// The gain image for a shot (nil: no RAW, or nothing to borrow), from memory, the shot's
     /// folder, or built now. Blocking: call it off the main thread.
     static func gain(for shot: Shot, in dir: URL) -> CIImage? {
@@ -118,4 +119,5 @@ extension AppleToneMap {
         memory.setObject(Entry(image), forKey: key)
         return image
     }
+    #endif
 }

@@ -142,18 +142,26 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(s.startingGrade?.grain, 60, "a film look keeps its grain")
     }
 
-    /// Settings edits the grade for the look the camera is on: a grade saved for another
-    /// look isn't what new shots use, so it isn't what Settings shows.
+    /// Turning off or switching the look in the camera leaves the saved Default Grade intact
+    /// (Settings keeps showing it), while new shots start from whatever look the camera is on.
     func testDefaultGradeForActiveLook() {
         var s = CameraSettings()
         var g = Look.named("phromagraph")!.recipe
         g.exposure = 25
         s.defaultGrade = g
         s.captureLook = "phromagraph"
+        XCTAssertTrue(s.defaultGradeMatchesActiveLook)
+        XCTAssertEqual(s.savedDefaultGrade?.exposure, 25)
         XCTAssertEqual(s.defaultGradeForActiveLook?.exposure, 25)
         s.captureLook = nil
-        XCTAssertNil(s.defaultGradeForActiveLook, "the camera moved to Original: Phromagraph's grade doesn't apply")
+        XCTAssertFalse(s.defaultGradeMatchesActiveLook)
+        XCTAssertEqual(s.savedDefaultGrade?.look, "phromagraph", "turning off the look in the camera preserves the saved default grade")
+        XCTAssertEqual(s.savedDefaultGrade?.exposure, 25)
+        XCTAssertNil(s.defaultGradeForActiveLook, "the camera moved to Original: Phromagraph's grade doesn't apply to new shots")
         XCTAssertNil(s.startingGrade)
+        s.captureLook = "phromagraph"
+        XCTAssertTrue(s.defaultGradeMatchesActiveLook)
+        XCTAssertEqual(s.startingGrade?.exposure, 25, "turning Phromagraph back on restores the saved default grade")
     }
 
     func testAnUnreadableDefaultGradeKeepsTheRestOfTheSettings() throws {
@@ -178,6 +186,32 @@ final class SettingsTests: XCTestCase {
         s.rawMode = .bayer
         XCTAssertTrue(s.wantsPlainLiveView)
         XCTAssertNil(s.viewfinderLookRecipe)
+    }
+
+    func testPlainLiveViewHidesLookTurnedOnAfterEnablingPlainLiveView() {
+        var s = CameraSettings()
+        s.plainLiveView = true
+        XCTAssertNil(s.viewfinderLookRecipe)
+        s.captureLook = "phromagraph"
+        var custom = Look.named("phromagraph")!.recipe
+        custom.exposure = 25
+        s.defaultGrade = custom
+        XCTAssertNil(s.viewfinderLookRecipe, "turning on a look while plain live view is on keeps the viewfinder plain")
+        XCTAssertEqual(s.startingGrade?.look, "phromagraph")
+        XCTAssertEqual(s.startingGrade?.exposure, 25)
+        s.captureLook = "punch"
+        XCTAssertNil(s.viewfinderLookRecipe)
+        XCTAssertEqual(s.startingGrade?.look, "punch")
+        s.plainLiveView = false
+        XCTAssertEqual(s.viewfinderLookRecipe?.look, "punch")
+    }
+
+    func testLocationToggleToast() {
+        XCTAssertEqual(CameraController.locationToggleToast(turningOn: false, fix: .off), "GPS off")
+        XCTAssertEqual(CameraController.locationToggleToast(turningOn: false, fix: .good(10)), "GPS off")
+        XCTAssertEqual(CameraController.locationToggleToast(turningOn: true, fix: .searching), "GPS on")
+        XCTAssertEqual(CameraController.locationToggleToast(turningOn: true, fix: .good(12)), "GPS on")
+        XCTAssertTrue(CameraController.locationToggleToast(turningOn: true, fix: .denied).contains("Settings"))
     }
 
     /// Print isn't a look you can pick any more (Phromagraph is the same rendering).

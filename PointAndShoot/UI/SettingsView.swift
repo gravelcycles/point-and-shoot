@@ -435,13 +435,27 @@ struct DefaultGradeSection: View {
     let camera: CameraController
     @State private var open: Set<String> = []
 
-    /// The grade for the look the camera is on. It used to show the saved default grade
-    /// whatever look it was saved with: after picking another look in the camera, Settings
-    /// showed (and edited) a grade new shots no longer used, so changes "don't always
-    /// update" new photos.
+    /// The saved default grade (independent of the camera's LOOK strip). Turning a look on or
+    /// off while shooting never clears or hides it.
     private var base: EditRecipe {
-        let s = camera.settings
-        return s.defaultGradeForActiveLook ?? Look.named(s.captureLook)?.recipe ?? EditRecipe()
+        camera.settings.savedDefaultGrade ?? EditRecipe()
+    }
+
+    private func defaultLookName(_ g: EditRecipe) -> String {
+        Look.named(g.look)?.name ?? "Original"
+    }
+
+    private func mismatchTitle(_ s: CameraSettings) -> String {
+        if let active = Look.named(s.captureLook) {
+            return "Camera is on \(active.name)"
+        }
+        return "Camera look is off"
+    }
+
+    private func mismatchDetail(_ s: CameraSettings, grade g: EditRecipe) -> String {
+        let activeName = Look.named(s.captureLook)?.name ?? "Original"
+        let targetName = defaultLookName(g)
+        return "New photos start from \(activeName) until you pick \(targetName)."
     }
 
     private func fmt(_ id: String, _ value: Double) -> String {
@@ -472,19 +486,41 @@ struct DefaultGradeSection: View {
     }
 
     var body: some View {
+        let s = camera.settings
         let g = base
         Section {
             Picker("Look", selection: Binding(get: { g.look ?? "none" },
                                               set: { id in
                                                   let look = Look.all.first { $0.id == id } ?? Look.all[0]
                                                   camera.update {
-                                                      $0.defaultGrade = look.recipe
+                                                      $0.defaultGrade = look.id == "none" ? nil : look.recipe
                                                       $0.captureLook = look.id == "none" ? nil : look.id
                                                   }
                                               })) {
                 ForEach(Look.all) { Text($0.name).tag($0.id) }
             }
             .accessibilityIdentifier("settings.defaultLook")
+            if s.defaultGrade != nil && !s.defaultGradeMatchesActiveLook {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(mismatchTitle(s))
+                            .font(.footnote.weight(.medium))
+                        Text(mismatchDetail(s, grade: g))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 8)
+                    Button("Use") {
+                        camera.setCaptureLook(g.look)
+                    }
+                    .font(.footnote.weight(.semibold))
+                    .buttonStyle(.bordered)
+                    .tint(.tan)
+                    .fixedSize()
+                    .accessibilityIdentifier("settings.useDefaultGrade")
+                }
+            }
             group("tone", "Tone", summary: "\(fmt("exposure", g.exposure)) Stops · Contrast \(fmt("contrast", g.contrast))") {
                 slider("exposure")
                 slider("contrast")
@@ -516,11 +552,11 @@ struct DefaultGradeSection: View {
             }
             Button("Reset to Defaults") { camera.update { $0.defaultGrade = nil } }
                 .settingsRow()
-                .disabled(camera.settings.defaultGrade == nil)
+                .disabled(s.defaultGrade == nil)
         } header: {
             Text("Default Grade")
         } footer: {
-            Text("The look and settings every new photo starts with, and what the editor's Reset This Image restores. It's for the look the camera is on: picking another look in the camera starts from that look instead. Without a look, photos start without grain; add it in the editor. Changing this doesn't affect photos you've already taken.")
+            Text("Saved independently of the camera's LOOK strip: turning a look on or off while shooting won't change this grade. Applies to new photos whenever the camera is on this look, and to Reset This Image in the editor. Without a look, photos start without grain; add it in the editor.")
         }
     }
 }

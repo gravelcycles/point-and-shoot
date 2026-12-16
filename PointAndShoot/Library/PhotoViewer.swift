@@ -169,13 +169,20 @@ struct PhotoViewer: View {
         let id = UUID()
     }
 
-    init(store: ShotStore, camera: CameraController) {
+    private let openEditorOnAppear: Bool
+    @State private var didAutoOpenEditor = false
+
+    init(store: ShotStore, camera: CameraController, initialShotID: UUID? = nil,
+         openEditor: Bool = false, openGrid: Bool = false) {
         self.store = store
         self.camera = camera
-        let waiting = camera.capturesInFlight > 0
+        self.openEditorOnAppear = openEditor
+        let waiting = initialShotID == nil && camera.capturesInFlight > 0
         _awaitingCapture = State(initialValue: waiting)
-        _selectedID = State(initialValue: waiting ? Self.pendingID
-                            : (camera.lastSavedShotID?.uuidString ?? store.shots.first?.id.uuidString))
+        _showGrid = State(initialValue: openGrid)
+        _selectedID = State(initialValue: initialShotID?.uuidString
+                            ?? (waiting ? Self.pendingID
+                                : (camera.lastSavedShotID?.uuidString ?? store.shots.first?.id.uuidString)))
     }
 
     /// A shot is still saving: show its page ("Developing…") at once, over the camera's
@@ -290,7 +297,13 @@ struct PhotoViewer: View {
             gridBridge.cancelPendingScroll()
             tracker.logSummary(shotCount: store.shots.count)
         }
-        .task { reconcileSelection() }
+        .task {
+            reconcileSelection()
+            if openEditorOnAppear, !didAutoOpenEditor, let shot = selectedShot {
+                didAutoOpenEditor = true
+                editing = shot
+            }
+        }
         .onChange(of: store.membershipVersion) { _, _ in reconcileSelection() }
         .onChange(of: camera.capturesInFlight) { _, _ in reconcileSelection() }
         .onChange(of: camera.lastSavedShotID) { _, _ in reconcileSelection() }
@@ -336,7 +349,7 @@ struct PhotoViewer: View {
                 }
             Color.clear
                 .fullScreenCover(item: $editing) { shot in
-                    EditorView(shot: shot, store: store, defaultGrade: camera.settings.defaultGrade,
+                    EditorView(shot: shot, store: store, defaultGrade: camera.settings.savedDefaultGrade,
                                onSetDefault: { grade in
                                    camera.update {
                                        $0.defaultGrade = grade
@@ -844,11 +857,6 @@ struct PhotoViewer: View {
             if banner?.id == b.id { withAnimation(.easeOut(duration: 0.25)) { banner = nil } }
         }
     }
-}
-
-extension Color {
-    /// Chromagraph-style accent for library actions (export, keep).
-    static let tan = Color(red: 0.80, green: 0.70, blue: 0.53)
 }
 
 struct ShareItem: Identifiable {

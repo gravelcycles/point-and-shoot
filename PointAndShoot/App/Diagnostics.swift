@@ -159,6 +159,7 @@ enum Diag {
         log(.app, "— launch — \(buildDescription) · \(deviceModel) · iOS \(UIDevice.current.systemVersion)")
         log(.perms, permissionSummary())
 
+        #if !APP_EXTENSION
         if !TestHooks.isUnitTestHost {
             NSSetUncaughtExceptionHandler { exception in
                 // The app is about to die: write straight to the file, no queues.
@@ -172,6 +173,7 @@ enum Diag {
             }
             MXMetricManager.shared.add(metrics)
         }
+        #endif
 
         let nc = NotificationCenter.default
         nc.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: nil) { _ in
