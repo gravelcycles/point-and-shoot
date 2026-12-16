@@ -26,6 +26,8 @@ struct CameraView: View {
     @State private var viewerLaunchShotID: UUID?
     @State private var viewerLaunchEdit = false
     @State private var viewerLaunchGrid = false
+    /// Shown while waiting for iOS to finish handing off a Lock Screen shot for Edit.
+    @State private var openingLockedShot = false
     #endif
     @State private var reticle: CGPoint?
     @State private var reticleLocked = false
@@ -68,6 +70,21 @@ struct CameraView: View {
                 PermissionView()
                 #endif
             }
+            #if !APP_EXTENSION
+            if openingLockedShot {
+                ZStack {
+                    Color.black.ignoresSafeArea()
+                    VStack(spacing: 12) {
+                        ProgressView().tint(.white).controlSize(.large)
+                        Text("Opening photo…")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.85))
+                    }
+                }
+                .transition(.opacity)
+                .zIndex(5)
+            }
+            #endif
         }
         .onAppear {
             camera.start()
@@ -460,38 +477,56 @@ struct CameraView: View {
     /// Unlocked from the Lock Screen extension (Edit / Library / Settings).
     @MainActor
     private func handleLockedHandoff(_ activity: NSUserActivity) async {
-        await camera.syncSettingsFromAppContext()
+        Task { await camera.syncSettingsFromAppContext() }
         let rawDest = activity.userInfo?[LockedCaptureHandoff.destinationKey] as? String
         let dest = rawDest.flatMap(LockedCaptureHandoff.Destination.init(rawValue:)) ?? .camera
         let fileName = activity.userInfo?[LockedCaptureHandoff.fileNameKey] as? String
         Diag.log(.importer, "handoff: dest=\(dest.rawValue), file=\(fileName ?? "-")")
-        let matchedShotID = await LockedCaptureImporter.waitForImport(fileName: fileName)
+
         switch dest {
         case .settings:
+            // Open immediately; any Lock Screen photos import in the background.
             showLibrary = false
             showSettings = true
+            Task { await LockedCaptureImporter.importPending() }
         case .library:
+            // Open immediately; new Lock Screen shots pop into the grid as iOS delivers them.
             viewerLaunchShotID = nil
             viewerLaunchEdit = false
             viewerLaunchGrid = true
-            if showLibrary { showLibrary = false }
+            if showLibrary {
+                showLibrary = false
+                try? await Task.sleep(for: .milliseconds(30))
+            }
             showLibrary = true
+            Task { await LockedCaptureImporter.importPending() }
         case .viewer, .edit:
-            let shotID = matchedShotID
-                ?? fileName.flatMap { LockedCaptureImporter.importedShotID(forFileName: $0) }
-                ?? store.newest?.id
+            // Wait for iOS to finish handing off this specific Lock Screen shot (~1–1.5s for ProRAW)
+            // behind a clean dark screen instead of flashing the live camera.
+            let alreadyImported = fileName.flatMap { LockedCaptureImporter.importedShotID(forFileName: $0) }
+            let shotID: UUID?
+            if let alreadyImported {
+                shotID = alreadyImported
+            } else if let fileName {
+                openingLockedShot = true
+                defer { openingLockedShot = false }
+                shotID = await LockedCaptureImporter.waitForImport(fileName: fileName) ?? store.newest?.id
+            } else {
+                _ = await LockedCaptureImporter.importPending()
+                shotID = store.newest?.id
+            }
             Diag.log(.importer, "handoff opening viewer: shot=\(shotID?.uuidString.prefix(8) ?? "none") edit=\(dest == .edit)")
             viewerLaunchShotID = shotID
             viewerLaunchEdit = (dest == .edit) && shotID != nil
             viewerLaunchGrid = false
             if showLibrary {
-                // Re-present cleanly if the viewer was already up so it jumps to the new shot.
                 showLibrary = false
-                try? await Task.sleep(for: .milliseconds(50))
+                try? await Task.sleep(for: .milliseconds(30))
             }
             showLibrary = true
         case .camera:
             showLibrary = false
+            Task { await LockedCaptureImporter.importPending() }
         }
     }
     #endif

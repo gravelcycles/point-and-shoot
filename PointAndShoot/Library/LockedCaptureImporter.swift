@@ -75,24 +75,25 @@ enum LockedCaptureImporter {
         return sessionMap
     }
 
-    /// Waits for a Lock Screen handoff shot (`fileName`) to finish arriving via
+    /// Waits for a specific Lock Screen handoff shot (`fileName`) to finish arriving via
     /// `sessionContentUpdates` and importing into `ShotStore`.
-    static func waitForImport(fileName: String?, timeout: Duration = .seconds(4)) async -> UUID? {
+    static func waitForImport(fileName: String, timeout: Duration = .seconds(4)) async -> UUID? {
         guard #available(iOS 18.0, *) else { return nil }
         startObserving()
         _ = await importPending()
-        if let fileName, let id = sessionMap[fileName] { return id }
+        if let id = sessionMap[fileName] { return id }
 
         let deadline = ContinuousClock.now + timeout
         while ContinuousClock.now < deadline {
             let remaining = deadline - ContinuousClock.now
-            let step = min(remaining, .milliseconds(350))
+            let step = min(remaining, .milliseconds(500))
             if step <= .zero { break }
             await waitForNextImportSignal(maxWait: step)
+            if let id = sessionMap[fileName] { return id }
             _ = await importPending()
-            if let fileName, let id = sessionMap[fileName] { return id }
+            if let id = sessionMap[fileName] { return id }
         }
-        return fileName.flatMap { sessionMap[$0] }
+        return sessionMap[fileName]
     }
 
     private static func waitForNextImportSignal(maxWait: Duration) async {
