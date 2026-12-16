@@ -167,12 +167,17 @@ final class SettingsTests: XCTestCase {
 
     func testPlainLiveView() {
         var s = CameraSettings()
+        s.captureLook = "phromagraph"
         XCTAssertFalse(s.plainLiveView, "Experimental: off by default")
         XCTAssertFalse(s.wantsPlainLiveView)
+        XCTAssertEqual(s.viewfinderLookRecipe?.look, "phromagraph")
         s.plainLiveView = true
         XCTAssertTrue(s.wantsPlainLiveView, "every photo develops the RAW alone")
+        XCTAssertNil(s.viewfinderLookRecipe, "plain live view hides the capture look in the viewfinder")
+        XCTAssertEqual(s.startingGrade?.look, "phromagraph", "captured photos still get the picked look")
         s.rawMode = .bayer
         XCTAssertTrue(s.wantsPlainLiveView)
+        XCTAssertNil(s.viewfinderLookRecipe)
     }
 
     /// Print isn't a look you can pick any more (Phromagraph is the same rendering).

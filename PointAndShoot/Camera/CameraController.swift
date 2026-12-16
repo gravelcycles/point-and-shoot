@@ -415,11 +415,10 @@ final class CameraController: NSObject {
     }
 
     /// The look the viewfinder renders: the capture look, plus the exposure correction that
-    /// makes it predict the RAW-developed photo (`ViewfinderMatch`). The corrected table is
-    /// built on a background queue first; meanwhile the look shows uncorrected.
+    /// makes it predict the RAW-developed photo (`ViewfinderMatch`). Returns nil when Plain
+    /// live view is on so the viewfinder stays ungraded while captured photos still get the look.
     private func viewfinderLook(_ s: CameraSettings) -> EditRecipe? {
-        // What new shots start with (the default grade, or the picked look).
-        guard let look = s.startingGrade else { return nil }
+        guard let look = s.viewfinderLookRecipe else { return nil }
         guard look.film != nil, viewfinderExposure != 0 else { return look }
         let grade = (try? JSONEncoder().encode(look)).map { String($0.hashValue) } ?? ""
         let key = "\(s.activeLook ?? "")@\(viewfinderExposure)@\(grade)"
@@ -449,7 +448,7 @@ final class CameraController: NSObject {
         let next = ViewfinderMatch.stepped(ViewfinderMatch.correction(ev100: ev), current: viewfinderExposure)
         guard next != viewfinderExposure else { return }
         viewfinderExposure = next
-        if settings.startingGrade?.film != nil {
+        if settings.viewfinderLookRecipe?.film != nil {
             Diag.log(.capture, String(format: "viewfinder match %+.2f EV (scene EV100 %.1f)", next, ev))
             pushRendererConfig()
         }
@@ -800,14 +799,9 @@ final class CameraController: NSObject {
             let global = plain && format.isGlobalToneMappingSupported
             if d.isGlobalToneMappingEnabled != global { d.isGlobalToneMappingEnabled = global }
             if plain || announce {
-                Diag.log(.session, "plain live view \(plain ? "on" : "off"): video HDR "
+                Diag.log(.session, "plain live view \(plain ? "on" : "off"): look in viewfinder \(plain ? "off" : "on"), video HDR "
                          + "\(format.isVideoHDRSupported ? (d.isVideoHDREnabled ? "on" : "off") : "unsupported"), "
                          + "global tone mapping \(format.isGlobalToneMappingSupported ? (d.isGlobalToneMappingEnabled ? "on" : "off") : "unsupported")")
-            }
-            if plain && announce && !format.isGlobalToneMappingSupported {
-                DispatchQueue.main.async {
-                    self.toast = "This lens can't do a plain live view in photo mode: little will change"
-                }
             }
         }
     }
