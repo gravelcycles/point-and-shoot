@@ -122,6 +122,9 @@ final class EditSession {
     init(shot: Shot, store: ShotStore) {
         self.shot = shot
         self.store = store
+        let initial = store.recipe(for: shot.id)
+        self.savedRecipe = initial
+        self.recipe = initial
     }
 
     private var dir: URL { store.dir(shot.id) }

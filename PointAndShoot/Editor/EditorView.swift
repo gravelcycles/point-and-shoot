@@ -33,7 +33,7 @@ enum EditorExtra: String, CaseIterable, Identifiable {
     case printer, process, silver, halation, grading, curve, dehaze, masks, localTone, blackPoint
     var id: String { rawValue }
     static let storageKey = "editor.hiddenControls"
-    static let advancedStorageKey = "editor.advancedControls"
+    static let advancedStorageKey = "editor.alwaysShowAdvanced"
 
     var name: String {
         switch self {
@@ -158,8 +158,9 @@ struct EditorView: View {
     @AppStorage(EditorExtra.storageKey) private var hiddenExtras = ""
     @State private var hiddenSet: Set<EditorExtra> = []
     private func shows(_ extra: EditorExtra) -> Bool { !hiddenSet.contains(extra) }
-    /// Film tool shows whenever a film look is active.
-    private var tools: [EditorTool] { EditorTool.allCases.filter { $0 != .film || isFilm } }
+    /// Keep all 6 tools in stable positions so muscle memory never shifts; Film shows a
+    /// clean prompt to pick a film look when editing Original.
+    private var tools: [EditorTool] { EditorTool.allCases }
 
     /// Called with a short message ("Saved") after a successful save.
     private let onSaved: (String) -> Void
@@ -258,6 +259,7 @@ struct EditorView: View {
             }
             return tabs
         case .film:
+            guard isFilm else { return [] }
             var tabs: [EditorSubTab] = []
             if shows(.printer) {
                 tabs.append(EditorSubTab(id: "printer", name: "Printer Lights",
@@ -328,6 +330,7 @@ struct EditorView: View {
             toolPanel
                 .frame(height: panelHeight)
                 .animation(.snappy(duration: 0.22), value: panelHeight)
+                .disabled(session.isLoading)
             toolTabs
         }
         .background(Color.black.ignoresSafeArea())
@@ -359,10 +362,6 @@ struct EditorView: View {
         // Auto-collapse `+ More` whenever switching between panels.
         .onChange(of: tool) { _, _ in
             if showMoreInTool { showMoreInTool = false }
-        }
-        // The Film tool leaves the bar when the look stops being a film look.
-        .onChange(of: tools) { _, available in
-            if !available.contains(tool) { withAnimation(.snappy(duration: 0.25)) { tool = .tone } }
         }
         .interactiveDismissDisabled(session.hasChanges)
         .confirmationDialog("Discard your changes?", isPresented: $confirmDiscard, titleVisibility: .visible) {
@@ -663,8 +662,14 @@ struct EditorView: View {
         switch tool {
         case .looks:
             looksPanel
-        case .tone, .color, .film, .texture:
+        case .tone, .color, .texture:
             gradePanel
+        case .film:
+            if isFilm {
+                gradePanel
+            } else {
+                filmRequiresLookPanel
+            }
         case .crop:
             cropPanel
         }
@@ -1025,10 +1030,33 @@ struct EditorView: View {
         CropPanel(controller: cropper)
     }
 
+    private var filmRequiresLookPanel: some View {
+        VStack(spacing: 12) {
+            Spacer(minLength: 0)
+            Text("Pick a film look to edit Printer Lights, Push / Pull, Crossover, Silver and Halation.")
+                .font(.system(size: 13))
+                .foregroundStyle(.white.opacity(0.65))
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 28)
+            Button {
+                select(.looks)
+            } label: {
+                Text("Choose a Look")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 16).padding(.vertical, 8)
+                    .background(Color.tan, in: Capsule())
+            }
+            .buttonStyle(PressScaleStyle(scale: 0.96))
+            Spacer(minLength: 0)
+        }
+    }
+
     private var toolTabs: some View {
         HStack(spacing: 0) {
             ForEach(tools) { t in
                 let edited = isToolEdited(t)
+                let unavailable = t == .film && !isFilm
                 Button {
                     select(t)
                 } label: {
@@ -1040,7 +1068,7 @@ struct EditorView: View {
                             .frame(width: 4, height: 4)
                     }
                     .frame(maxWidth: .infinity, minHeight: 46)
-                    .foregroundStyle(tool == t ? Color.white : Color.white.opacity(0.42))
+                    .foregroundStyle(tool == t ? Color.white : Color.white.opacity(unavailable ? 0.24 : 0.42))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)

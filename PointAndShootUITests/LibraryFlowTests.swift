@@ -221,9 +221,11 @@ final class LibraryFlowTests: XCTestCase {
     func testFilmToolAndAutoClosingMoreAndRemovedToneTabs() {
         openViewer()
         app.buttons["viewer.edit"].tap()
-        XCTAssertTrue(app.buttons["editor.tool.tone"].waitForExistence(timeout: 8))
-        Thread.sleep(forTimeInterval: 1.5)
-        // Pick a film look so the Film tool appears.
+        let save = app.buttons["editor.save"]
+        XCTAssertTrue(save.waitForExistence(timeout: 8))
+        expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: save)
+        waitForExpectations(timeout: 10)
+        // Pick a film look so the Film tool unlocks its darkroom tabs.
         let phromagraph = app.buttons["Phromagraph"]
         XCTAssertTrue(phromagraph.waitForExistence(timeout: 3), "Phromagraph look missing")
         phromagraph.tap()
