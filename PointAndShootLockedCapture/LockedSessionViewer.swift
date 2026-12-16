@@ -1,0 +1,460 @@
+import SwiftUI
+
+/// Full-screen viewer for photos taken during THIS locked session.
+/// Supports horizontal paging, Photos-style pinch/double-tap zoom (`ZoomableImageView`),
+/// swipe-down to return to shooting, deleting bad shots before import, and unlocking into
+/// the main app to edit or browse the full library.
+struct LockedSessionViewer: View {
+    let store: LockedShotStore
+    let camera: CameraController
+    let onOpenApp: (LockedCaptureHandoff.Destination, String?) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var selectedID: String?
+    @State private var awaitingCapture: Bool
+    @State private var chromeHidden = false
+    @State private var dragY: CGFloat = 0
+    @State private var pageZoomed = false
+    @State private var pinchedDuringDrag = false
+    @State private var lastMultiTouch = Date.distantPast
+    @State private var confirmDelete: LockedShot?
+    @GestureState private var dismissDragActive = false
+
+    private static let pendingID = "locked.pending"
+    private var recentlyPinched: Bool { Date().timeIntervalSince(lastMultiTouch) < 0.6 }
+
+    init(store: LockedShotStore, camera: CameraController,
+         onOpenApp: @escaping (LockedCaptureHandoff.Destination, String?) -> Void) {
+        self.store = store
+        self.camera = camera
+        self.onOpenApp = onOpenApp
+        let waiting = camera.capturesInFlight > 0
+        _awaitingCapture = State(initialValue: waiting)
+        _selectedID = State(initialValue: waiting ? Self.pendingID : store.newest?.id.uuidString)
+    }
+
+    private var selectedShot: LockedShot? {
+        guard let selectedID, let id = UUID(uuidString: selectedID) else { return nil }
+        return store.shot(id)
+    }
+
+    private var selectedIndex: Int? {
+        guard let shot = selectedShot else { return nil }
+        return store.shots.firstIndex(of: shot)
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black
+                .opacity(1 - min(Double(dragY) / 400, 0.7))
+                .ignoresSafeArea()
+
+            Group {
+                if store.shots.isEmpty && !awaitingCapture {
+                    emptyState
+                } else {
+                    pager
+                }
+            }
+            .offset(y: dragY)
+            .scaleEffect(1 - min(dragY / 2400, 0.12))
+
+            if !chromeHidden && dragY == 0 {
+                VStack(spacing: 0) {
+                    topBar
+                    Spacer()
+                    if !store.shots.isEmpty {
+                        bottomBar
+                    }
+                }
+                .transition(.opacity)
+            }
+        }
+        .preferredColorScheme(.dark)
+        .statusBarHidden(chromeHidden)
+        .confirmationDialog("Delete this photo?", isPresented: Binding(
+            get: { confirmDelete != nil },
+            set: { if !$0 { confirmDelete = nil } }
+        ), titleVisibility: .visible) {
+            Button("Delete Photo", role: .destructive) {
+                if let shot = confirmDelete { delete(shot) }
+                confirmDelete = nil
+            }
+        } message: {
+            Text("This photo won't be imported into your library.")
+        }
+        .onChange(of: camera.capturesInFlight) { _, inFlight in
+            if awaitingCapture && inFlight == 0 {
+                awaitingCapture = false
+                if selectedID == Self.pendingID || selectedID == nil {
+                    selectedID = store.newest?.id.uuidString
+                }
+            }
+        }
+        .onChange(of: store.shots.map(\.id)) { _, ids in
+            if awaitingCapture, let last = ids.last, camera.capturesInFlight == 0 {
+                awaitingCapture = false
+                selectedID = last.uuidString
+            } else if selectedID == nil, let last = ids.last {
+                selectedID = last.uuidString
+            }
+        }
+        .onChange(of: pageZoomed) { _, zoomed in
+            if zoomed, dragY != 0 { withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { dragY = 0 } }
+        }
+        .onChange(of: dismissDragActive) { _, active in
+            guard !active else { return }
+            if dragY != 0 {
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { dragY = 0 }
+            }
+        }
+        .onChange(of: selectedID) { _, _ in
+            pageZoomed = false
+            pinchedDuringDrag = false
+        }
+    }
+
+    // MARK: - Empty state
+
+    private var emptyState: some View {
+        VStack(spacing: 16) {
+            Image(systemName: "photo.on.rectangle.angled")
+                .font(.system(size: 44, weight: .thin))
+                .foregroundStyle(.white.opacity(0.6))
+            Text("No photos in this session")
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(.white)
+            Text("Photos you take while locked appear here. Unlock to browse or edit your full library.")
+                .font(.subheadline)
+                .foregroundStyle(.white.opacity(0.65))
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 36)
+            Button {
+                onOpenApp(.library, nil)
+            } label: {
+                Label("Open Library", systemImage: "lock.open.fill")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 20).padding(.vertical, 11)
+                    .background(Color.tan, in: Capsule())
+            }
+            .buttonStyle(PressScaleStyle(scale: 0.95))
+            .padding(.top, 4)
+        }
+    }
+
+    // MARK: - Pager
+
+    private var pager: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            LazyHStack(spacing: 0) {
+                ForEach(store.shots) { shot in
+                    let id = shot.id.uuidString
+                    LockedShotPage(
+                        shot: shot,
+                        store: store,
+                        renderer: camera.renderer,
+                        isCurrent: id == selectedID,
+                        onTap: { withAnimation(.easeOut(duration: 0.2)) { chromeHidden.toggle() } },
+                        onZoom: { scale in
+                            guard id == selectedID else { return }
+                            let zoomed = scale > 1.01
+                            if zoomed != pageZoomed { pageZoomed = zoomed }
+                            if zoomed { pinchedDuringDrag = true }
+                        },
+                        onTouches: { multi in
+                            if multi {
+                                lastMultiTouch = Date()
+                                pinchedDuringDrag = true
+                                if dragY != 0 { withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { dragY = 0 } }
+                            } else {
+                                pinchedDuringDrag = false
+                            }
+                        }
+                    )
+                    .containerRelativeFrame(.horizontal)
+                    .id(id)
+                }
+                if awaitingCapture {
+                    LockedPendingPage(image: camera.lastThumbnail)
+                        .containerRelativeFrame(.horizontal)
+                        .id(Self.pendingID)
+                }
+            }
+            .scrollTargetLayout()
+        }
+        .scrollTargetBehavior(.paging)
+        .scrollPosition(id: $selectedID)
+        .scrollDisabled(pageZoomed)
+        .ignoresSafeArea()
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 14)
+                .updating($dismissDragActive) { _, state, _ in state = true }
+                .onChanged { value in
+                    guard !pageZoomed, !pinchedDuringDrag, !recentlyPinched else { return }
+                    let dy = value.translation.height
+                    let dx = abs(value.translation.width)
+                    if dy > 0 && dy > dx * 1.3 {
+                        dragY = dy
+                    }
+                }
+                .onEnded { value in
+                    if pageZoomed || pinchedDuringDrag || recentlyPinched {
+                        if dragY != 0 { withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { dragY = 0 } }
+                        return
+                    }
+                    if dragY > 90 || (dragY > 30 && value.predictedEndTranslation.height > 200) {
+                        dismiss()
+                    } else {
+                        withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { dragY = 0 }
+                    }
+                }
+        )
+    }
+
+    // MARK: - Chrome
+
+    private var topBar: some View {
+        HStack(spacing: 12) {
+            Button {
+                Haptics.impact(.light)
+                dismiss()
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44)
+                    .background(.ultraThinMaterial, in: Circle())
+            }
+            .buttonStyle(PressScaleStyle())
+            .accessibilityLabel("Back to camera")
+
+            Spacer()
+
+            if let shot = selectedShot, let index = selectedIndex {
+                VStack(spacing: 2) {
+                    let lookName = Look.named(shot.lookID)?.name
+                    let headline = [shot.kindLabel, lookName, "\(index + 1) of \(store.shots.count)"]
+                        .compactMap { $0 }
+                        .joined(separator: " · ")
+                    Text(headline)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .monospacedDigit()
+                    if !shot.exposureLine.isEmpty {
+                        Text(shot.exposureLine)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.65))
+                            .monospacedDigit()
+                    }
+                }
+            }
+
+            Spacer()
+            Color.clear.frame(width: 44, height: 44)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 12)
+        .background(
+            LinearGradient(colors: [.black.opacity(0.7), .clear], startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea(edges: .top)
+                .allowsHitTesting(false)
+        )
+    }
+
+    private var bottomBar: some View {
+        VStack(spacing: 12) {
+            if store.shots.count > 1 {
+                filmstrip
+                    .frame(height: 50)
+            }
+
+            HStack {
+                Button {
+                    Haptics.impact(.light)
+                    onOpenApp(.library, nil)
+                } label: {
+                    Image(systemName: "square.grid.2x2")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .background(.ultraThinMaterial, in: Circle())
+                }
+                .buttonStyle(PressScaleStyle())
+                .accessibilityLabel("Open Library in app")
+
+                Spacer()
+
+                if let shot = selectedShot {
+                    Button {
+                        Haptics.impact(.light)
+                        onOpenApp(.edit, shot.fileName)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "slider.horizontal.3")
+                                .font(.system(size: 15, weight: .semibold))
+                            Text("Edit")
+                                .font(.system(size: 15, weight: .semibold))
+                            Image(systemName: "lock.open.fill")
+                                .font(.system(size: 11, weight: .semibold))
+                                .opacity(0.75)
+                        }
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 18)
+                        .frame(height: 44)
+                        .background(Color.tan, in: Capsule())
+                    }
+                    .buttonStyle(PressScaleStyle(scale: 0.94))
+                    .accessibilityLabel("Edit in Point & Shoot")
+                }
+
+                Spacer()
+
+                Button {
+                    if let shot = selectedShot {
+                        Haptics.impact(.light)
+                        confirmDelete = shot
+                    }
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .background(.ultraThinMaterial, in: Circle())
+                }
+                .buttonStyle(PressScaleStyle())
+                .disabled(selectedShot == nil)
+                .opacity(selectedShot == nil ? 0.35 : 1)
+                .accessibilityLabel("Delete photo")
+            }
+            .padding(.horizontal, 24)
+            .padding(.bottom, 10)
+        }
+        .padding(.top, 16)
+        .background(
+            LinearGradient(colors: [.clear, .black.opacity(0.78)], startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea(edges: .bottom)
+                .allowsHitTesting(false)
+        )
+    }
+
+    private var filmstrip: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 3) {
+                    ForEach(store.shots) { shot in
+                        let id = shot.id.uuidString
+                        let selected = id == selectedID
+                        ZStack {
+                            Color(white: 0.12)
+                            if let thumb = shot.thumbnail {
+                                Image(uiImage: thumb).resizable().scaledToFill()
+                            }
+                        }
+                        .frame(width: selected ? 50 : 36, height: 46)
+                        .clipped()
+                        .overlay(RoundedRectangle(cornerRadius: 3).stroke(Color.white, lineWidth: selected ? 2 : 0))
+                        .clipShape(RoundedRectangle(cornerRadius: 3))
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            Haptics.selectionChanged()
+                            selectedID = id
+                        }
+                        .id(id)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .animation(.snappy(duration: 0.2), value: selectedID)
+            }
+            .onAppear { if let selectedID { proxy.scrollTo(selectedID, anchor: .center) } }
+            .onChange(of: selectedID) { _, id in
+                guard let id else { return }
+                withAnimation(.snappy) { proxy.scrollTo(id, anchor: .center) }
+            }
+        }
+    }
+
+    private func delete(_ shot: LockedShot) {
+        let oldIndex = store.shots.firstIndex(of: shot)
+        store.delete(shot)
+        if store.shots.isEmpty {
+            selectedID = nil
+        } else if let i = oldIndex {
+            let nextIndex = min(i, store.shots.count - 1)
+            selectedID = store.shots[nextIndex].id.uuidString
+        } else {
+            selectedID = store.newest?.id.uuidString
+        }
+    }
+}
+
+// MARK: - Pages
+
+private struct LockedPendingPage: View {
+    let image: UIImage?
+
+    var body: some View {
+        ZStack {
+            Color.black
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .blur(radius: 6)
+                    .opacity(0.8)
+            }
+            VStack(spacing: 10) {
+                ProgressView().tint(.white).controlSize(.large)
+                Text("Saving…").font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
+            }
+        }
+    }
+}
+
+private struct LockedShotPage: View {
+    let shot: LockedShot
+    let store: LockedShotStore
+    let renderer: PreviewRenderer
+    var isCurrent: Bool
+    var onTap: () -> Void
+    var onZoom: (CGFloat) -> Void
+    var onTouches: (Bool) -> Void
+
+    @State private var displayImage: UIImage?
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                if let image = displayImage ?? shot.thumbnail {
+                    ZoomableImageView(
+                        image: image,
+                        pixelSize: shot.pixelSize,
+                        isCurrent: isCurrent,
+                        onTap: onTap,
+                        onZoom: onZoom,
+                        onTouches: onTouches
+                    )
+                    .frame(width: geo.size.width, height: geo.size.height)
+                } else {
+                    ProgressView().tint(.white)
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .contentShape(Rectangle())
+                        .onTapGesture(perform: onTap)
+                }
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .task(id: "\(shot.id)-\(isCurrent)") {
+                if isCurrent {
+                    if displayImage == nil {
+                        displayImage = await store.loadDisplayImage(for: shot, renderer: renderer)
+                    }
+                } else {
+                    // Release off-screen full preview bitmaps so extension RAM stays low.
+                    displayImage = nil
+                }
+            }
+            .onDisappear { displayImage = nil }
+        }
+    }
+}

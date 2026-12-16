@@ -1,14 +1,14 @@
 import AVFoundation
-import AVKit
 import ImageIO
 import LockedCameraCapture
-import Photos
+import Observation
 import SwiftUI
 import UIKit
 
-/// Runs from the Lock Screen without unlocking. Deliberately lean (extensions get a tight
-/// memory budget): instant preview, one-tap shutter, volume buttons, and a hand-off to the
-/// full app once you unlock.
+/// Runs from the Lock Screen, Control Center or Action Button without unlocking.
+/// Reuses the app's `CameraController`, `CameraView`, `TopBar`, `ControlStrip` and Metal
+/// viewfinder so orientation, lenses/zoom, ProRAW vs Bayer RAW, manual controls and live
+/// Looks behave identically to the main app. Editing and Settings hand off to the full app.
 @main
 struct PointAndShootLockedCapture: LockedCameraCaptureExtension {
     var body: some LockedCameraCaptureExtensionScene {
@@ -20,265 +20,227 @@ struct PointAndShootLockedCapture: LockedCameraCaptureExtension {
 
 struct LockedCaptureView: View {
     let session: LockedCameraCaptureSession
-    @StateObject private var camera = LockedCamera()
+    @State private var camera: CameraController
+    @State private var lockedStore: LockedShotStore
+    @State private var showViewer = false
+
+    init(session: LockedCameraCaptureSession) {
+        self.session = session
+        let controller = CameraController()
+        let store = LockedShotStore(spilloverURL: session.sessionContentURL)
+        controller.onSavePhoto = { [weak store, weak controller] photo in
+            guard let store else {
+                throw NSError(domain: "PointAndShoot", code: 2,
+                              userInfo: [NSLocalizedDescriptionKey: "Capture session ended"])
+            }
+            let renderer = controller?.renderer
+            let id = try await store.save(photo, renderer: renderer)
+            if let c = controller {
+                await MainActor.run { c.releaseCaptureThumbnail() }
+            }
+            return id
+        }
+        _camera = State(initialValue: controller)
+        _lockedStore = State(initialValue: store)
+    }
 
     var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-
-            LockedPreview(session: camera.captureSession)
-                .aspectRatio(3.0 / 4.0, contentMode: .fit)
-                .frame(maxHeight: .infinity)
-                .overlay(Color.black.opacity(camera.flash ? 0.85 : 0))
-
-            VStack {
-                HStack {
-                    Text("POINT & SHOOT")
-                        .font(.system(size: 12, weight: .bold))
-                        .tracking(1.5)
-                        .foregroundStyle(.white.opacity(0.7))
-                    Spacer()
-                    Button {
-                        Task {
-                            let activity = NSUserActivity(activityType: NSUserActivityTypeLockedCameraCapture)
-                            try? await session.openApplication(for: activity)
-                        }
-                    } label: {
-                        Label("Full app", systemImage: "lock.open.fill")
-                            .font(.system(size: 13, weight: .semibold))
-                            .padding(.horizontal, 12).padding(.vertical, 7)
-                            .background(.ultraThinMaterial, in: Capsule())
-                    }
-                    .foregroundStyle(.white)
-                }
-                .padding(.horizontal, 18)
-                .padding(.top, 8)
-
-                Spacer()
-
-                HStack {
-                    ZStack {
-                        if let thumb = camera.thumbnail {
-                            Image(uiImage: thumb).resizable().scaledToFill()
-                        } else {
-                            Color.white.opacity(0.1)
-                        }
-                    }
-                    .frame(width: 52, height: 52)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(alignment: .topTrailing) {
-                        if camera.shotCount > 0 {
-                            Text("\(camera.shotCount)")
-                                .font(.system(size: 11, weight: .bold, design: .rounded))
-                                .foregroundStyle(.black)
-                                .padding(.horizontal, 5).padding(.vertical, 1)
-                                .background(Color.yellow, in: Capsule())
-                                .offset(x: 6, y: -6)
-                        }
-                    }
-
-                    Spacer()
-
-                    Button { camera.capture() } label: {
-                        ZStack {
-                            Circle().stroke(Color.white, lineWidth: 4).frame(width: 78, height: 78)
-                            Circle().fill(Color.white).frame(width: 64, height: 64)
-                        }
-                    }
-                    .buttonStyle(LockedPressStyle())
-                    .accessibilityLabel("Take photo")
-
-                    Spacer()
-                    Color.clear.frame(width: 52, height: 52)
-                }
-                .padding(.horizontal, 30)
-                .padding(.bottom, 24)
+        CameraView(
+            camera: camera,
+            lockedThumbnail: lockedStore.newest?.thumbnail,
+            lockedShotCount: lockedStore.shots.count,
+            showLockedViewer: $showViewer,
+            onOpenSettings: { openApp(.settings) }
+        )
+        .fullScreenCover(isPresented: $showViewer) {
+            LockedSessionViewer(store: lockedStore, camera: camera) { dest, fileName in
+                openApp(dest, fileName: fileName)
             }
         }
-        .background(LockedCaptureEvents { camera.capture() })
-        .onAppear { camera.start(spillover: session.sessionContentURL) }
-        .onDisappear { camera.stop() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            FilmPipeline.clearCaches()
+        }
+        .statusBarHidden()
+        .persistentSystemOverlays(.hidden)
         .preferredColorScheme(.dark)
     }
+
+    private func openApp(_ destination: LockedCaptureHandoff.Destination, fileName: String? = nil) {
+        Task {
+            let activity = NSUserActivity(activityType: NSUserActivityTypeLockedCameraCapture)
+            var info: [AnyHashable: Any] = [LockedCaptureHandoff.destinationKey: destination.rawValue]
+            if let fileName { info[LockedCaptureHandoff.fileNameKey] = fileName }
+            activity.userInfo = info
+            try? await session.openApplication(for: activity)
+        }
+    }
 }
 
-struct LockedPressStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? 0.9 : 1)
-            .animation(.spring(response: 0.2, dampingFraction: 0.6), value: configuration.isPressed)
+// MARK: - Session-only photo store
+
+/// One photo taken during this locked session (parked in `session.sessionContentURL` for
+/// the main app's `LockedCaptureImporter` to import on next open).
+struct LockedShot: Identifiable, Hashable {
+    let id: UUID
+    let fileURL: URL
+    let metaURL: URL
+    let previewURL: URL
+    let captured: Date
+    let kind: Shot.Kind
+    let lookID: String?
+    let recipe: EditRecipe
+    let thumbnail: UIImage?
+    let pixelSize: CGSize
+    let exposureLine: String
+
+    var fileName: String { fileURL.lastPathComponent }
+
+    var kindLabel: String {
+        switch kind {
+        case .proRAW: "ProRAW"
+        case .bayerRAW, .imported: "RAW"
+        case .processed: "HEIF"
+        }
     }
+
+    static func == (lhs: LockedShot, rhs: LockedShot) -> Bool { lhs.id == rhs.id }
+    func hash(into hasher: inout Hasher) { hasher.combine(id) }
 }
 
-// MARK: - Camera
+/// Holds only metadata and small thumbnails for shots taken during THIS locked session.
+/// Full-size RAW data is written straight to `spilloverURL` and never retained in RAM.
+@MainActor
+@Observable
+final class LockedShotStore {
+    let spilloverURL: URL
+    /// Oldest first, newest last (matches `PhotoViewer`'s horizontal pager).
+    private(set) var shots: [LockedShot] = []
 
-final class LockedCamera: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
-    let captureSession = AVCaptureSession()
-    @Published var thumbnail: UIImage?
-    @Published var shotCount = 0
-    @Published var flash = false
+    var newest: LockedShot? { shots.last }
 
-    private let output = AVCapturePhotoOutput()
-    private let queue = DispatchQueue(label: "locked.capture", qos: .userInitiated)
-    private var rotation: AVCaptureDevice.RotationCoordinator?
-    private var spillover: URL?
+    init(spilloverURL: URL) {
+        self.spilloverURL = spilloverURL
+    }
 
-    func start(spillover url: URL) {
-        spillover = url
-        queue.async {
-            if self.captureSession.inputs.isEmpty {
-                self.captureSession.beginConfiguration()
-                self.captureSession.sessionPreset = .photo
-                if let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back),
-                   let input = try? AVCaptureDeviceInput(device: device),
-                   self.captureSession.canAddInput(input) {
-                    self.captureSession.addInput(input)
-                    self.rotation = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: nil)
-                }
-                if self.captureSession.canAddOutput(self.output) {
-                    self.captureSession.addOutput(self.output)
-                    self.output.maxPhotoQualityPrioritization = .balanced
-                }
-                self.captureSession.commitConfiguration()
+    func shot(_ id: UUID) -> LockedShot? {
+        shots.first { $0.id == id }
+    }
+
+    func save(_ photo: CapturedPhoto, renderer: PreviewRenderer?) async throws -> UUID {
+        let id = UUID()
+        let spillover = self.spilloverURL
+        let stamp = Int(photo.captured.timeIntervalSince1970 * 1000)
+        let suffix = String(id.uuidString.prefix(6)).lowercased()
+        let fileURL = spillover.appendingPathComponent("\(stamp)-\(suffix).\(photo.fileExtension)")
+        let metaURL = LockedShotSidecar.metaURL(for: fileURL)
+        let previewURL = LockedShotSidecar.previewURL(for: fileURL)
+
+        let shot = try await Task.detached(priority: .userInitiated) { () -> LockedShot in
+            var metaShot = Shot(id: id, captured: photo.captured, kind: photo.kind, original: fileURL.lastPathComponent)
+            metaShot.readMetadata(from: photo.original)
+            let pixelSize = CGSize(width: metaShot.pixelWidth ?? 4032, height: metaShot.pixelHeight ?? 3024)
+
+            // Sidecars first, media file last (atomic): if the main app imports right away,
+            // it always finds the sidecar and preview alongside the DNG.
+            let sidecar = LockedShotSidecar(
+                kindRaw: photo.kind.rawValue,
+                captureLook: photo.captureLookID,
+                hasCaptureLook: true,
+                captured: photo.captured
+            )
+            if let metaData = try? JSONEncoder().encode(sidecar) {
+                try? metaData.write(to: metaURL, options: .atomic)
             }
-            if !self.captureSession.isRunning { self.captureSession.startRunning() }
-        }
-    }
 
-    func stop() {
-        queue.async {
-            if self.captureSession.isRunning { self.captureSession.stopRunning() }
-        }
-    }
-
-    func capture() {
-        let angle = rotation?.videoRotationAngleForHorizonLevelCapture ?? 90
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        queue.async {
-            guard self.captureSession.isRunning else { return }
-            // RAW like the app (Bayer, developed when it's imported into the app's library);
-            // a processed photo where the camera offers no Bayer RAW.
-            let codec: AVVideoCodecType = self.output.availablePhotoCodecTypes.contains(.hevc) ? .hevc : .jpeg
-            let bayer = self.output.availableRawPhotoPixelFormatTypes.first { AVCapturePhotoOutput.isBayerRAWPixelFormat($0) }
-            let settings = bayer.map { AVCapturePhotoSettings(rawPixelFormatType: $0) }
-                ?? AVCapturePhotoSettings(format: [AVVideoCodecKey: codec])
-            settings.photoQualityPrioritization = bayer != nil ? .speed : .balanced
-            // A Bayer DNG carries no preview of its own unless asked: embed one, for this
-            // screen's thumbnail and for the app's library (its first image and the film
-            // looks' brightness reference).
-            if bayer != nil, settings.availableRawEmbeddedThumbnailPhotoCodecTypes.contains(.jpeg) {
-                settings.rawEmbeddedThumbnailPhotoFormat = [
-                    AVVideoCodecKey: AVVideoCodecType.jpeg,
-                    AVVideoWidthKey: 1440,
-                    AVVideoHeightKey: 1440,
-                ]
+            let previewData = photo.capturePreview ?? Self.embeddedPreview(from: photo.original, maxSide: 1440)
+            if let previewData {
+                try? previewData.write(to: previewURL, options: .atomic)
             }
-            // Silent, like the app's default (where iOS allows muting the shutter).
-            if #available(iOS 18.0, *), self.output.isShutterSoundSuppressionSupported {
-                settings.isShutterSoundSuppressionEnabled = true
+
+            try photo.original.write(to: fileURL, options: .atomic)
+
+            // Tiny thumbnail for the camera button & filmstrip (graded with the capture look).
+            let thumbData = previewData.flatMap { Self.downsampledJPEG($0, maxSide: 240) }
+            let thumb: UIImage?
+            if let thumbData, let renderer {
+                thumb = renderer.renderPreview(thumbData, recipe: photo.recipe)
+            } else if let previewData {
+                thumb = Self.thumbnail(from: previewData, maxSide: 240)
+            } else {
+                thumb = Self.thumbnail(from: photo.original, maxSide: 240)
             }
-            if let connection = self.output.connection(with: .video), connection.isVideoRotationAngleSupported(angle) {
-                connection.videoRotationAngle = angle
+
+            return LockedShot(
+                id: id,
+                fileURL: fileURL,
+                metaURL: metaURL,
+                previewURL: previewURL,
+                captured: photo.captured,
+                kind: photo.kind,
+                lookID: photo.captureLookID,
+                recipe: photo.recipe,
+                thumbnail: thumb,
+                pixelSize: pixelSize,
+                exposureLine: metaShot.exposureLine
+            )
+        }.value
+
+        shots.append(shot)
+        return id
+    }
+
+    func delete(_ shot: LockedShot) {
+        try? FileManager.default.removeItem(at: shot.fileURL)
+        try? FileManager.default.removeItem(at: shot.metaURL)
+        try? FileManager.default.removeItem(at: shot.previewURL)
+        shots.removeAll { $0.id == shot.id }
+    }
+
+    /// Loads the 1440 px preview on demand (with the capture look applied) for the viewer.
+    /// Never cached across pages so memory stays flat regardless of session shot count.
+    func loadDisplayImage(for shot: LockedShot, renderer: PreviewRenderer) async -> UIImage? {
+        let previewURL = shot.previewURL
+        let fileURL = shot.fileURL
+        let recipe = shot.recipe
+        return await Task.detached(priority: .userInitiated) {
+            if let data = try? Data(contentsOf: previewURL) {
+                return renderer.renderPreview(data, recipe: recipe)
             }
-            self.output.capturePhoto(with: settings, delegate: self)
-        }
-    }
-
-    func photoOutput(_ output: AVCapturePhotoOutput, willCapturePhotoFor resolvedSettings: AVCaptureResolvedPhotoSettings) {
-        DispatchQueue.main.async {
-            self.flash = true
-            withAnimation(.easeOut(duration: 0.25)) { self.flash = false }
-        }
-    }
-
-    func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
-        guard error == nil, let data = photo.fileDataRepresentation() else { return }
-        let thumb = Self.thumbnail(from: data)
-        DispatchQueue.main.async {
-            self.shotCount += 1
-            if let thumb { self.thumbnail = thumb }
-        }
-        let ext = photo.isRawPhoto ? "dng" : (output.availablePhotoCodecTypes.contains(.hevc) ? "heic" : "jpg")
-        let spillover = self.spillover
-        Task.detached(priority: .utility) {
-            // Parked for the app, which moves it into its own library on next open. Only
-            // without a parking folder does it go straight to Photos.
-            guard let spillover else { _ = await Self.saveToPhotos(data); return }
-            let file = spillover.appendingPathComponent("\(Int(Date().timeIntervalSince1970 * 1000)).\(ext)")
-            // Atomic: the app may import while this is still being written, and must never
-            // read half a DNG (the temporary name has no extension the importer takes).
-            try? data.write(to: file, options: .atomic)
-        }
-    }
-
-    private static func saveToPhotos(_ data: Data) async -> Bool {
-        let status = PHPhotoLibrary.authorizationStatus(for: .addOnly)
-        guard status == .authorized || status == .limited else { return false }
-        do {
-            try await PHPhotoLibrary.shared().performChanges {
-                PHAssetCreationRequest.forAsset().addResource(with: .photo, data: data, options: nil)
+            if let data = try? Data(contentsOf: fileURL),
+               let fallback = Self.embeddedPreview(from: data, maxSide: 1440) {
+                return renderer.renderPreview(fallback, recipe: recipe)
             }
-            return true
-        } catch {
-            return false
-        }
+            return nil
+        }.value
     }
 
-    private static func thumbnail(from data: Data) -> UIImage? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: 160,
-        ]
-        guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+    private nonisolated static func embeddedPreview(from data: Data, maxSide: Int) -> Data? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil),
+              let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+                  kCGImageSourceThumbnailMaxPixelSize: maxSide,
+              ] as CFDictionary) else { return nil }
+        return Shot.jpegData(of: cg, orientation: .up)
+    }
+
+    private nonisolated static func downsampledJPEG(_ data: Data, maxSide: Int) -> Data? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil),
+              let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+                  kCGImageSourceThumbnailMaxPixelSize: maxSide,
+              ] as CFDictionary) else { return nil }
+        return Shot.jpegData(of: cg, orientation: .up, quality: 0.8)
+    }
+
+    private nonisolated static func thumbnail(from data: Data, maxSide: Int) -> UIImage? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil),
+              let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+                  kCGImageSourceThumbnailMaxPixelSize: maxSide,
+              ] as CFDictionary) else { return nil }
         return UIImage(cgImage: cg)
-    }
-}
-
-// MARK: - Preview & hardware buttons
-
-struct LockedPreview: UIViewRepresentable {
-    let session: AVCaptureSession
-
-    func makeUIView(context: Context) -> PreviewLayerView {
-        let view = PreviewLayerView()
-        view.previewLayer.session = session
-        view.previewLayer.videoGravity = .resizeAspectFill
-        view.backgroundColor = .black
-        return view
-    }
-
-    func updateUIView(_ uiView: PreviewLayerView, context: Context) {}
-
-    final class PreviewLayerView: UIView {
-        override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
-        var previewLayer: AVCaptureVideoPreviewLayer { layer as! AVCaptureVideoPreviewLayer }
-    }
-}
-
-/// Volume buttons / Camera Control fire the shutter.
-struct LockedCaptureEvents: UIViewRepresentable {
-    let action: () -> Void
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView()
-        let coordinator = context.coordinator
-        coordinator.action = action
-        let interaction = AVCaptureEventInteraction { event in
-            if event.phase == .ended { coordinator.action?() }
-        }
-        view.addInteraction(interaction)
-        return view
-    }
-
-    func updateUIView(_ uiView: UIView, context: Context) {
-        context.coordinator.action = action
-    }
-
-    final class Coordinator {
-        var action: (() -> Void)?
     }
 }

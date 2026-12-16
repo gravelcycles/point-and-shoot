@@ -271,3 +271,8 @@ struct Toast: View {
             .environment(\.colorScheme, .dark)
     }
 }
+
+extension Color {
+    /// Chromagraph-style accent for library actions (export, keep) and dropdown selections.
+    static let tan = Color(red: 0.80, green: 0.70, blue: 0.53)
+}

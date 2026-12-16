@@ -10,6 +10,8 @@ struct TopBar: View {
     let rotation: Angle
     @Binding var showSettings: Bool
     @Binding var showFormat: Bool
+    /// When set (Lock Screen extension), tapping Settings unlocks and opens the full app.
+    var onOpenFullApp: (() -> Void)? = nil
     /// The dropdown open under the bar (Chromagraph's: labelled rows of choices).
     @State private var panel: TopPanel?
 
@@ -45,10 +47,15 @@ struct TopBar: View {
                 camera.toast = camera.location.statusText
             }
             TopBarButton(symbol: "gearshape.fill", rotation: rotation,
-                         haptics: haptics, label: "Settings") {
-                showSettings = true
+                         haptics: haptics, label: onOpenFullApp == nil ? "Settings" : "Open Settings in app") {
+                if let onOpenFullApp {
+                    onOpenFullApp()
+                } else {
+                    showSettings = true
+                }
             }
             .accessibilityIdentifier("topbar.settings")
+            #if !APP_EXTENSION
             // Each presentation hangs off its own view: stacking a sheet and the photo
             // viewer's full-screen cover on one view kept Settings from ever appearing.
             .sheet(isPresented: $showSettings) {
@@ -56,6 +63,7 @@ struct TopBar: View {
                     .presentationDetents([.large])
                     .presentationDragIndicator(.visible)
             }
+            #endif
         }
         .foregroundStyle(.white)
         .overlay(alignment: .top) {
@@ -275,7 +283,12 @@ struct CaptureFormatPanel: View {
 
     /// Max resolution only means something on a 48 MP sensor, shooting ProRAW.
     static func showsResolution(_ camera: CameraController) -> Bool {
-        camera.settings.shootsProRAW && (camera.supportsMaxResolution || TestHooks.isUITest)
+        #if !APP_EXTENSION
+        let uiTest = TestHooks.isUITest
+        #else
+        let uiTest = false
+        #endif
+        return camera.settings.shootsProRAW && (camera.supportsMaxResolution || uiTest)
     }
 
     var body: some View {

@@ -61,6 +61,11 @@ enum FilmPipeline {
             tables[key] = table
             while order.count > capacity { tables[order.removeFirst()] = nil }
         }
+
+        func clear() {
+            tables.removeAll()
+            order.removeAll()
+        }
     }
 
     /// Display-referred tables depend on the engine (the un-render) and, from engine 2, on
@@ -84,6 +89,13 @@ enum FilmPipeline {
     /// "All" previews touch every stock every 2 s (on their own queue), so a smaller cache
     /// would evict the viewfinder's tables, which would then rebuild on the render queue
     /// and stall it. ~1.8 MB a table: ~45 MB each at 19 stocks.
+    #if APP_EXTENSION
+    /// Extensions run under tighter Jetsam memory limits: keep only a few LUTs resident.
+    static let tableCapacity = 4
+    private static let negativeCubes = TableCache<NegativeKey>(capacity: tableCapacity)
+    private static let printCubes = TableCache<PrintKey>(capacity: tableCapacity)
+    private static let exposureCubes = TableCache<NegativeKey>(capacity: 2)
+    #else
     static let tableCapacity = FilmStock.all.count + 6
     private static let negativeCubes = TableCache<NegativeKey>(capacity: tableCapacity)
     private static let printCubes = TableCache<PrintKey>(capacity: tableCapacity)
@@ -91,6 +103,15 @@ enum FilmPipeline {
     /// 1/100 stop, so dragging Exposure makes many. They get their own small cache, so a
     /// drag can never evict the viewfinder's and the LOOK strip's tables.
     private static let exposureCubes = TableCache<NegativeKey>(capacity: 4)
+    #endif
+
+    static func clearCaches() {
+        lock.lock()
+        negativeCubes.clear()
+        printCubes.clear()
+        exposureCubes.clear()
+        lock.unlock()
+    }
 
     static func negativeCube(_ stock: FilmStock, _ source: FilmLUT.Source, engine: Int = FilmLUT.currentEngine,
                              exposure: Double = 0) -> Data {

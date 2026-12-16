@@ -724,6 +724,19 @@ struct Look: Identifiable {
         }
     }
 
+    static func named(_ id: String?) -> Look? {
+        guard let id else { return nil }
+        return all.first { $0.id == id && $0.id != "none" }
+    }
+
+    /// A fresh recipe containing just this look.
+    var recipe: EditRecipe {
+        var r = EditRecipe()
+        apply(&r)
+        r.look = id == "none" ? nil : id
+        return r
+    }
+
     static let all: [Look] = [
         Look(id: "none", name: "Original", detail: "No look: the RAW developed close to how the Camera app would, with no film rendering.") { _ in },
         // Print is no longer offered (2026-11-24, `Look.printLook`); Phromagraph is the same

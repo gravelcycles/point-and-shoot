@@ -154,8 +154,13 @@ struct DialPanel: View {
         // for the looks on show (and at once when the set changes).
         .task {
             refreshThumbnails()
+            #if !APP_EXTENSION
+            let interval = TestHooks.isUITest ? 3600 : 2
+            #else
+            let interval = 2
+            #endif
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(TestHooks.isUITest ? 3600 : 2))
+                try? await Task.sleep(for: .seconds(interval))
                 // While the roll or the editor covers the camera the session is stopped:
                 // re-rendering ~20 looks from a stale frame would only compete with them.
                 if camera.isSessionRunning { refreshThumbnails() }

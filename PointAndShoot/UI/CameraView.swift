@@ -1,15 +1,32 @@
 import AVFoundation
+#if !APP_EXTENSION
+import LockedCameraCapture
+#endif
 import SwiftUI
 
 struct CameraView: View {
     let camera: CameraController
+    #if !APP_EXTENSION
     let store: ShotStore
+    #else
+    /// Most recent shot's thumbnail from the locked session (after capture preview hands off).
+    let lockedThumbnail: UIImage?
+    let lockedShotCount: Int
+    @Binding var showLockedViewer: Bool
+    let onOpenSettings: () -> Void
+    #endif
 
     @State private var motion = MotionManager()
     @State private var activeDial: DialKind?
     @State private var showSettings = false
     @State private var showFormat = false
     @State private var showLibrary = false
+    #if !APP_EXTENSION
+    /// Target shot / mode when unlocked from the Lock Screen extension.
+    @State private var viewerLaunchShotID: UUID?
+    @State private var viewerLaunchEdit = false
+    @State private var viewerLaunchGrid = false
+    #endif
     @State private var reticle: CGPoint?
     @State private var reticleLocked = false
     @State private var reticleID = 0
@@ -19,12 +36,22 @@ struct CameraView: View {
     @State private var panStartEV: Float = 0
     @State private var evIndicator: Float?
     @State private var evHideTask: Task<Void, Never>?
+    #if !APP_EXTENSION
     /// The library's newest shot, rendered (the thumbnail button once the capture's own
     /// preview hands over).
     @State private var newestThumb: (id: UUID, image: UIImage)?
+    #endif
 
     private enum PanAxis { case vertical, horizontal }
     @Environment(\.scenePhase) private var scenePhase
+
+    private var isViewerOpen: Bool {
+        #if APP_EXTENSION
+        showLockedViewer
+        #else
+        showLibrary
+        #endif
+    }
 
     var body: some View {
         ZStack {
@@ -35,23 +62,32 @@ struct CameraView: View {
             case .notDetermined:
                 ProgressView().tint(.white)
             default:
+                #if APP_EXTENSION
+                PermissionView(onOpenApp: onOpenSettings)
+                #else
                 PermissionView()
+                #endif
             }
         }
         .onAppear {
             camera.start()
             motion.start()
             camera.heldOrientation = motion.bucket
+            Task { await camera.syncSettingsFromAppContext() }
+            #if !APP_EXTENSION
             consumeLaunchRequest()
             Task { await LockedCaptureImporter.importPending() }
+            #endif
         }
+        #if !APP_EXTENSION
         .onReceive(NotificationCenter.default.publisher(for: LaunchRequests.notification)) { _ in
             consumeLaunchRequest()
         }
+        #endif
         .onChange(of: motion.bucket) { _, held in camera.heldOrientation = held }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
-            case .active where showLibrary:
+            case .active where isViewerOpen:
                 // Back to the app with the library open: the camera waits for it to close, but
                 // orientation restarts now. It used to stay stopped for good, so rotation died
                 // after leaving the app from the library (the owner: "sometimes dies after
@@ -60,9 +96,12 @@ struct CameraView: View {
             case .active:
                 camera.start()
                 motion.start()
+                Task { await camera.syncSettingsFromAppContext() }
+                #if !APP_EXTENSION
                 store.applyRetention(storeForever: camera.settings.storeForever)
                 store.redevelopMissing()
                 Task { await LockedCaptureImporter.importPending() }
+                #endif
             case .background:
                 camera.stop()
                 motion.stop()
@@ -70,7 +109,7 @@ struct CameraView: View {
                 break
             }
         }
-        .onChange(of: showLibrary) { _, open in
+        .onChange(of: isViewerOpen) { _, open in
             // Hand the camera back while browsing/editing — but only once any shot still
             // developing has been saved.
             if open {
@@ -78,18 +117,31 @@ struct CameraView: View {
             } else {
                 camera.resumeAfterBrowsing()
                 motion.start()
+                #if !APP_EXTENSION
+                viewerLaunchShotID = nil
+                viewerLaunchEdit = false
+                viewerLaunchGrid = false
+                #endif
             }
         }
         .onChange(of: camera.toast) { _, toast in
             if let toast { Diag.log(.ui, "toast: \(toast)") }
         }
+        #if !APP_EXTENSION
         .task(id: newestKey) { await loadNewestThumb() }
         .onChange(of: camera.capturesInFlight) { _, _ in handOffThumbnail() }
         .onChange(of: camera.lastSavedShotID) { _, _ in handOffThumbnail() }
         .onChange(of: store.developing) { _, _ in handOffThumbnail() }
         .fullScreenCover(isPresented: $showLibrary) {
-            PhotoViewer(store: store, camera: camera)
+            PhotoViewer(store: store, camera: camera,
+                        initialShotID: viewerLaunchShotID,
+                        openEditor: viewerLaunchEdit,
+                        openGrid: viewerLaunchGrid)
         }
+        .modifier(LockedHandoffModifier { activity in
+            Task { await handleLockedHandoff(activity) }
+        })
+        #endif
         .preferredColorScheme(.dark)
     }
 
@@ -97,6 +149,19 @@ struct CameraView: View {
 
     private var cameraUI: some View {
         VStack(spacing: 0) {
+            #if APP_EXTENSION
+            TopBar(camera: camera, rotation: motion.iconRotation, showSettings: $showSettings,
+                   showFormat: $showFormat, onOpenFullApp: onOpenSettings)
+                .padding(.horizontal, 12)
+                .frame(height: 50)
+                // Above the viewfinder, so its dropdowns can hang over it.
+                .zIndex(1)
+                .sheet(isPresented: $showFormat) {
+                    CaptureFormatPanel(camera: camera)
+                        .presentationDetents([.height(CaptureFormatPanel.height(camera))])
+                        .presentationDragIndicator(.visible)
+                }
+            #else
             TopBar(camera: camera, rotation: motion.iconRotation, showSettings: $showSettings, showFormat: $showFormat)
                 .padding(.horizontal, 12)
                 .frame(height: 50)
@@ -107,13 +172,17 @@ struct CameraView: View {
                         .presentationDetents([.height(CaptureFormatPanel.height(camera))])
                         .presentationDragIndicator(.visible)
                 }
+            #endif
             ZStack(alignment: .bottom) {
                 previewArea
                     .frame(maxHeight: .infinity, alignment: .top)
                 bottomControls
             }
         }
-        .background(CaptureEventView(enabled: camera.settings.volumeShutter) { camera.shutterPressed() })
+        .background(CaptureEventView(enabled: hardwareShutterEnabled) {
+            guard !isViewerOpen else { return }
+            camera.shutterPressed()
+        })
         .onChange(of: camera.shutterBlink) { _, _ in
             var t = Transaction()
             t.disablesAnimations = true
@@ -129,6 +198,15 @@ struct CameraView: View {
         }
     }
 
+    private var hardwareShutterEnabled: Bool {
+        #if APP_EXTENSION
+        // LockedCameraCapture extensions require AVCaptureEventInteraction to remain active.
+        !showLockedViewer
+        #else
+        camera.settings.volumeShutter && !showLibrary
+        #endif
+    }
+
     private var previewArea: some View {
         let s = camera.settings
         return ZStack {
@@ -136,8 +214,10 @@ struct CameraView: View {
                 renderer: camera.renderer,
                 onTap: { p, size in handleTap(p, size: size, lock: false) },
                 onDoubleTap: {
+                    #if !APP_EXTENSION
                     camera.haptic(.light)
                     showSettings = true
+                    #endif
                 },
                 onLongPress: { p, size in handleTap(p, size: size, lock: true) },
                 onPinch: { scale, state in
@@ -226,12 +306,19 @@ struct CameraView: View {
             ControlStrip(camera: camera, active: $activeDial)
 
             HStack {
+                #if APP_EXTENSION
+                ThumbnailButton(image: rollThumbnail, rotation: motion.iconRotation, badgeCount: lockedShotCount) {
+                    showLockedViewer = true
+                }
+                .accessibilityIdentifier("camera.thumbnail")
+                #else
                 ThumbnailButton(image: rollThumbnail, rotation: motion.iconRotation) {
                     showLibrary = true
                 }
                 .accessibilityIdentifier("camera.thumbnail")
                 .overlay(alignment: .top) { RollCountProbe(store: store).offset(y: -12) }
                 .overlay(alignment: .bottom) { ViewerEventProbeView().offset(y: 12) }
+                #endif
                 Spacer()
                 ShutterButton(countingDown: camera.countdown != nil,
                               burstCount: camera.burstCount,
@@ -282,9 +369,14 @@ struct CameraView: View {
     /// A just-taken shot shows instantly from the capture; once the library has developed
     /// it the library takes over, so deletes and edits are reflected.
     private var rollThumbnail: UIImage? {
+        #if APP_EXTENSION
+        camera.lastThumbnail ?? lockedThumbnail
+        #else
         camera.lastThumbnail ?? (newestThumb?.id == store.newest?.id ? newestThumb?.image : nil)
+        #endif
     }
 
+    #if !APP_EXTENSION
     private var newestKey: String {
         store.newest.map { "\($0.id)-\($0.revision)" } ?? "none"
     }
@@ -310,6 +402,7 @@ struct CameraView: View {
             newestID: store.newest?.id)
         if release { camera.releaseCaptureThumbnail() }
     }
+    #endif
 
     // MARK: - Actions
 
@@ -352,12 +445,43 @@ struct CameraView: View {
         }
     }
 
+    #if !APP_EXTENSION
     /// Action button / Siri / Shortcuts asked for the camera: close the library.
     private func consumeLaunchRequest() {
         guard LaunchRequests.pending else { return }
         LaunchRequests.pending = false
         showLibrary = false
     }
+
+    /// Unlocked from the Lock Screen extension (Edit / Library / Settings).
+    @MainActor
+    private func handleLockedHandoff(_ activity: NSUserActivity) async {
+        await camera.syncSettingsFromAppContext()
+        let imported = await LockedCaptureImporter.importPending()
+        let rawDest = activity.userInfo?[LockedCaptureHandoff.destinationKey] as? String
+        let dest = rawDest.flatMap(LockedCaptureHandoff.Destination.init(rawValue:)) ?? .camera
+        let fileName = activity.userInfo?[LockedCaptureHandoff.fileNameKey] as? String
+        switch dest {
+        case .settings:
+            showLibrary = false
+            showSettings = true
+        case .library:
+            viewerLaunchShotID = nil
+            viewerLaunchEdit = false
+            viewerLaunchGrid = true
+            showLibrary = true
+        case .viewer, .edit:
+            let shotID = fileName.flatMap { imported[$0] ?? LockedCaptureImporter.importedShotID(forFileName: $0) }
+                ?? store.newest?.id
+            viewerLaunchShotID = shotID
+            viewerLaunchEdit = (dest == .edit) && shotID != nil
+            viewerLaunchGrid = false
+            showLibrary = true
+        case .camera:
+            showLibrary = false
+        }
+    }
+    #endif
 
     private func handleTap(_ p: CGPoint, size: CGSize, lock: Bool) {
         if activeDial != nil && !lock {
@@ -557,6 +681,7 @@ struct ShutterButton: View {
 struct ThumbnailButton: View {
     let image: UIImage?
     let rotation: Angle
+    var badgeCount: Int = 0
     let action: () -> Void
 
     var body: some View {
@@ -578,6 +703,17 @@ struct ThumbnailButton: View {
             .background(Color.white.opacity(0.12))
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color.white.opacity(0.3), lineWidth: 1))
+            .overlay(alignment: .topTrailing) {
+                if badgeCount > 0 {
+                    Text("\(badgeCount)")
+                        .font(.system(size: 11, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 5).padding(.vertical, 1)
+                        .background(Color.yellow, in: Capsule())
+                        .offset(x: 6, y: -6)
+                }
+            }
             .rotationEffect(rotation)
             .animation(.spring(response: 0.35, dampingFraction: 0.75), value: image.map { ObjectIdentifier($0) })
         }
@@ -599,6 +735,8 @@ struct PressScaleStyle: ButtonStyle {
 }
 
 struct PermissionView: View {
+    var onOpenApp: (() -> Void)? = nil
+
     var body: some View {
         VStack(spacing: 16) {
             Image(systemName: "camera.aperture")
@@ -608,14 +746,37 @@ struct PermissionView: View {
             Text("Point & Shoot needs the camera to, well, shoot.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
+            #if APP_EXTENSION
+            if let onOpenApp {
+                Button("Open Point & Shoot", action: onOpenApp)
+                    .buttonStyle(.borderedProminent)
+                    .tint(.yellow)
+                    .foregroundStyle(.black)
+            }
+            #else
             Button("Open Settings") {
                 if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
             }
             .buttonStyle(.borderedProminent)
             .tint(.yellow)
             .foregroundStyle(.black)
+            #endif
         }
         .foregroundStyle(.white)
         .padding()
     }
 }
+
+#if !APP_EXTENSION
+private struct LockedHandoffModifier: ViewModifier {
+    let onActivity: (NSUserActivity) -> Void
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onContinueUserActivity(NSUserActivityTypeLockedCameraCapture, perform: onActivity)
+        } else {
+            content
+        }
+    }
+}
+#endif

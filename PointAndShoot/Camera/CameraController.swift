@@ -96,6 +96,9 @@ final class CameraController: NSObject {
     /// device orientation (and so the rotation coordinator) can stay portrait.
     @ObservationIgnored var heldOrientation: Double = 0
     @ObservationIgnored private var inFlight: [Int64: PhotoCaptureProcessor] = [:]
+    /// Custom destination for captured photos (the Lock Screen extension parks them in its
+    /// session folder; nil in the main app stores directly into `ShotStore.shared`).
+    @ObservationIgnored var onSavePhoto: (@Sendable (CapturedPhoto) async throws -> UUID)?
     @ObservationIgnored private var meterTimer: Timer?
     /// The viewfinder's exposure correction under a film look (`ViewfinderMatch`), stops.
     @ObservationIgnored private var viewfinderExposure: Double = 0
@@ -121,15 +124,34 @@ final class CameraController: NSObject {
             forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in self?.thermalChanged() })
         pushRendererConfig()
+        #if !APP_EXTENSION
+        settings.pushToAppContextIfNeeded()
+        #endif
+    }
+
+    /// Merges any newer settings updated in the other process (main app ↔ Lock Screen extension).
+    @MainActor
+    func syncSettingsFromAppContext() async {
+        guard let synced = await CameraSettings.syncedFromAppContext() else { return }
+        let old = settings
+        guard synced != old else { return }
+        settings = synced
+        apply(old: old, new: synced)
+        if synced.lastLensID != old.lastLensID, let id = synced.lastLensID,
+           let lens = lenses.first(where: { $0.id == id }) {
+            select(lens: lens)
+        }
     }
 
     // MARK: - Lifecycle
 
     func start() {
+        #if !APP_EXTENSION
         if TestHooks.isUITest {
             authorization = .authorized
             return
         }
+        #endif
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized:
             authorization = .authorized
@@ -1056,6 +1078,22 @@ final class CameraController: NSObject {
                  + "coordinator \(coordinator.map { "\(Int($0))°" } ?? "none"), held \(MotionManager.name(heldOrientation))")
         let place = s.saveLocation ? location.snapshot() : nil
         let look = s.startingGrade
+        let lookID = s.activeLook
+        let saveHandler: @Sendable (CapturedPhoto) async throws -> UUID
+        if let custom = onSavePhoto {
+            saveHandler = custom
+        } else {
+            #if !APP_EXTENSION
+            saveHandler = { photo in
+                let shot = try await ShotStore.shared.add(
+                    original: photo.original, fileExtension: photo.fileExtension, kind: photo.kind,
+                    capturePreview: photo.capturePreview, recipe: photo.recipe, captured: photo.captured)
+                return shot.id
+            }
+            #else
+            saveHandler = { _ in throw NSError(domain: "PointAndShoot", code: 1, userInfo: [NSLocalizedDescriptionKey: "No save destination configured"]) }
+            #endif
+        }
         sessionQueue.async {
             guard let device = self.device, self.session.outputs.contains(self.photoOutput) else {
                 DispatchQueue.main.async { self.captureFinished() }
@@ -1068,9 +1106,11 @@ final class CameraController: NSObject {
             var plan = basePlan
             plan.location = place
             plan.look = look
+            plan.captureLookID = lookID
             let id = avSettings.uniqueID
             let processor = PhotoCaptureProcessor(
                 plan: plan,
+                savePhoto: saveHandler,
                 willCapture: { [weak self] in self?.shutterBlink += 1 },
                 thumbnail: { [weak self] image in
                     self?.lastThumbnail = image
@@ -1087,11 +1127,13 @@ final class CameraController: NSObject {
                     DispatchQueue.main.async {
                         if let shotID {
                             self.lastSavedShotID = shotID
+                            #if !APP_EXTENSION
                             if s.autoExport {
                                 Task { @MainActor in
                                     await ShotExporter.autoExport(shotID, store: ShotStore.shared, options: .init(s))
                                 }
                             }
+                            #endif
                         } else {
                             // Nothing was saved: don't keep showing a thumbnail of it, and
                             // let a viewer waiting on "Saving…" stop waiting.

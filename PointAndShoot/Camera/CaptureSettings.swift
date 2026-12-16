@@ -215,7 +215,7 @@ struct CameraSettings: Codable, Equatable {
     var storeForever: Bool = false
     /// Render every shot with its look and save it to Photos right after capture.
     var autoExport: Bool = false
-    var exportFormat: ShotRenderer.ExportFormat = .heif
+    var exportFormat: ShotExportFormat = .heif
     /// Longest side of exported photos in pixels; 0 = the photo's own size.
     var exportMaxSide: Int = 2880
     /// 0…1.
@@ -225,11 +225,14 @@ struct CameraSettings: Codable, Equatable {
     var defaultGrade: EditRecipe?
 
     static let storageKey = "camera.settings.v1"
+    static let updatedAtKey = "camera.settings.v1.updatedAt"
 
     /// Loads saved settings, filling any options added since they were saved with defaults
     /// (so an app update never wipes your setup).
     static func load() -> CameraSettings {
+        #if !APP_EXTENSION
         if TestHooks.isUITest { return CameraSettings() }
+        #endif
         guard let data = UserDefaults.standard.data(forKey: storageKey) else { return CameraSettings() }
         return decodeSaved(data) ?? CameraSettings()
     }
@@ -265,9 +268,123 @@ struct CameraSettings: Codable, Equatable {
         }
     }
 
-    func save() {
+    func save(syncContext: Bool = true, updatedAt: Date = Date()) {
         if let data = try? JSONEncoder().encode(self) {
             UserDefaults.standard.set(data, forKey: Self.storageKey)
+            UserDefaults.standard.set(updatedAt.timeIntervalSince1970, forKey: Self.updatedAtKey)
+        }
+        guard syncContext else { return }
+        #if !APP_EXTENSION
+        if TestHooks.isUITest || TestHooks.isUnitTestHost { return }
+        #endif
+        if #available(iOS 18.0, *) {
+            let ctx = lockedContext(updatedAt: updatedAt)
+            Task.detached(priority: .utility) {
+                try? await PointAndShootCaptureIntent.updateAppContext(ctx)
+            }
+        }
+    }
+
+    static var savedUpdatedAt: Date? {
+        let ts = UserDefaults.standard.double(forKey: updatedAtKey)
+        return ts > 0 ? Date(timeIntervalSince1970: ts) : nil
+    }
+
+    /// Lightweight snapshot for `PointAndShootCaptureIntent.appContext` (always < 1 KB).
+    func lockedContext(updatedAt: Date = Date()) -> LockedCaptureContext {
+        LockedCaptureContext(
+            mode: "photo",
+            updatedAt: updatedAt,
+            rawMode: rawMode.rawValue,
+            proRAWAvailable: proRAWAvailable,
+            resolution: resolution.rawValue,
+            flash: flash.rawValue,
+            selfTimer: selfTimer.rawValue,
+            captureLook: captureLook,
+            hasCaptureLook: true,
+            lookSet: lookSet,
+            hasLookSet: true,
+            plainLiveView: plainLiveView,
+            lastLensID: lastLensID,
+            showGrid: showGrid,
+            showLevel: showLevel,
+            showHistogram: showHistogram,
+            focusPeaking: focusPeaking,
+            peakingColor: peakingColor.rawValue,
+            zebras: zebras,
+            zebraThreshold: zebraThreshold,
+            frameLines: frameLines.rawValue,
+            volumeShutter: volumeShutter,
+            saveLocation: saveLocation,
+            haptics: haptics,
+            shutterSound: shutterSound
+        )
+    }
+
+    /// Applies fields synced from the other process (app ↔ locked capture extension).
+    mutating func apply(_ c: LockedCaptureContext) {
+        if let raw = c.rawMode, let v = RawMode(rawValue: raw) { rawMode = v }
+        if let v = c.proRAWAvailable { proRAWAvailable = v }
+        if let raw = c.resolution, let v = PhotoResolution(rawValue: raw) { resolution = v }
+        if let raw = c.flash, let v = FlashSetting(rawValue: raw) { flash = v }
+        if let raw = c.selfTimer, let v = SelfTimer(rawValue: raw) { selfTimer = v }
+        if c.hasCaptureLook == true {
+            if let id = c.captureLook {
+                if Look.named(id) != nil { captureLook = id }
+                else if let next = Look.retired[id]?.successor { captureLook = next }
+                else { captureLook = nil }
+            } else {
+                captureLook = nil
+            }
+        }
+        if c.hasLookSet == true { lookSet = c.lookSet }
+        if let v = c.plainLiveView { plainLiveView = v }
+        if let v = c.lastLensID { lastLensID = v }
+        if let v = c.showGrid { showGrid = v }
+        if let v = c.showLevel { showLevel = v }
+        if let v = c.showHistogram { showHistogram = v }
+        if let v = c.focusPeaking { focusPeaking = v }
+        if let raw = c.peakingColor, let v = PeakingColor(rawValue: raw) { peakingColor = v }
+        if let v = c.zebras { zebras = v }
+        if let v = c.zebraThreshold { zebraThreshold = v }
+        if let raw = c.frameLines, let v = FrameLines(rawValue: raw) { frameLines = v }
+        if let v = c.volumeShutter { volumeShutter = v }
+        if let v = c.saveLocation { saveLocation = v }
+        if let v = c.haptics { haptics = v }
+        if let v = c.shutterSound { shutterSound = v }
+    }
+
+    /// Reads `PointAndShootCaptureIntent.appContext` and returns merged settings if the
+    /// context is newer than what this process last saved (or if this process has never saved).
+    static func syncedFromAppContext() async -> CameraSettings? {
+        #if !APP_EXTENSION
+        if TestHooks.isUITest || TestHooks.isUnitTestHost { return nil }
+        #endif
+        guard #available(iOS 18.0, *),
+              let ctx = try? await PointAndShootCaptureIntent.appContext,
+              let remoteDate = ctx.updatedAt else { return nil }
+        if let localDate = savedUpdatedAt, remoteDate <= localDate { return nil }
+        var s = load()
+        s.apply(ctx)
+        s.save(syncContext: false, updatedAt: remoteDate)
+        return s
+    }
+
+    /// Pushes the current settings to `appContext` if never synced (e.g. first launch after upgrade).
+    func pushToAppContextIfNeeded() {
+        #if !APP_EXTENSION
+        if TestHooks.isUITest || TestHooks.isUnitTestHost { return }
+        #endif
+        if #available(iOS 18.0, *) {
+            let stamp = Self.savedUpdatedAt ?? Date()
+            let ctx = lockedContext(updatedAt: stamp)
+            Task.detached(priority: .utility) {
+                if let existing = try? await PointAndShootCaptureIntent.appContext,
+                   let remoteDate = existing.updatedAt, remoteDate >= stamp {
+                    return
+                }
+                try? await PointAndShootCaptureIntent.updateAppContext(ctx)
+            }
         }
     }
 }

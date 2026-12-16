@@ -88,18 +88,3 @@ enum RecipeBaker {
         return p
     }
 }
-
-extension Look {
-    static func named(_ id: String?) -> Look? {
-        guard let id else { return nil }
-        return all.first { $0.id == id && $0.id != "none" }
-    }
-
-    /// A fresh recipe containing just this look.
-    var recipe: EditRecipe {
-        var r = EditRecipe()
-        apply(&r)
-        r.look = id == "none" ? nil : id
-        return r
-    }
-}
