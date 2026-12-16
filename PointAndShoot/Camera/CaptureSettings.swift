@@ -461,8 +461,13 @@ extension CameraSettings {
     /// The active look is a film stock (it develops from scene light).
     var captureLookNeedsRAW: Bool { Look.named(activeLook)?.capturesRAW == true }
 
-    /// The plain live view applies: every photo develops from the RAW alone.
+    /// The plain live view applies: shows the clean viewfinder without the capture look
+    /// (the look still applies to every photo captured).
     var wantsPlainLiveView: Bool { plainLiveView }
+
+    /// The grade rendered live in the viewfinder: nil while Plain live view is on,
+    /// otherwise the starting grade for the active look.
+    var viewfinderLookRecipe: EditRecipe? { wantsPlainLiveView ? nil : startingGrade }
 
     /// Bayer RAW is the sensor's full frame, and AVFoundation throws (an instant crash) if
     /// it's captured while digitally zoomed. Bayer RAW locks zoom at 1×; ProRAW zooms.
