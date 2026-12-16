@@ -141,51 +141,17 @@ final class ToneCurveAndOrderTests: XCTestCase {
         XCTAssertEqual(hg.highlightClippedFraction, 0)
     }
 
-    // MARK: Experimental Edit Order
+    // MARK: Point Curve Round-Trip & Legacy Key Tolerance
 
-    func testEditOrderBeforeAndAfterFilterDifferAndRoundTrip() throws {
-        let img = CIFilter(name: "CILinearGradient", parameters: [
-            "inputPoint0": CIVector(x: 0, y: 0), "inputPoint1": CIVector(x: 64, y: 48),
-            "inputColor0": CIColor(red: 0.08, green: 0.06, blue: 0.1),
-            "inputColor1": CIColor(red: 0.9, green: 0.72, blue: 0.55),
-        ])!.outputImage!.cropped(to: CGRect(x: 0, y: 0, width: 64, height: 48))
-
-        func render(_ r: EditRecipe) -> [Float] {
-            var copy = r
-            copy.grain = 0
-            let out = EditPipeline.apply(copy, to: img, developedFromRAW: false)
-            var buf = [Float](repeating: 0, count: 64 * 48 * 4)
-            EditPipeline.context.render(out, toBitmap: &buf, rowBytes: 64 * 16,
-                                        bounds: CGRect(x: 0, y: 0, width: 64, height: 48),
-                                        format: .RGBAf, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
-            return buf
-        }
-
-        var base = Look.named("phromagraph")!.recipe
-        base.exposure = 60
-        base.contrast = 45
-        base.saturation = 40
-        base.setPointCurve([.zero, CurvePoint(x: 0.4, y: 0.65), .one], for: .rgb)
-
-        var before = base; before.editOrder = .beforeFilter
-        var after = base; after.editOrder = .afterFilter
-
-        let pBefore = render(before)
-        let pAfter = render(after)
-        let diff = zip(pBefore, pAfter).reduce(Float(0)) { max($0, abs($1.0 - $1.1)) }
-        XCTAssertGreaterThan(diff, 0.03, "Edit → Look and Look → Edit should produce distinct results")
-
-        // Look → Edit keeps user exposure out of the RAW develop split.
-        after.rawFilmExposure = 1.5
-        before.rawFilmExposure = 1.5
-        XCTAssertEqual(EditPipeline.rawExposureSplit(after).develop, 1.5, accuracy: 1e-9)
-        XCTAssertEqual(EditPipeline.rawExposureSplit(before).develop, 1.5 + 60.0 / 50.0, accuracy: 1e-9)
-
-        // Round-trip & backward compatibility.
-        let encoded = try JSONEncoder().encode(before)
-        let decoded = try XCTUnwrap(EditRecipe.decodeSaved(encoded))
-        XCTAssertEqual(decoded.editOrder, .beforeFilter)
-        XCTAssertEqual(decoded.pointCurveRGB, before.pointCurveRGB)
+    func testPointCurveRoundTripsAndIgnoresRemovedEditOrderKey() throws {
+        var r = Look.named("phromagraph")!.recipe
+        r.setPointCurve([.zero, CurvePoint(x: 0.4, y: 0.65), .one], for: .rgb)
+        let encoded = try JSONEncoder().encode(r)
+        var obj = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        obj["editOrder"] = "afterFilter"
+        let legacyData = try JSONSerialization.data(withJSONObject: obj)
+        let decoded = try XCTUnwrap(EditRecipe.decodeSaved(legacyData))
+        XCTAssertEqual(decoded.pointCurveRGB, r.pointCurveRGB)
     }
 
     // MARK: Async Delete

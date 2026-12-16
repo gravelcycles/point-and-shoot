@@ -390,40 +390,7 @@ struct EditorView: View {
             .opacity(undoStack.isEmpty ? 0.35 : 1)
             .accessibilityIdentifier("editor.undo")
 
-            Spacer(minLength: 4)
-
-            if isFilm {
-                let order = session.recipe.editOrder
-                Button {
-                    pushUndo()
-                    let next = EditOrder.next(after: order)
-                    withAnimation(.snappy(duration: 0.2)) { session.recipe.editOrder = next }
-                    Haptics.selectionChanged()
-                    Diag.log(.editor, "edit order → \(next?.shortLabel ?? "Default") on \(session.shot.id.uuidString.prefix(8))")
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: order == nil ? "flask" : "flask.fill")
-                            .font(.system(size: 10, weight: .semibold))
-                        Text(order?.shortLabel ?? "Default")
-                            .font(.system(size: 11, weight: .semibold))
-                            .lineLimit(1)
-                            .fixedSize()
-                    }
-                    .padding(.horizontal, 10).padding(.vertical, 6)
-                    .foregroundStyle(order == nil ? Color.white.opacity(0.75) : Color.black)
-                    .background(order == .beforeFilter ? Color.tan
-                                : order == .afterFilter ? Color(red: 0.48, green: 0.80, blue: 0.98)
-                                : Color.white.opacity(0.12),
-                                in: Capsule())
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(PressScaleStyle(scale: 0.94))
-                .accessibilityIdentifier("editor.editOrder")
-                .accessibilityLabel("Experimental pipeline order: \(order?.shortLabel ?? "Default")")
-            }
-
-            Spacer(minLength: 4)
+            Spacer()
 
             Button {
                 withAnimation(.snappy(duration: 0.2)) { showHistogram.toggle() }
