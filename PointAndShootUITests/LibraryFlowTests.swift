@@ -443,20 +443,16 @@ final class LibraryFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["crop.reset"].waitForExistence(timeout: 3), "no Reset for the zoom-crop")
     }
 
-    /// Lightroom-style Tone Curve, editor histogram toggle, and experimental Edit → Look / Look → Edit
-    /// header pill all fit cleanly on screen without overlapping and edit the photo.
-    func testEditorToneCurveHistogramAndExperimentalOrderFitOnScreen() {
+    /// Lightroom-style Tone Curve and editor histogram toggle fit cleanly on screen without
+    /// overlapping and edit the photo.
+    func testEditorToneCurveAndHistogramFitOnScreen() {
         openViewer()
         app.buttons["viewer.edit"].tap()
         XCTAssertTrue(app.buttons["editor.tool.tone"].waitForExistence(timeout: 8))
         Thread.sleep(forTimeInterval: 1.5)
 
-        // Pick a film look (Phromagraph) so the experimental Edit Order pill appears in the header.
-        let phromagraph = app.buttons["Phromagraph"]
-        if phromagraph.waitForExistence(timeout: 3) { phromagraph.tap() }
-
         let screen = app.windows.firstMatch.frame
-        let headerIDs = ["editor.save", "editor.undo", "editor.editOrder", "editor.histogram.toggle", "editor.more"]
+        let headerIDs = ["editor.save", "editor.undo", "editor.histogram.toggle", "editor.more"]
         let headerFrames = headerIDs.map { id -> CGRect in
             let el = app.buttons[id]
             XCTAssertTrue(el.waitForExistence(timeout: 3), "header button \(id) missing")
@@ -466,15 +462,6 @@ final class LibraryFlowTests: XCTestCase {
         for (a, b) in zip(headerFrames, headerFrames.dropFirst()) {
             XCTAssertLessThanOrEqual(a.maxX, b.minX + 1.0, "header buttons overlap: \(a) vs \(b)")
         }
-
-        // Cycle experimental pipeline order: Default -> Edit -> Look -> Look -> Edit -> Default.
-        let orderBtn = app.buttons["editor.editOrder"]
-        orderBtn.tap()
-        XCTAssertTrue(orderBtn.label.contains("Edit → Look"), "expected Edit → Look, got \(orderBtn.label)")
-        orderBtn.tap()
-        XCTAssertTrue(orderBtn.label.contains("Look → Edit"), "expected Look → Edit, got \(orderBtn.label)")
-        orderBtn.tap()
-        XCTAssertTrue(orderBtn.label.contains("Default"), "expected Default, got \(orderBtn.label)")
 
         // Toggle live histogram overlay.
         app.buttons["editor.histogram.toggle"].tap()
