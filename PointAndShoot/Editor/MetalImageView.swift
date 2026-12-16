@@ -483,14 +483,6 @@ final class CanvasPlacement {
     }
 }
 
-/// Where an image of `imageSize` lands when aspect-fit into `container`.
-func aspectFitRect(_ imageSize: CGSize, in container: CGSize) -> CGRect {
-    guard imageSize.width > 0, imageSize.height > 0 else { return CGRect(origin: .zero, size: container) }
-    let scale = min(container.width / imageSize.width, container.height / imageSize.height)
-    let w = imageSize.width * scale, h = imageSize.height * scale
-    return CGRect(x: (container.width - w) / 2, y: (container.height - h) / 2, width: w, height: h)
-}
-
 /// A generation counter shared between the main thread and a background queue.
 final class LatestGeneration: @unchecked Sendable {
     private let lock = NSLock()

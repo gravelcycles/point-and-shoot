@@ -365,6 +365,7 @@ extension PeopleMask {
         return out
     }
 
+    #if !APP_EXTENSION
     /// What Vision looks at for a shot: the RAW at the camera's own develop (where it decodes;
     /// the frame the edit develops in), else the processed original or the camera's preview,
     /// upright, as `ShotRenderer.source` opens them.
@@ -436,4 +437,5 @@ extension PeopleMask {
         memory.setObject(Entry(found), forKey: key)
         return found
     }
+    #endif
 }

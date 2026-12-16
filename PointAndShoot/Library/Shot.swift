@@ -240,3 +240,23 @@ extension EditRecipe {
         return r
     }
 }
+
+enum ShotExportFormat: String, Codable, CaseIterable, Identifiable {
+    case heif, jpeg
+    var id: String { rawValue }
+    var label: String { self == .heif ? "HEIF" : "JPEG" }
+    var fileExtension: String { self == .heif ? "heic" : "jpg" }
+}
+
+extension Shot {
+    /// JPEG of the camera's quick preview, upright via its orientation tag.
+    static func jpegData(of cg: CGImage, orientation: CGImagePropertyOrientation, quality: Double = 0.85) -> Data? {
+        let data = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(dest, cg, [
+            kCGImageDestinationLossyCompressionQuality: quality,
+            kCGImagePropertyOrientation: orientation.rawValue,
+        ] as CFDictionary)
+        return CGImageDestinationFinalize(dest) ? data as Data : nil
+    }
+}

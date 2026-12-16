@@ -119,7 +119,7 @@ final class AllLensesCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
         if let cg = photo.previewCGImageRepresentation() {
             let raw = (photo.metadata[kCGImagePropertyOrientation as String] as? UInt32) ?? 1
             let o = CGImagePropertyOrientation(rawValue: raw) ?? .up
-            preview = ShotRenderer.jpegData(of: cg, orientation: o)
+            preview = Shot.jpegData(of: cg, orientation: o)
             // The main lens's view is the thumbnail (it's what the viewfinder showed).
             if !sentThumbnail && zoom == 1 {
                 sentThumbnail = true
@@ -155,6 +155,7 @@ final class AllLensesCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
             var failure: String?
             for f in frames {
                 do {
+                    #if !APP_EXTENSION
                     let shot = try await ShotStore.shared.add(
                         original: f.data, fileExtension: f.raw ? "dng" : (heif ? "heic" : "jpg"),
                         kind: f.raw ? .proRAW : .processed, capturePreview: f.preview, recipe: look,
@@ -162,6 +163,10 @@ final class AllLensesCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
                         group: (id: group, zoom: Double(f.zoom)))
                     ids.append(shot.id)
                     if f.zoom == 1 || mainID == nil { mainID = shot.id }
+                    #else
+                    throw NSError(domain: "PointAndShoot", code: 3,
+                                  userInfo: [NSLocalizedDescriptionKey: "All lenses isn't available from the Lock Screen"])
+                    #endif
                 } catch {
                     Diag.error(.save, "all lenses: couldn't store the \(LensZoom.label(f.zoom))× photo", error)
                     failure = "Couldn't save: \(error.localizedDescription)"

@@ -40,8 +40,13 @@ final class LocationTagger: NSObject, CLLocationManagerDelegate {
         running = true
         switch manager.authorizationStatus {
         case .notDetermined:
+            #if APP_EXTENSION
+            // Don't prompt for location on the Lock Screen; only use an existing grant.
+            fix = .off
+            #else
             fix = .searching
             manager.requestWhenInUseAuthorization()
+            #endif
         case .authorizedWhenInUse, .authorizedAlways:
             if case .off = fix { fix = .searching }
             if case .denied = fix { fix = .searching }

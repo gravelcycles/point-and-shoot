@@ -12,6 +12,8 @@ struct PhotoPlan {
     var location: TaggedLocation?
     /// The grade the new shot starts with (the active look).
     var look: EditRecipe?
+    /// Active look ID at capture time (carried in the Lock Screen sidecar).
+    var captureLookID: String?
     /// Count the RAW's clipped and dark share from its sensor buffer (`RawExposureCheck`).
     var checkExposure = true
     /// Stacked RAW: frames to capture and merge (0 = one frame).
@@ -30,6 +32,20 @@ struct PhotoPlan {
     var underexposure: Double = 0
 }
 
+/// Captured payload handed to either `ShotStore` (main app) or the Lock Screen session folder.
+struct CapturedPhoto: Sendable {
+    let id: UUID
+    let original: Data
+    let fileExtension: String
+    let kind: Shot.Kind
+    let capturePreview: Data?
+    let recipe: EditRecipe
+    let captureLookID: String?
+    let captured: Date
+    let exposureCheck: RawExposureCheck?
+    let compareOf: UUID?
+}
+
 /// Writes GPS (and compass heading) into the photo file's own EXIF.
 final class GPSCustomizer: NSObject, AVCapturePhotoFileDataRepresentationCustomizer {
     let location: TaggedLocation
@@ -46,6 +62,7 @@ final class GPSCustomizer: NSObject, AVCapturePhotoFileDataRepresentationCustomi
 /// goes to the iOS photo library here: that happens on export.
 final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
     private let plan: PhotoPlan
+    private let savePhoto: @Sendable (CapturedPhoto) async throws -> UUID
     private let willCapture: () -> Void
     private let thumbnail: (UIImage) -> Void
     private let completion: (_ message: String?, _ shotID: UUID?) -> Void
@@ -60,10 +77,12 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
     var onPhoto: ((AVCapturePhoto) -> Void)?
 
     init(plan: PhotoPlan,
+         savePhoto: @escaping @Sendable (CapturedPhoto) async throws -> UUID,
          willCapture: @escaping () -> Void,
          thumbnail: @escaping (UIImage) -> Void,
          completion: @escaping (_ message: String?, _ shotID: UUID?) -> Void) {
         self.plan = plan
+        self.savePhoto = savePhoto
         self.willCapture = willCapture
         self.thumbnail = thumbnail
         self.completion = completion
@@ -94,7 +113,7 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
             sentThumbnail = true
             let raw = (photo.metadata[kCGImagePropertyOrientation as String] as? UInt32) ?? 1
             let cgOrientation = CGImagePropertyOrientation(rawValue: raw) ?? .up
-            previewJPEG = ShotRenderer.jpegData(of: cg, orientation: cgOrientation)
+            previewJPEG = Shot.jpegData(of: cg, orientation: cgOrientation)
             let image = UIImage(cgImage: cg, scale: 1, orientation: UIImage.Orientation(cgOrientation))
             DispatchQueue.main.async { self.thumbnail(image) }
         }
@@ -119,17 +138,25 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
             completion("Nothing was captured", nil)
             return
         }
-        let preview = previewJPEG
-        let look = plan.look ?? EditRecipe()
-        let note = plan.fallbackNote
         let check = rawData != nil ? exposureCheck : nil
+        let captured = CapturedPhoto(
+            id: plan.shotID,
+            original: original,
+            fileExtension: ext,
+            kind: kind,
+            capturePreview: previewJPEG,
+            recipe: plan.look ?? EditRecipe(),
+            captureLookID: plan.captureLookID,
+            captured: plan.captured ?? Date(),
+            exposureCheck: check,
+            compareOf: plan.compareOf
+        )
+        let note = plan.fallbackNote
+        let savePhoto = self.savePhoto
         Task { @MainActor in
             do {
-                let shot = try await ShotStore.shared.add(original: original, fileExtension: ext, kind: kind,
-                                                          capturePreview: preview, recipe: look,
-                                                          captured: plan.captured ?? Date(), id: plan.shotID,
-                                                          exposureCheck: check, compareOf: plan.compareOf)
-                self.completion(note, shot.id)
+                let id = try await savePhoto(captured)
+                self.completion(note, id)
             } catch {
                 Diag.error(.save, "couldn't store the shot", error)
                 self.completion("Couldn't save: \(error.localizedDescription)", nil)

@@ -288,6 +288,20 @@ final class PreviewRenderer {
         }
     }
 
+    /// Applies a capture look to a still preview image (e.g. for the Lock Screen session viewer),
+    /// reusing the existing GPU `thumbnailContext` without allocating another `CIContext`.
+    func renderPreview(_ data: Data, recipe: EditRecipe?) -> UIImage? {
+        guard let ci = CIImage(data: data, options: [.applyOrientationProperty: true]) else { return nil }
+        guard let recipe, recipe != EditRecipe() else {
+            return UIImage(data: data)
+        }
+        let graded = EditPipeline.apply(recipe, to: ci, developedFromRAW: false, applyCrop: false)
+        guard let cg = thumbnailContext.createCGImage(graded, from: ci.extent, format: .RGBA8, colorSpace: displayColorSpace) else {
+            return UIImage(data: data)
+        }
+        return UIImage(cgImage: cg)
+    }
+
     /// Sky, skin, foliage, reds, yellows and a grey ramp: enough to see what a look does.
     static let sampleSwatch: CIImage = {
         let size: CGFloat = 300

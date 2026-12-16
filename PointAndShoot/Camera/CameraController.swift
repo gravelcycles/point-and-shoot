@@ -196,6 +196,9 @@ final class CameraController: NSObject {
     /// device orientation (and so the rotation coordinator) can stay portrait.
     @ObservationIgnored var heldOrientation: Double = 0
     @ObservationIgnored private var inFlight: [Int64: PhotoCaptureProcessor] = [:]
+    /// Custom destination for captured photos (the Lock Screen extension parks them in its
+    /// session folder; nil in the main app stores directly into `ShotStore.shared`).
+    @ObservationIgnored var onSavePhoto: (@Sendable (CapturedPhoto) async throws -> UUID)?
     /// Stacked RAW captures until merged and saved (session queue).
     @ObservationIgnored private var stacksInFlight: [ObjectIdentifier: StackCaptureProcessor] = [:]
     @ObservationIgnored private var inFlightAllLenses: [Int64: AllLensesCaptureProcessor] = [:]
@@ -242,11 +245,29 @@ final class CameraController: NSObject {
             forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in self?.thermalChanged() })
         pushRendererConfig()
+        #if !APP_EXTENSION
+        settings.pushToAppContextIfNeeded()
+        #endif
+    }
+
+    /// Merges any newer settings updated in the other process (main app ↔ Lock Screen extension).
+    @MainActor
+    func syncSettingsFromAppContext() async {
+        guard let synced = await CameraSettings.syncedFromAppContext() else { return }
+        let old = settings
+        guard synced != old else { return }
+        settings = synced
+        apply(old: old, new: synced)
+        if synced.lastLensID != old.lastLensID, let id = synced.lastLensID,
+           let lens = lenses.first(where: { $0.id == id }) {
+            select(lens: lens)
+        }
     }
 
     // MARK: - Lifecycle
 
     func start() {
+        #if !APP_EXTENSION
         if TestHooks.isUITest {
             authorization = .authorized
             // No camera: pretend the lens takes custom white balance, so the WB dial (and
@@ -254,6 +275,7 @@ final class CameraController: NSObject {
             supportsCustomWB = true
             return
         }
+        #endif
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized:
             authorization = .authorized
@@ -1342,6 +1364,8 @@ final class CameraController: NSObject {
                                       liveExposure.clipped * 100, liveExposure.crushed * 100))
         }
         let look = s.startingGrade
+        let lookID = s.activeLook
+        let saveHandler = resolvedSaveHandler()
         // Protect highlights: the stops this stack goes under (Auto reads the live view).
         let protect = stacking ? HighlightProtect.stops(setting: s.rawStackProtect, blown: liveExposure.clipped) : 0
         if stacking {
@@ -1374,6 +1398,7 @@ final class CameraController: NSObject {
             var (avSettings, plan) = self.makePhotoSettings(s, device: device, burst: burst, protect: protect)
             plan.location = place
             plan.look = look
+            plan.captureLookID = lookID
             if plan.stackFrames > 0 {
                 // The ProRAW to compare, built first so a refused stack can still save it.
                 let comparison = plan.compareProRAW ? self.makeComparisonSettings(s, device: device) : nil
@@ -1399,6 +1424,7 @@ final class CameraController: NSObject {
             let id = avSettings.uniqueID
             let processor = PhotoCaptureProcessor(
                 plan: plan,
+                savePhoto: saveHandler,
                 willCapture: { [weak self] in self?.shutterBlink += 1 },
                 thumbnail: { [weak self] image in
                     self?.lastThumbnail = image
@@ -1415,11 +1441,13 @@ final class CameraController: NSObject {
                     DispatchQueue.main.async {
                         if let shotID {
                             self.lastSavedShotID = shotID
+                            #if !APP_EXTENSION
                             if s.autoExport {
                                 Task { @MainActor in
                                     await ShotExporter.autoExport(shotID, store: ShotStore.shared, options: .init(s))
                                 }
                             }
+                            #endif
                         } else {
                             // Nothing was saved: don't keep showing a thumbnail of it, and
                             // let a viewer waiting on "Saving…" stop waiting.
@@ -1481,11 +1509,13 @@ final class CameraController: NSObject {
                         if let mainID {
                             // The main lens's shot is the one the thumbnail opens.
                             self.lastSavedShotID = mainID
+                            #if !APP_EXTENSION
                             if s.autoExport {
                                 Task { @MainActor in
                                     for id in ids { await ShotExporter.autoExport(id, store: ShotStore.shared, options: .init(s)) }
                                 }
                             }
+                            #endif
                         } else {
                             self.lastThumbnail = nil
                             self.lastSavedShotID = nil
@@ -1615,6 +1645,7 @@ final class CameraController: NSObject {
             let stackID = plan.shotID
             let processor = PhotoCaptureProcessor(
                 plan: cplan,
+                savePhoto: self.resolvedSaveHandler(),
                 willCapture: {},
                 thumbnail: { _ in },
                 completion: { [weak self] message, shotID in
@@ -1626,11 +1657,13 @@ final class CameraController: NSObject {
                     guard let self else { return }
                     self.sessionQueue.async { self.inFlight[id] = nil }
                     DispatchQueue.main.async {
+                        #if !APP_EXTENSION
                         if let shotID, s.autoExport {
                             Task { @MainActor in
                                 await ShotExporter.autoExport(shotID, store: ShotStore.shared, options: .init(s))
                             }
                         }
+                        #endif
                         self.captureFinished()
                         if shotID == nil, let message { self.toast = "ProRAW to compare: \(message)" }
                     }
@@ -1691,11 +1724,13 @@ final class CameraController: NSObject {
                     self.stackBusy = false
                     if let shotID {
                         self.lastSavedShotID = shotID
+                        #if !APP_EXTENSION
                         if s.autoExport {
                             Task { @MainActor in
                                 await ShotExporter.autoExport(shotID, store: ShotStore.shared, options: .init(s))
                             }
                         }
+                        #endif
                     } else {
                         self.lastThumbnail = nil
                         self.lastSavedShotID = nil
@@ -1846,6 +1881,23 @@ final class CameraController: NSObject {
         let u = min(max((p.x - origin.x) / shown.width, 0), 1)
         let v = min(max((p.y - origin.y) / shown.height, 0), 1)
         return currentLens?.position == .front ? CGPoint(x: v, y: u) : CGPoint(x: v, y: 1 - u)
+    }
+
+    private func resolvedSaveHandler() -> @Sendable (CapturedPhoto) async throws -> UUID {
+        if let custom = onSavePhoto { return custom }
+        #if !APP_EXTENSION
+        return { photo in
+            let shot = try await ShotStore.shared.add(
+                original: photo.original, fileExtension: photo.fileExtension, kind: photo.kind,
+                capturePreview: photo.capturePreview, recipe: photo.recipe,
+                captured: photo.captured, id: photo.id,
+                exposureCheck: photo.exposureCheck, compareOf: photo.compareOf)
+            return shot.id
+        }
+        #else
+        return { _ in throw NSError(domain: "PointAndShoot", code: 1,
+                                    userInfo: [NSLocalizedDescriptionKey: "No save destination configured"]) }
+        #endif
     }
 
     // MARK: - Haptics
