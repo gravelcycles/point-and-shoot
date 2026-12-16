@@ -196,11 +196,11 @@ struct EditorView: View {
         if hasRAW && shows(.blackPoint) {
             tabs.append(EditorSubTab(id: "blackPoint", name: "Black Point", controls: [.slider(adj("rawBlack"))]))
         }
-        tabs.append(EditorSubTab(id: "shadowHighlight", name: "Shadow/Highlight",
-                                 controls: [.slider(adj("highlights")), .slider(adj("shadows"))]))
         if shows(.curve) {
             tabs.append(EditorSubTab(id: "toneCurve", name: "Curve", controls: [.toneCurve]))
         }
+        tabs.append(EditorSubTab(id: "shadowHighlight", name: "Shadow/Highlight",
+                                 controls: [.slider(adj("highlights")), .slider(adj("shadows"))]))
         if isFilm {
             tabs.append(EditorSubTab(id: "recovery", name: "Highlight Recovery",
                                      controls: [.slider(adj("highlightRecovery"))]))
@@ -492,6 +492,9 @@ struct EditorView: View {
             }
             .disabled(session.isLoading || session.isSaving)
             .accessibilityIdentifier("editor.more")
+
+            // Pill-sized breathing room between ⋯ and ✓ so reaching for the menu never saves by accident.
+            Spacer().frame(width: 24)
 
             Button {
                 Task { await saveAndClose() }

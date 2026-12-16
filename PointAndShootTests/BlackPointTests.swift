@@ -71,26 +71,26 @@ final class BlackPointTests: XCTestCase {
     func testToneSubTabsPlaceBlackPointRightAfterContrast() {
         for isFilm in [false, true] {
             let ids = EditorView.toneSubTabs(isFilm: isFilm, hasRAW: true, hidden: [], advanced: true).map(\.id)
-            XCTAssertEqual(Array(ids.prefix(4)), ["exposure", "contrast", "blackPoint", "shadowHighlight"],
+            XCTAssertEqual(Array(ids.prefix(4)), ["exposure", "contrast", "blackPoint", "toneCurve"],
                            "isFilm=\(isFilm)")
             if isFilm {
-                XCTAssertEqual(ids, ["exposure", "contrast", "blackPoint", "shadowHighlight",
-                                     "toneCurve", "recovery", "sky"])
+                XCTAssertEqual(ids, ["exposure", "contrast", "blackPoint", "toneCurve",
+                                     "shadowHighlight", "recovery", "sky"])
             } else {
-                XCTAssertEqual(ids, ["exposure", "contrast", "blackPoint", "shadowHighlight",
-                                     "toneCurve", "sky"])
+                XCTAssertEqual(ids, ["exposure", "contrast", "blackPoint", "toneCurve",
+                                     "shadowHighlight", "sky"])
             }
             // Light and Whites/Blacks were removed; Fade lives in Film.
             XCTAssertFalse(ids.contains("light"))
             XCTAssertFalse(ids.contains("whitesBlacks"))
             XCTAssertFalse(ids.contains("fade"))
-            // Without RAW or when hidden, Black Point is absent and Contrast is followed by Shadow/Highlight.
+            // Without RAW or when hidden, Black Point is absent and Contrast is followed by Curve.
             let noRAW = EditorView.toneSubTabs(isFilm: isFilm, hasRAW: false, hidden: []).map(\.id)
             XCTAssertFalse(noRAW.contains("blackPoint"))
-            XCTAssertEqual(Array(noRAW.prefix(3)), ["exposure", "contrast", "shadowHighlight"])
+            XCTAssertEqual(Array(noRAW.prefix(3)), ["exposure", "contrast", "toneCurve"])
             let hidden = EditorView.toneSubTabs(isFilm: isFilm, hasRAW: true, hidden: [.blackPoint]).map(\.id)
             XCTAssertFalse(hidden.contains("blackPoint"))
-            XCTAssertEqual(Array(hidden.prefix(3)), ["exposure", "contrast", "shadowHighlight"])
+            XCTAssertEqual(Array(hidden.prefix(3)), ["exposure", "contrast", "toneCurve"])
         }
     }
 }
