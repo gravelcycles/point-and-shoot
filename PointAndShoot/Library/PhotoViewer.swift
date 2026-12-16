@@ -342,7 +342,7 @@ struct PhotoViewer: View {
         .background {
             Color.clear
                 .fullScreenCover(item: $editing) { shot in
-                    EditorView(shot: shot, store: store, defaultGrade: camera.settings.defaultGrade,
+                    EditorView(shot: shot, store: store, defaultGrade: camera.settings.savedDefaultGrade,
                                onSetDefault: { grade in
                                    camera.update {
                                        $0.defaultGrade = grade

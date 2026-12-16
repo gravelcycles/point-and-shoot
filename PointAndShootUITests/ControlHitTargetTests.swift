@@ -363,6 +363,23 @@ final class ControlHitTargetTests: XCTestCase {
         viewfinder.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35)).tap()
         XCTAssertTrue(app.otherElements["focus.reticle"].waitForExistence(timeout: 3))
     }
+
+    /// Tapping the top-bar GPS icon toggles geotagging off (instead of showing "GPS locked").
+    func testTappingGPSTurnsGeotaggingOff() {
+        let gps = app.buttons["topbar.gps"]
+        XCTAssertTrue(gps.waitForExistence(timeout: 3))
+        gps.tap()
+        XCTAssertTrue(app.staticTexts["GPS off"].waitForExistence(timeout: 3),
+                      "Tapping GPS should turn it off and show 'GPS off'")
+
+        tapOffLabel(app.buttons["topbar.settings"], dx: 0.5, dy: 0.5)
+        XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 4))
+        let toggle = app.switches["Geotag Photos"]
+        var swipes = 0
+        while !toggle.isHittable && swipes < 6 { app.swipeUp(); swipes += 1 }
+        XCTAssertTrue(toggle.exists, "Settings → General has no Geotag Photos switch")
+        XCTAssertEqual(toggle.value as? String, "0", "Geotag Photos should now be off")
+    }
 }
 
 /// Set names as the menu shows them (the UI test target can't see the app's `LookSet`).
