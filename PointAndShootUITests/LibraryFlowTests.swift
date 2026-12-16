@@ -461,9 +461,9 @@ final class LibraryFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["crop.reset"].waitForExistence(timeout: 3), "no Reset for the zoom-crop")
     }
 
-    /// Studio Option B header, 5-tool bar, inline Advanced toggle, Lightroom-style Tone Curve,
-    /// and histogram toggle all fit cleanly on screen without overlapping and edit the photo.
-    func testEditorToneCurveHistogramAndExperimentalOrderFitOnScreen() {
+    /// Editor header, Film tool, Lightroom-style Tone Curve, and histogram toggle fit cleanly
+    /// on screen without overlapping and edit the photo.
+    func testEditorToneCurveAndHistogramFitOnScreen() {
         openViewer()
         app.buttons["viewer.edit"].tap()
         XCTAssertTrue(app.buttons["editor.tool.tone"].waitForExistence(timeout: 8))

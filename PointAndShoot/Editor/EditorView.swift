@@ -454,26 +454,6 @@ struct EditorView: View {
                     Haptics.success()
                 } label: { Label("Set as Default Grade", systemImage: "star") }
                 .disabled(session.recipe.look != nil && Look.named(session.recipe.look) == nil)
-                if isFilm {
-                    Divider()
-                    Menu {
-                        let currentOrder = session.recipe.editOrder
-                        Button {
-                            pushUndo(); session.recipe.editOrder = nil
-                        } label: {
-                            Label("Default", systemImage: currentOrder == nil ? "checkmark" : "")
-                        }
-                        ForEach(EditOrder.allCases, id: \.self) { order in
-                            Button {
-                                pushUndo(); session.recipe.editOrder = order
-                            } label: {
-                                Label(order.shortLabel, systemImage: currentOrder == order ? "checkmark" : "")
-                            }
-                        }
-                    } label: {
-                        Label("Pipeline Order: \(session.recipe.editOrder?.shortLabel ?? "Default")", systemImage: "flask")
-                    }
-                }
                 Divider()
                 Button(role: .destructive) {
                     pushUndo()

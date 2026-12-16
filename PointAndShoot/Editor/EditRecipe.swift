@@ -53,10 +53,6 @@ struct EditRecipe: Codable, Equatable {
     var pointCurveR: [CurvePoint]?
     var pointCurveG: [CurvePoint]?
     var pointCurveB: [CurvePoint]?
-    /// Experimental pipeline order under a film look: apply edits before the film filter
-    /// (`beforeFilter`), after the film filter (`afterFilter`), or nil for the default
-    /// hybrid pipeline (existing photos stay bit-exact).
-    var editOrder: EditOrder?
     /// Dehaze, −100…100.
     /// nil = the default (0), so older edits decode and an untouched slider changes nothing.
     var dehaze: Double?
@@ -212,7 +208,6 @@ struct EditRecipe: Codable, Equatable {
             if printsAppleRender { parts.append("Apple Tone classic") }
             else if appleToneStrengthValue > 0 { parts.append(String(format: "Apple Tone %.0f", appleToneStrengthValue)) }
             if printsAppleRender && appleToneMixValue < 100 { parts.append(String(format: "Apple Tone amount %.0f", appleToneMixValue)) }
-            if let order = editOrder { parts.append("order \(order.shortLabel)") }
         }
         parts.append(useRAW ? String(format: "RAW NR %.0f", rawNoiseReduction) : "processed")
         return parts.joined(separator: ", ")
@@ -671,32 +666,7 @@ struct EditRecipe: Codable, Equatable {
         appleToneMix = keep.appleToneMix
         // Black Point is part of the RAW develop too: it stays as the look changes.
         rawBlackPoint = keep.rawBlackPoint
-        // Keep the experimental edit order while comparing looks.
-        editOrder = keep.editOrder
         // Local Tone has no slider any more (like Subject): a look change or a reset clears it.
-    }
-}
-
-/// Experimental pipeline order under a film look: edits before the film filter, or after it.
-/// `nil` on `EditRecipe.editOrder` keeps the default hybrid pipeline.
-enum EditOrder: String, Codable, Equatable, CaseIterable {
-    case beforeFilter
-    case afterFilter
-
-    var shortLabel: String {
-        switch self {
-        case .beforeFilter: "Edit → Look"
-        case .afterFilter: "Look → Edit"
-        }
-    }
-
-    /// Next step in the editor's quick cycle: Default → Edit → Look → Look → Edit → Default.
-    static func next(after current: EditOrder?) -> EditOrder? {
-        switch current {
-        case nil: .beforeFilter
-        case .beforeFilter: .afterFilter
-        case .afterFilter: nil
-        }
     }
 }
 
