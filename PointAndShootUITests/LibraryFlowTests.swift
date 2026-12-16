@@ -216,28 +216,44 @@ final class LibraryFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["viewer.edit"].waitForExistence(timeout: 6), "✓ didn't close the editor")
     }
 
-    /// Tone → Light holds People and Foreground (the owner: "lift the faces and maybe, the
-    /// foreground overall"); each slider edits, the ⓘ card explains them, and Sky is next to it.
-    func testToneLightTabHasPeopleAndForeground() {
+    /// Tone keeps Sky without Light or Whites/Blacks; Film tool shows on film looks with
+    /// Printer Lights; + More opens only for the current tool and auto-closes on panel switch.
+    func testFilmToolAndAutoClosingMoreAndRemovedToneTabs() {
         openViewer()
         app.buttons["viewer.edit"].tap()
         XCTAssertTrue(app.buttons["editor.tool.tone"].waitForExistence(timeout: 8))
         Thread.sleep(forTimeInterval: 1.5)
+        // Pick a film look so the Film tool appears.
+        let phromagraph = app.buttons["Phromagraph"]
+        XCTAssertTrue(phromagraph.waitForExistence(timeout: 3), "Phromagraph look missing")
+        phromagraph.tap()
+
+        // Tone has Sky, no Light, no Whites/Blacks, and no unnecessary + More toggle.
         app.buttons["editor.tool.tone"].tap()
-        let light = app.buttons["editor.sub.light"]
-        XCTAssertTrue(light.waitForExistence(timeout: 3), "Tone has no Light tab")
-        light.tap()
-        let people = app.descendants(matching: .any).matching(identifier: "editor.slider.peopleExposure").firstMatch
-        XCTAssertTrue(people.waitForExistence(timeout: 3), "Light shows no People slider")
-        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "editor.slider.foregroundExposure").firstMatch.exists,
-                      "Light shows no Foreground slider")
-        people.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
-            .press(forDuration: 0.05, thenDragTo: people.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.75)))
-        XCTAssertTrue(app.buttons["editor.undo"].isEnabled, "dragging People made no edit")
-        app.buttons["editor.info"].tap()
-        XCTAssertTrue(app.navigationBars["Light"].waitForExistence(timeout: 3), "no ⓘ card for Light")
-        app.buttons["Done"].firstMatch.tap()
-        XCTAssertTrue(app.buttons["editor.sub.sky"].exists, "the Sky tab is gone")
+        XCTAssertTrue(app.buttons["editor.sub.sky"].waitForExistence(timeout: 3), "the Sky tab is gone")
+        XCTAssertFalse(app.buttons["editor.sub.light"].exists, "Light tab should be removed")
+        XCTAssertFalse(app.buttons["editor.sub.whitesBlacks"].exists, "Whites/Blacks should be removed")
+        XCTAssertFalse(app.buttons["editor.advancedToggle"].exists, "Tone has no hidden advanced tabs")
+
+        // Film category is back with Printer Lights front and center.
+        let filmTool = app.buttons["editor.tool.film"]
+        XCTAssertTrue(filmTool.waitForExistence(timeout: 3), "Film tool missing on a film look")
+        filmTool.tap()
+        XCTAssertTrue(app.buttons["editor.sub.printer"].waitForExistence(timeout: 3), "Film has no Printer Lights tab")
+
+        // Color → + More reveals Tinting, and switching to Texture auto-collapses it back.
+        app.buttons["editor.tool.color"].tap()
+        XCTAssertFalse(app.buttons["editor.sub.tinting"].exists, "Tinting should start collapsed")
+        let more = app.buttons["editor.advancedToggle"]
+        XCTAssertTrue(more.waitForExistence(timeout: 3), "Color has no + More toggle")
+        more.tap()
+        XCTAssertTrue(app.buttons["editor.sub.tinting"].waitForExistence(timeout: 3), "+ More didn't reveal Tinting")
+
+        app.buttons["editor.tool.texture"].tap()
+        XCTAssertFalse(app.buttons["editor.sub.dehaze"].exists, "Switching panels should auto-collapse + More")
+        app.buttons["editor.tool.color"].tap()
+        XCTAssertFalse(app.buttons["editor.sub.tinting"].exists, "Returning to Color should stay collapsed")
+
         app.buttons["editor.save"].tap()
         XCTAssertTrue(app.buttons["viewer.edit"].waitForExistence(timeout: 6), "✓ didn't close the editor")
     }
@@ -451,10 +467,11 @@ final class LibraryFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["editor.tool.tone"].waitForExistence(timeout: 8))
         Thread.sleep(forTimeInterval: 1.5)
 
-        // Pick a film look (Phromagraph) and confirm no 6th Film tab appears on the bottom bar.
+        // Pick a film look (Phromagraph) and confirm the Film tool appears on the bottom bar.
         let phromagraph = app.buttons["Phromagraph"]
-        if phromagraph.waitForExistence(timeout: 3) { phromagraph.tap() }
-        XCTAssertFalse(app.buttons["editor.tool.film"].exists, "Film lab controls live inside Tone/Color/Texture, not a 6th tab")
+        XCTAssertTrue(phromagraph.waitForExistence(timeout: 3), "Phromagraph look missing")
+        phromagraph.tap()
+        XCTAssertTrue(app.buttons["editor.tool.film"].waitForExistence(timeout: 3), "Film tool should appear on film looks")
 
         let screen = app.windows.firstMatch.frame
         let headerIDs = ["editor.cancel", "editor.undo", "editor.histogram.toggle", "editor.more", "editor.export", "editor.save"]
@@ -471,16 +488,8 @@ final class LibraryFlowTests: XCTestCase {
         // Toggle live histogram overlay.
         app.buttons["editor.histogram.toggle"].tap()
 
-        // Open Tone: Essential mode hides Whites/Blacks; tapping + More reveals it.
-        app.buttons["editor.tool.tone"].tap()
-        XCTAssertFalse(app.buttons["editor.sub.whitesBlacks"].exists, "Whites/Blacks should be behind + More by default")
-        let more = app.buttons["editor.advancedToggle"]
-        XCTAssertTrue(more.waitForExistence(timeout: 3), "no + More toggle in sub-tab bar")
-        more.tap()
-        XCTAssertTrue(app.buttons["editor.sub.whitesBlacks"].waitForExistence(timeout: 3), "+ More didn't reveal Whites/Blacks")
-        more.tap()
-
         // Open Tone -> Curve and drag to add a point.
+        app.buttons["editor.tool.tone"].tap()
         let curveTab = app.buttons["editor.sub.toneCurve"]
         XCTAssertTrue(curveTab.waitForExistence(timeout: 3), "Tone has no Curve tab")
         curveTab.tap()

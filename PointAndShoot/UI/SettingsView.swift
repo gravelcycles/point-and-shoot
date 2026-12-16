@@ -534,8 +534,8 @@ private struct EditorControlsSection: View {
         Section {
             Toggle(isOn: $advanced) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Advanced Editor Controls")
-                    Text("Whites/Blacks, Fade, Push/Pull & Flashing, Crossover, Printer Lights, Colour Tinting, Grain Colour, Halation Size/Colour, Silver Retention, and Dehaze.")
+                    Text("Always Show Advanced Controls")
+                    Text("Colour Tinting, Silver Retention, Grain Colour, Halation Size/Colour, Pixel Size Grain, and Dehaze.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -543,7 +543,7 @@ private struct EditorControlsSection: View {
         } header: {
             Text("Editor")
         } footer: {
-            Text("Keep this off for a clean editor, or flip it on here (or with + More inside the editor). Photos already edited with advanced controls always keep their look.")
+            Text("Off keeps panels focused and auto-collapses + More when you switch tools. Photos already edited with advanced controls always keep their look.")
         }
     }
 }

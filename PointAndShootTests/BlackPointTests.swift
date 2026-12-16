@@ -75,17 +75,15 @@ final class BlackPointTests: XCTestCase {
                            "isFilm=\(isFilm)")
             if isFilm {
                 XCTAssertEqual(ids, ["exposure", "contrast", "blackPoint", "shadowHighlight",
-                                     "recovery", "toneCurve", "light", "sky",
-                                     "whitesBlacks", "fade", "process"])
+                                     "recovery", "toneCurve", "sky"])
             } else {
                 XCTAssertEqual(ids, ["exposure", "contrast", "blackPoint", "shadowHighlight",
-                                     "toneCurve", "light", "sky", "whitesBlacks"])
+                                     "toneCurve", "sky"])
             }
-            // Essential mode (advanced: false) hides Whites/Blacks, Fade, and Push / Pull.
-            let essential = EditorView.toneSubTabs(isFilm: isFilm, hasRAW: true, hidden: [], advanced: false).map(\.id)
-            XCTAssertFalse(essential.contains("whitesBlacks"))
-            XCTAssertFalse(essential.contains("fade"))
-            XCTAssertFalse(essential.contains("process"))
+            // Light and Whites/Blacks were removed; Fade lives in Film.
+            XCTAssertFalse(ids.contains("light"))
+            XCTAssertFalse(ids.contains("whitesBlacks"))
+            XCTAssertFalse(ids.contains("fade"))
             // Without RAW or when hidden, Black Point is absent and Contrast is followed by Shadow/Highlight.
             let noRAW = EditorView.toneSubTabs(isFilm: isFilm, hasRAW: false, hidden: []).map(\.id)
             XCTAssertFalse(noRAW.contains("blackPoint"))

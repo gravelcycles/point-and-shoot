@@ -1,16 +1,16 @@
 import SwiftUI
 
-/// The editor's 5 tools: Looks · Tone · Color · Texture · Crop.
-/// Deep film lab controls live inside their real parent tools (Tone, Color, Texture)
-/// behind a single Advanced Controls toggle instead of a 6th tab.
+/// The editor's tools: Looks · Tone · Color · Film (on film looks) · Texture · Crop.
+/// Export lives in the top header so the bottom bar stays balanced.
 enum EditorTool: String, CaseIterable, Identifiable {
-    case looks, tone, color, texture, crop
+    case looks, tone, color, film, texture, crop
     var id: String { rawValue }
     var label: String {
         switch self {
         case .looks: "Looks"
         case .tone: "Tone"
         case .color: "Color"
+        case .film: "Film"
         case .texture: "Texture"
         case .crop: "Crop"
         }
@@ -20,6 +20,7 @@ enum EditorTool: String, CaseIterable, Identifiable {
         case .looks: "camera.filters"
         case .tone: "chart.line.uptrend.xyaxis"
         case .color: "paintpalette"
+        case .film: "film"
         case .texture: "circle.dotted"
         case .crop: "crop.rotate"
         }
@@ -148,15 +149,17 @@ struct EditorView: View {
     @AppStorage("editor.lookSet") private var lookSet = "all"
     /// Optional live histogram overlay on the editor canvas (with shadow/highlight clipping triangles).
     @AppStorage("editor.showHistogram") private var showHistogram = false
-    /// Single switch for pro/lab controls (Whites/Blacks, Fade, Push/Pull, Printer Lights,
-    /// Colour Grading, Grain Colour, Halation shape, Silver, Dehaze). Off by default so the
-    /// default editor is calm and readable in 2 seconds; one tap in the strip or ⋯ turns it on.
-    @AppStorage(EditorExtra.advancedStorageKey) private var advancedControls = false
+    /// Optional preference to keep advanced controls expanded across all panels.
+    @AppStorage(EditorExtra.advancedStorageKey) private var alwaysShowAdvanced = false
+    /// Per-panel `+ More` expansion — automatically resets to collapsed when switching tools.
+    @State private var showMoreInTool = false
+    private var showingAdvanced: Bool { alwaysShowAdvanced || showMoreInTool }
     /// Legacy per-control hidden list (honored if previously configured).
     @AppStorage(EditorExtra.storageKey) private var hiddenExtras = ""
     @State private var hiddenSet: Set<EditorExtra> = []
     private func shows(_ extra: EditorExtra) -> Bool { !hiddenSet.contains(extra) }
-    private var tools: [EditorTool] { EditorTool.allCases }
+    /// Film tool shows whenever a film look is active.
+    private var tools: [EditorTool] { EditorTool.allCases.filter { $0 != .film || isFilm } }
 
     /// Called with a short message ("Saved") after a successful save.
     private let onSaved: (String) -> Void
@@ -181,15 +184,15 @@ struct EditorView: View {
         Adjustment.catalog[id]!
     }
 
-    /// The Tone tool's sub-tabs in order. Black Point sits right after Contrast;
-    /// advanced tabs (Whites/Blacks, Fade, Push / Pull) appear when `advanced` is on.
-    static func toneSubTabs(isFilm: Bool, hasRAW: Bool, hidden: Set<EditorExtra>, advanced: Bool = true) -> [EditorSubTab] {
+    /// The Tone tool's sub-tabs in order. Black Point sits right after Contrast.
+    /// Light (People/Foreground) and Whites/Blacks were removed — Tone Curve handles endpoints cleanly;
+    /// older photos edited with them still render identically.
+    static func toneSubTabs(isFilm: Bool, hasRAW: Bool, hidden: Set<EditorExtra>, advanced: Bool = false) -> [EditorSubTab] {
         let adj: (String) -> Adjustment = { Adjustment.catalog[$0]! }
         let shows: (EditorExtra) -> Bool = { !hidden.contains($0) }
         var tabs = [
             EditorSubTab(id: "exposure", name: "Exposure", controls: [.slider(adj("exposure"))]),
-            // Film looks: Contrast turns about a Pivot (like Chromagraph's), so Fade
-            // gets its own tab under Advanced.
+            // Film looks: Contrast turns about a Pivot (like Chromagraph's); Fade lives in Film.
             EditorSubTab(id: "contrast", name: "Contrast",
                          controls: [.slider(adj("contrast")), .slider(adj(isFilm ? "pivot" : "fade"))]),
         ]
@@ -207,31 +210,33 @@ struct EditorView: View {
             tabs.append(EditorSubTab(id: "toneCurve", name: "Curve", controls: [.toneCurve]))
         }
         if shows(.masks) {
-            tabs.append(EditorSubTab(id: "light", name: "Light",
-                                     controls: [.slider(adj("peopleExposure")), .slider(adj("foregroundExposure"))]))
             tabs.append(EditorSubTab(id: "sky", name: "Sky",
                                      controls: [.slider(adj("skyExposure")), .slider(adj("skySaturation"))]))
-        }
-        if advanced {
-            tabs.append(EditorSubTab(id: "whitesBlacks", name: "Whites/Blacks",
-                                     controls: [.slider(adj("whites")), .slider(adj("blacks"))]))
-            if isFilm {
-                tabs.append(EditorSubTab(id: "fade", name: "Fade", controls: [.slider(adj("fade"))]))
-                if shows(.process) {
-                    tabs.append(EditorSubTab(id: "process", name: "Push / Pull",
-                                             controls: [.slider(adj("push")), .slider(adj("flash"))]))
-                }
-            }
         }
         return tabs
     }
 
-    private func subTabs(_ tool: EditorTool) -> [EditorSubTab] {
+    /// Whether a tool currently has extra controls hidden behind `+ More`.
+    private func hasAdvancedControls(in t: EditorTool) -> Bool {
+        switch t {
+        case .color:
+            return shows(.grading)
+        case .film:
+            return isFilm && (shows(.silver) || shows(.halation))
+        case .texture:
+            return shows(.dehaze) || isFilm
+        case .looks, .tone, .crop:
+            return false
+        }
+    }
+
+    private func subTabs(_ tool: EditorTool, advanced: Bool? = nil) -> [EditorSubTab] {
+        let showAdv = advanced ?? showingAdvanced
         switch tool {
         case .looks, .crop:
             return []
         case .tone:
-            return Self.toneSubTabs(isFilm: isFilm, hasRAW: session.hasRAW, hidden: hiddenSet, advanced: advancedControls)
+            return Self.toneSubTabs(isFilm: isFilm, hasRAW: session.hasRAW, hidden: hiddenSet, advanced: showAdv)
         case .color:
             var tabs = [
                 EditorSubTab(id: "balance", name: "Balance", controls: [.slider(adj("warmth")), .slider(adj("tint"))]),
@@ -242,52 +247,55 @@ struct EditorView: View {
                 EditorSubTab(id: "mixer", name: "Mixer",
                              controls: [.bands, .mixChannel, .slider(Adjustment.mixer(colorBand)[mixerChannel])]),
             ]
-            if advancedControls {
-                if isFilm {
-                    tabs.append(EditorSubTab(id: "crossover", name: "Crossover", controls: [.slider(adj("crossover"))]))
-                    if shows(.printer) {
-                        tabs.append(EditorSubTab(id: "printer", name: "Printer Lights",
-                                                 controls: [.slider(adj("printerWarm")), .slider(adj("printerMagenta"))]))
-                    }
+            if showAdv && shows(.grading) {
+                let pair: (String, String) = switch gradeZone {
+                case 1: ("gradeMidHue", "gradeMidAmount")
+                case 2: ("gradeHighlightHue", "gradeHighlightAmount")
+                default: ("gradeShadowHue", "gradeShadowAmount")
                 }
-                if shows(.grading) {
-                    let pair: (String, String) = switch gradeZone {
-                    case 1: ("gradeMidHue", "gradeMidAmount")
-                    case 2: ("gradeHighlightHue", "gradeHighlightAmount")
-                    default: ("gradeShadowHue", "gradeShadowAmount")
-                    }
-                    tabs.append(EditorSubTab(id: "tinting", name: "Tinting",
-                                             controls: [.gradeZone, .slider(adj(pair.0)), .slider(adj(pair.1))]))
+                tabs.append(EditorSubTab(id: "tinting", name: "Tinting",
+                                         controls: [.gradeZone, .slider(adj(pair.0)), .slider(adj(pair.1))]))
+            }
+            return tabs
+        case .film:
+            var tabs: [EditorSubTab] = []
+            if shows(.printer) {
+                tabs.append(EditorSubTab(id: "printer", name: "Printer Lights",
+                                         controls: [.slider(adj("printerWarm")), .slider(adj("printerMagenta"))]))
+            }
+            if shows(.process) {
+                tabs.append(EditorSubTab(id: "process", name: "Push / Pull",
+                                         controls: [.slider(adj("push")), .slider(adj("flash"))]))
+            }
+            tabs.append(EditorSubTab(id: "crossover", name: "Crossover", controls: [.slider(adj("crossover"))]))
+            tabs.append(EditorSubTab(id: "fade", name: "Fade", controls: [.slider(adj("fade"))]))
+            if showAdv {
+                if shows(.silver) {
+                    tabs.append(EditorSubTab(id: "silver", name: "Silver",
+                                             controls: [.slider(adj("silver")), .slider(adj("grainColor"))]))
+                }
+                if shows(.halation) {
+                    tabs.append(EditorSubTab(id: "halationShape", name: "Halation",
+                                             controls: [.slider(adj("halationSize")), .slider(adj("halationColor"))]))
                 }
             }
             return tabs
         case .texture:
             var grainControls: [EditorControl] = [.slider(adj("grain")), .slider(adj("grainSize"))]
-            if isFilm && advancedControls {
-                if shows(.silver) { grainControls.append(.slider(adj("grainColor"))) }
+            if isFilm && showAdv {
                 grainControls.append(.toggle(id: "pixelGrain", name: "Pixel Size Grain", keyPath: \.filmPixelGrain))
             }
             var tabs = [EditorSubTab(id: "grain", name: "Grain", controls: grainControls)]
             if isFilm {
-                var halControls: [EditorControl] = [.slider(adj("halation"))]
-                if advancedControls && shows(.halation) {
-                    halControls.append(.slider(adj("halationSize")))
-                    halControls.append(.slider(adj("halationColor")))
-                }
-                tabs.append(EditorSubTab(id: "halation", name: "Halation", controls: halControls))
+                tabs.append(EditorSubTab(id: "halation", name: "Halation", controls: [.slider(adj("halation"))]))
             }
             tabs.append(EditorSubTab(id: "detail", name: "Detail", controls: [.slider(adj("structure")), .slider(adj("sharpen"))]))
             tabs.append(EditorSubTab(id: "vignette", name: "Vignette", controls: [.slider(adj("vignette"))]))
             if session.hasRAW {
                 tabs.append(EditorSubTab(id: "noise", name: "Noise", controls: [.slider(adj("rawNR"))]))
             }
-            if advancedControls {
-                if shows(.dehaze) {
-                    tabs.append(EditorSubTab(id: "dehaze", name: "Dehaze", controls: [.slider(adj("dehaze"))]))
-                }
-                if isFilm && shows(.silver) {
-                    tabs.append(EditorSubTab(id: "silver", name: "Silver", controls: [.slider(adj("silver"))]))
-                }
+            if showAdv && shows(.dehaze) {
+                tabs.append(EditorSubTab(id: "dehaze", name: "Dehaze", controls: [.slider(adj("dehaze"))]))
             }
             return tabs
         }
@@ -348,6 +356,14 @@ struct EditorView: View {
             if !Task.isCancelled { cropper.setHorizon(angle) }
         }
         .sensoryFeedback(.selection, trigger: selectionTick)
+        // Auto-collapse `+ More` whenever switching between panels.
+        .onChange(of: tool) { _, _ in
+            if showMoreInTool { showMoreInTool = false }
+        }
+        // The Film tool leaves the bar when the look stops being a film look.
+        .onChange(of: tools) { _, available in
+            if !available.contains(tool) { withAnimation(.snappy(duration: 0.25)) { tool = .tone } }
+        }
         .interactiveDismissDisabled(session.hasChanges)
         .confirmationDialog("Discard your changes?", isPresented: $confirmDiscard, titleVisibility: .visible) {
             Button("Save") { Task { await saveAndClose() } }
@@ -446,11 +462,11 @@ struct EditorView: View {
                 .disabled(session.recipe.look != nil && Look.named(session.recipe.look) == nil)
                 Divider()
                 Button {
-                    withAnimation(.snappy(duration: 0.2)) { advancedControls.toggle() }
+                    withAnimation(.snappy(duration: 0.2)) { alwaysShowAdvanced.toggle() }
                     Haptics.selectionChanged()
                 } label: {
-                    Label(advancedControls ? "Hide Advanced Controls" : "Show Advanced Controls",
-                          systemImage: advancedControls ? "slider.horizontal.below.square.filled.and.square" : "slider.horizontal.3")
+                    Label(alwaysShowAdvanced ? "Collapse Advanced by Default" : "Always Show Advanced Controls",
+                          systemImage: alwaysShowAdvanced ? "slider.horizontal.below.square.filled.and.square" : "slider.horizontal.3")
                 }
                 if isFilm {
                     Menu {
@@ -647,7 +663,7 @@ struct EditorView: View {
         switch tool {
         case .looks:
             looksPanel
-        case .tone, .color, .texture:
+        case .tone, .color, .film, .texture:
             gradePanel
         case .crop:
             cropPanel
@@ -668,45 +684,44 @@ struct EditorView: View {
                             withAnimation(.snappy(duration: 0.2)) { subTab[tool] = tab.id }
                             selectionTick += 1
                         } label: {
-                            HStack(spacing: 5) {
-                                Text(tab.name)
-                                    .font(.system(size: 12, weight: .semibold))
-                                if edited {
-                                    Circle()
-                                        .fill(selected ? Color.black : Color.tan)
-                                        .frame(width: 5, height: 5)
-                                }
-                            }
-                            .padding(.horizontal, 12).padding(.vertical, 6)
-                            .foregroundStyle(selected ? Color.black : Color.white.opacity(0.8))
-                            .background(selected ? Color.white : Color.white.opacity(0.1), in: Capsule())
+                            Text(tab.name)
+                                .font(.system(size: 12, weight: .semibold))
+                                .padding(.horizontal, 12).padding(.vertical, 6)
+                                .foregroundStyle(selected ? Color.black : (edited ? Color.tan : Color.white.opacity(0.8)))
+                                .background(selected ? Color.white : (edited ? Color.tan.opacity(0.14) : Color.white.opacity(0.1)), in: Capsule())
+                                .overlay(
+                                    Capsule().stroke(edited ? Color.tan.opacity(selected ? 1.0 : 0.78) : Color.clear,
+                                                     lineWidth: selected ? 1.5 : 1.25)
+                                )
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("editor.sub.\(tab.id)")
                     }
-                    // One-tap Advanced Controls toggle right at the end of the sub-tab strip.
-                    Button {
-                        withAnimation(.snappy(duration: 0.22)) { advancedControls.toggle() }
-                        selectionTick += 1
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: advancedControls ? "minus" : "plus")
-                                .font(.system(size: 10, weight: .bold))
-                            Text(advancedControls ? "Less" : "More")
-                                .font(.system(size: 12, weight: .semibold))
-                            if !advancedControls && hasHiddenAdvancedEdits(in: tool) {
-                                Circle()
-                                    .fill(Color.tan)
-                                    .frame(width: 5, height: 5)
+                    // Per-panel `+ More` / `- Less` toggle (only shown on tools with extra controls;
+                    // auto-collapses whenever you switch panels).
+                    if !alwaysShowAdvanced && hasAdvancedControls(in: tool) {
+                        let hiddenEdited = !showMoreInTool && hasHiddenAdvancedEdits(in: tool)
+                        Button {
+                            withAnimation(.snappy(duration: 0.22)) { showMoreInTool.toggle() }
+                            selectionTick += 1
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: showMoreInTool ? "minus" : "plus")
+                                    .font(.system(size: 10, weight: .bold))
+                                Text(showMoreInTool ? "Less" : "More")
+                                    .font(.system(size: 12, weight: .semibold))
                             }
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            .foregroundStyle((showMoreInTool || hiddenEdited) ? Color.tan : Color.white.opacity(0.65))
+                            .background(hiddenEdited ? Color.tan.opacity(0.14) : Color.white.opacity(0.06), in: Capsule())
+                            .overlay(
+                                Capsule().stroke(hiddenEdited ? Color.tan.opacity(0.78) : Color.white.opacity(0.16),
+                                                 lineWidth: hiddenEdited ? 1.25 : 0.75)
+                            )
                         }
-                        .padding(.horizontal, 10).padding(.vertical, 6)
-                        .foregroundStyle(advancedControls ? Color.tan : Color.white.opacity(0.65))
-                        .background(Color.white.opacity(0.06), in: Capsule())
-                        .overlay(Capsule().stroke(Color.white.opacity(0.16), lineWidth: 0.75))
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("editor.advancedToggle")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("editor.advancedToggle")
                 }
                 .padding(.leading, 16)
                 .padding(.trailing, 8)
@@ -1123,15 +1138,13 @@ struct EditorView: View {
     private func hasHiddenAdvancedEdits(in t: EditorTool) -> Bool {
         let r = session.recipe
         switch t {
-        case .tone:
-            return r.whites != 0 || r.blacks != 0 || (isFilm && (r.fade != 0 || r.filmPush != 0 || r.filmFlash != 0))
         case .color:
-            return (isFilm && (r.filmCrossover != 0 || r.filmPrinterWarm != 0 || r.filmPrinterMagenta != 0))
-                || r.gradeShadowAmountValue != 0 || r.gradeMidAmountValue != 0 || r.gradeHighlightAmountValue != 0
+            return r.gradeShadowAmountValue != 0 || r.gradeMidAmountValue != 0 || r.gradeHighlightAmountValue != 0
+        case .film:
+            return isFilm && (r.filmSilver != 0 || r.filmGrainColor != 0
+                              || r.filmHalationSize != 100 || r.filmHalationColor != 0)
         case .texture:
-            return r.dehazeValue != 0
-                || (isFilm && (r.filmGrainColor != 0 || r.filmPixelGrain || r.filmHalationSize != 100
-                               || r.filmHalationColor != 0 || r.filmSilver != 0))
+            return r.dehazeValue != 0 || (isFilm && r.filmPixelGrain)
         default:
             return false
         }
@@ -1143,9 +1156,10 @@ struct EditorView: View {
             return session.recipe.look != nil || session.recipe.appleToneOn
         case .crop:
             return !session.recipe.isGeometryIdentity
-        case .tone, .color, .texture:
-            if subTabs(t).contains(where: isSubTabEdited) { return true }
-            return !advancedControls && hasHiddenAdvancedEdits(in: t)
+        case .tone, .color, .film, .texture:
+            let expanded = alwaysShowAdvanced || (t == tool && showMoreInTool)
+            if subTabs(t, advanced: expanded).contains(where: isSubTabEdited) { return true }
+            return !expanded && hasHiddenAdvancedEdits(in: t)
         }
     }
 

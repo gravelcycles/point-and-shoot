@@ -154,10 +154,10 @@ enum EditorHelp {
             return "Each zone adds a colour tint without shifting brightness. Classic pairs: teal shadows (≈190°) with warm highlights (≈40°). They apply after the look, so keep them subtle on looks that already have a cast."
         case "grain":
             return isFilm
-                ? "Grain sets the strength and Grain Size the size; bigger grain also reads stronger. With Advanced Controls on, Grain Colour tints the grain and Pixel Size Grain swaps to crisp one-pixel noise."
+                ? "Grain sets the strength and Grain Size the size; bigger grain also reads stronger. Tap + More for Pixel Size Grain, or Film → Silver for Grain Colour."
                 : "Grain sets the strength, Grain Size the size."
         case "halation":
-            return "Strength sets how bright the glow is around lights. With Advanced Controls on, Size and Colour shape it from a tight red film rim to a wide warm-white diffusion bloom."
+            return "Strength sets how bright the glow is around lights. Shape its spread and colour in Film → Halation (+ More)."
         case "detail":
             return "Structure works on mid-size texture, Sharpening on the finest edges. Structure for character, Sharpening sparingly at the end."
         case "dehaze":

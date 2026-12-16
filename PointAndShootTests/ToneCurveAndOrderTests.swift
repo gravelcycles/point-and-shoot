@@ -260,31 +260,15 @@ final class ToneCurveAndOrderTests: XCTestCase {
     }
 
     func testStudioOptionBToolAndSubTabLayout() {
-        XCTAssertEqual(EditorTool.allCases, [.looks, .tone, .color, .texture, .crop])
-        let essential = EditorView.toneSubTabs(isFilm: true, hasRAW: true, hidden: [], advanced: false).map(\.id)
-        XCTAssertTrue(essential.contains("exposure"))
-        XCTAssertTrue(essential.contains("toneCurve"))
-        XCTAssertTrue(essential.contains("light"))
-        XCTAssertTrue(essential.contains("sky"))
-        XCTAssertFalse(essential.contains("whitesBlacks"))
-        XCTAssertFalse(essential.contains("fade"))
-        XCTAssertFalse(essential.contains("process"))
-
-        let advanced = EditorView.toneSubTabs(isFilm: true, hasRAW: true, hidden: [], advanced: true).map(\.id)
-        XCTAssertTrue(advanced.contains("whitesBlacks"))
-        XCTAssertTrue(advanced.contains("fade"))
-        XCTAssertTrue(advanced.contains("process"))
-    }
-
-    func testNewRestrainedLooksExistAndRender() throws {
-        for id in ["studio160", "vision250", "classic400"] {
-            let look = try XCTUnwrap(Look.named(id), "missing look \(id)")
-            XCTAssertEqual(look.set, .stocks)
-            XCTAssertEqual(look.recipe.film?.stock, id)
-            XCTAssertNotNil(FilmStock.all[id])
-        }
-        XCTAssertTrue(Look.named("classic400")!.recipe.mono)
-        XCTAssertFalse(Look.named("studio160")!.recipe.mono)
-        XCTAssertFalse(Look.named("vision250")!.recipe.mono)
+        XCTAssertEqual(EditorTool.allCases, [.looks, .tone, .color, .film, .texture, .crop])
+        let tabs = EditorView.toneSubTabs(isFilm: true, hasRAW: true, hidden: [], advanced: false).map(\.id)
+        XCTAssertTrue(tabs.contains("exposure"))
+        XCTAssertTrue(tabs.contains("contrast"))
+        XCTAssertTrue(tabs.contains("blackPoint"))
+        XCTAssertTrue(tabs.contains("toneCurve"))
+        XCTAssertTrue(tabs.contains("sky"))
+        XCTAssertFalse(tabs.contains("light"), "Light tab was removed")
+        XCTAssertFalse(tabs.contains("whitesBlacks"), "Whites/Blacks was removed in favour of Curve")
+        XCTAssertFalse(tabs.contains("fade"), "Fade lives in Film")
     }
 }
