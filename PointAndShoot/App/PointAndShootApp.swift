@@ -36,6 +36,7 @@ struct PointAndShootApp: App {
                 }
                 .onAppear {
                     FilmPipeline.prewarm()
+                    LockedCaptureImporter.startObserving()
                     Task {
                         if TestHooks.isUITest {
                             await TestHooks.prepareLibrary(store)

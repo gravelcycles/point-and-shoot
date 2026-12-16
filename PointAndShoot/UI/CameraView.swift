@@ -76,6 +76,7 @@ struct CameraView: View {
             Task { await camera.syncSettingsFromAppContext() }
             #if !APP_EXTENSION
             consumeLaunchRequest()
+            LockedCaptureImporter.startObserving()
             Task { await LockedCaptureImporter.importPending() }
             #endif
         }
@@ -93,6 +94,9 @@ struct CameraView: View {
                 // after leaving the app from the library (the owner: "sometimes dies after
                 // closing screen or switching to another app").
                 motion.start()
+                #if !APP_EXTENSION
+                Task { await LockedCaptureImporter.importPending() }
+                #endif
             case .active:
                 camera.start()
                 motion.start()
@@ -457,10 +461,11 @@ struct CameraView: View {
     @MainActor
     private func handleLockedHandoff(_ activity: NSUserActivity) async {
         await camera.syncSettingsFromAppContext()
-        let imported = await LockedCaptureImporter.importPending()
         let rawDest = activity.userInfo?[LockedCaptureHandoff.destinationKey] as? String
         let dest = rawDest.flatMap(LockedCaptureHandoff.Destination.init(rawValue:)) ?? .camera
         let fileName = activity.userInfo?[LockedCaptureHandoff.fileNameKey] as? String
+        Diag.log(.importer, "handoff: dest=\(dest.rawValue), file=\(fileName ?? "-")")
+        let matchedShotID = await LockedCaptureImporter.waitForImport(fileName: fileName)
         switch dest {
         case .settings:
             showLibrary = false
@@ -469,13 +474,21 @@ struct CameraView: View {
             viewerLaunchShotID = nil
             viewerLaunchEdit = false
             viewerLaunchGrid = true
+            if showLibrary { showLibrary = false }
             showLibrary = true
         case .viewer, .edit:
-            let shotID = fileName.flatMap { imported[$0] ?? LockedCaptureImporter.importedShotID(forFileName: $0) }
+            let shotID = matchedShotID
+                ?? fileName.flatMap { LockedCaptureImporter.importedShotID(forFileName: $0) }
                 ?? store.newest?.id
+            Diag.log(.importer, "handoff opening viewer: shot=\(shotID?.uuidString.prefix(8) ?? "none") edit=\(dest == .edit)")
             viewerLaunchShotID = shotID
             viewerLaunchEdit = (dest == .edit) && shotID != nil
             viewerLaunchGrid = false
+            if showLibrary {
+                // Re-present cleanly if the viewer was already up so it jumps to the new shot.
+                showLibrary = false
+                try? await Task.sleep(for: .milliseconds(50))
+            }
             showLibrary = true
         case .camera:
             showLibrary = false

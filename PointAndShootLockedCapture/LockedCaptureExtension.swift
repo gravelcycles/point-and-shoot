@@ -66,7 +66,12 @@ struct LockedCaptureView: View {
     }
 
     private func openApp(_ destination: LockedCaptureHandoff.Destination, fileName: String? = nil) {
-        Task {
+        Task { @MainActor in
+            // Wait briefly if a shot is still writing to sessionContentURL before handing off.
+            let deadline = ContinuousClock.now + .seconds(3)
+            while camera.capturesInFlight > 0 && ContinuousClock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
             let activity = NSUserActivity(activityType: NSUserActivityTypeLockedCameraCapture)
             var info: [AnyHashable: Any] = [LockedCaptureHandoff.destinationKey: destination.rawValue]
             if let fileName { info[LockedCaptureHandoff.fileNameKey] = fileName }
@@ -136,6 +141,7 @@ final class LockedShotStore {
         let previewURL = LockedShotSidecar.previewURL(for: fileURL)
 
         let shot = try await Task.detached(priority: .userInitiated) { () -> LockedShot in
+            try FileManager.default.createDirectory(at: spillover, withIntermediateDirectories: true)
             var metaShot = Shot(id: id, captured: photo.captured, kind: photo.kind, original: fileURL.lastPathComponent)
             metaShot.readMetadata(from: photo.original)
             let pixelSize = CGSize(width: metaShot.pixelWidth ?? 4032, height: metaShot.pixelHeight ?? 3024)
