@@ -28,12 +28,10 @@ enum EditorTool: String, CaseIterable, Identifiable {
 }
 
 /// Optional control groups (kept for backwards-compatible Preferences & tests).
-/// The Studio UI exposes a single `Advanced Controls` toggle (`advancedStorageKey`).
 enum EditorExtra: String, CaseIterable, Identifiable {
     case printer, process, silver, halation, grading, curve, dehaze, masks, localTone, blackPoint
     var id: String { rawValue }
     static let storageKey = "editor.hiddenControls"
-    static let advancedStorageKey = "editor.alwaysShowAdvanced"
 
     var name: String {
         switch self {
@@ -149,11 +147,8 @@ struct EditorView: View {
     @AppStorage("editor.lookSet") private var lookSet = "all"
     /// Optional live histogram overlay on the editor canvas (with shadow/highlight clipping triangles).
     @AppStorage("editor.showHistogram") private var showHistogram = false
-    /// Optional preference to keep advanced controls expanded across all panels.
-    @AppStorage(EditorExtra.advancedStorageKey) private var alwaysShowAdvanced = false
     /// Per-panel `+ More` expansion — automatically resets to collapsed when switching tools.
     @State private var showMoreInTool = false
-    private var showingAdvanced: Bool { alwaysShowAdvanced || showMoreInTool }
     /// Legacy per-control hidden list (honored if previously configured).
     @AppStorage(EditorExtra.storageKey) private var hiddenExtras = ""
     @State private var hiddenSet: Set<EditorExtra> = []
@@ -203,12 +198,12 @@ struct EditorView: View {
         }
         tabs.append(EditorSubTab(id: "shadowHighlight", name: "Shadow/Highlight",
                                  controls: [.slider(adj("highlights")), .slider(adj("shadows"))]))
+        if shows(.curve) {
+            tabs.append(EditorSubTab(id: "toneCurve", name: "Curve", controls: [.toneCurve]))
+        }
         if isFilm {
             tabs.append(EditorSubTab(id: "recovery", name: "Highlight Recovery",
                                      controls: [.slider(adj("highlightRecovery"))]))
-        }
-        if shows(.curve) {
-            tabs.append(EditorSubTab(id: "toneCurve", name: "Curve", controls: [.toneCurve]))
         }
         if shows(.masks) {
             tabs.append(EditorSubTab(id: "sky", name: "Sky",
@@ -232,7 +227,7 @@ struct EditorView: View {
     }
 
     private func subTabs(_ tool: EditorTool, advanced: Bool? = nil) -> [EditorSubTab] {
-        let showAdv = advanced ?? showingAdvanced
+        let showAdv = advanced ?? showMoreInTool
         switch tool {
         case .looks, .crop:
             return []
@@ -459,15 +454,8 @@ struct EditorView: View {
                     Haptics.success()
                 } label: { Label("Set as Default Grade", systemImage: "star") }
                 .disabled(session.recipe.look != nil && Look.named(session.recipe.look) == nil)
-                Divider()
-                Button {
-                    withAnimation(.snappy(duration: 0.2)) { alwaysShowAdvanced.toggle() }
-                    Haptics.selectionChanged()
-                } label: {
-                    Label(alwaysShowAdvanced ? "Collapse Advanced by Default" : "Always Show Advanced Controls",
-                          systemImage: alwaysShowAdvanced ? "slider.horizontal.below.square.filled.and.square" : "slider.horizontal.3")
-                }
                 if isFilm {
+                    Divider()
                     Menu {
                         let currentOrder = session.recipe.editOrder
                         Button {
@@ -504,29 +492,6 @@ struct EditorView: View {
             }
             .disabled(session.isLoading || session.isSaving)
             .accessibilityIdentifier("editor.more")
-
-            // Export cleanly in the header instead of squeezed into the bottom tool tab bar.
-            Button {
-                if tool == .crop { cropper.commitNow() }
-                Task { if await session.saveCopy() { finish("Saved to Photos") } }
-            } label: {
-                ZStack {
-                    Circle().fill(Color.white.opacity(0.14))
-                    if session.isSaving {
-                        ProgressView().tint(.white).controlSize(.small)
-                    } else {
-                        Image(systemName: "square.and.arrow.down")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(.white)
-                    }
-                }
-                .frame(width: 36, height: 36)
-                .frame(width: 40, height: 44)
-            }
-            .buttonStyle(PressScaleStyle(scale: 0.94))
-            .disabled(session.isLoading || session.isSaving)
-            .accessibilityLabel("Export to Photos")
-            .accessibilityIdentifier("editor.export")
 
             Button {
                 Task { await saveAndClose() }
@@ -704,7 +669,7 @@ struct EditorView: View {
                     }
                     // Per-panel `+ More` / `- Less` toggle (only shown on tools with extra controls;
                     // auto-collapses whenever you switch panels).
-                    if !alwaysShowAdvanced && hasAdvancedControls(in: tool) {
+                    if hasAdvancedControls(in: tool) {
                         let hiddenEdited = !showMoreInTool && hasHiddenAdvancedEdits(in: tool)
                         Button {
                             withAnimation(.snappy(duration: 0.22)) { showMoreInTool.toggle() }
@@ -1185,7 +1150,7 @@ struct EditorView: View {
         case .crop:
             return !session.recipe.isGeometryIdentity
         case .tone, .color, .film, .texture:
-            let expanded = alwaysShowAdvanced || (t == tool && showMoreInTool)
+            let expanded = t == tool && showMoreInTool
             if subTabs(t, advanced: expanded).contains(where: isSubTabEdited) { return true }
             return !expanded && hasHiddenAdvancedEdits(in: t)
         }

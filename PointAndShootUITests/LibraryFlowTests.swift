@@ -476,7 +476,8 @@ final class LibraryFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["editor.tool.film"].waitForExistence(timeout: 3), "Film tool should appear on film looks")
 
         let screen = app.windows.firstMatch.frame
-        let headerIDs = ["editor.cancel", "editor.undo", "editor.histogram.toggle", "editor.more", "editor.export", "editor.save"]
+        let headerIDs = ["editor.cancel", "editor.undo", "editor.histogram.toggle", "editor.more", "editor.save"]
+        XCTAssertFalse(app.buttons["editor.export"].exists, "Export button removed from editor header")
         let headerFrames = headerIDs.map { id -> CGRect in
             let el = app.buttons[id]
             XCTAssertTrue(el.waitForExistence(timeout: 3), "header button \(id) missing")

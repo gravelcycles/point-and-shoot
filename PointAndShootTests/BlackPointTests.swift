@@ -75,7 +75,7 @@ final class BlackPointTests: XCTestCase {
                            "isFilm=\(isFilm)")
             if isFilm {
                 XCTAssertEqual(ids, ["exposure", "contrast", "blackPoint", "shadowHighlight",
-                                     "recovery", "toneCurve", "sky"])
+                                     "toneCurve", "recovery", "sky"])
             } else {
                 XCTAssertEqual(ids, ["exposure", "contrast", "blackPoint", "shadowHighlight",
                                      "toneCurve", "sky"])

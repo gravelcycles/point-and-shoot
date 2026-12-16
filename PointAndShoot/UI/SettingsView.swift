@@ -373,7 +373,6 @@ struct SettingsView: View {
             Text("For every export and share. Export Size is the longest side; Actual Size keeps each photo's own (cropped) resolution.")
         }
         DefaultGradeSection(camera: camera)
-        EditorControlsSection()
     }
 
     /// "Importing 3 of 12" and a bar, under the import buttons while an import runs.
@@ -522,28 +521,6 @@ struct DefaultGradeSection: View {
             Text("Default Grade")
         } footer: {
             Text("The look and settings every new photo starts with, and what the editor's Reset This Image restores. It's for the look the camera is on: picking another look in the camera starts from that look instead. Without a look, photos start without grain; add it in the editor. Changing this doesn't affect photos you've already taken.")
-        }
-    }
-}
-
-/// Single toggle for the editor's pro/lab controls (also toggleable directly in the editor).
-private struct EditorControlsSection: View {
-    @AppStorage(EditorExtra.advancedStorageKey) private var advanced = false
-
-    var body: some View {
-        Section {
-            Toggle(isOn: $advanced) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Always Show Advanced Controls")
-                    Text("Colour Tinting, Silver Retention, Grain Colour, Halation Size/Colour, Pixel Size Grain, and Dehaze.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            .accessibilityIdentifier("settings.advancedEditor")
-        } header: {
-            Text("Editor")
-        } footer: {
-            Text("Off keeps panels focused and auto-collapses + More when you switch tools. Photos already edited with advanced controls always keep their look.")
         }
     }
 }
