@@ -250,7 +250,7 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(Look.named("bleach")?.name, "Bleach Grit")
         XCTAssertEqual(Look.named("classicslide")?.set, .stocks)
         XCTAssertEqual(Look.named("bleachbypass")?.set, .movie)
-        XCTAssertEqual(LookSet.stocks.looks.map(\.id), ["portrait400", "portrait400plus", "evergreen", "classicslide", "lush", "vivid100", "metro400", "mint400", "glow800"])
+        XCTAssertEqual(LookSet.stocks.looks.map(\.id), ["portrait400", "portrait400plus", "evergreen", "classicslide", "lush", "vivid100", "metro400", "mint400", "glow800", "studio160", "vision250", "classic400"])
         XCTAssertEqual(LookSet.golden.looks.map(\.id), ["golden200", "goldenneutral", "goldenover", "goldenpush", "golden400"])
         // Every film look's stock exists (a typo would fall back to Print without a word).
         // A look shares its stock's id, except variants that reuse a stock with different

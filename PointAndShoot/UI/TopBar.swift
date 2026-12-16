@@ -194,7 +194,7 @@ struct TopBarButton: View {
             .foregroundStyle(active ? Color.black : Color.white)
             .padding(.horizontal, caption == nil ? 0 : 10)
             .frame(minWidth: 38, minHeight: 38)
-            .background(Capsule().fill(active ? Color.yellow : Color.white.opacity(0.16)))
+            .background(Capsule().fill(active ? Color.tan : Color.white.opacity(0.16)))
             .rotationEffect(rotation)
             .frame(minWidth: 44, minHeight: 44)
         }
@@ -239,7 +239,7 @@ struct FormatPill: View {
             .foregroundStyle(highlighted ? Color.black : Color.white)
             .padding(.horizontal, 14)
             .frame(minHeight: 38)
-            .background(Capsule().fill(highlighted ? Color.yellow : Color.white.opacity(0.16)))
+            .background(Capsule().fill(highlighted ? Color.tan : Color.white.opacity(0.16)))
             .frame(minHeight: 44)
         }
         .buttonStyle(PressScaleStyle(scale: 0.95))
@@ -393,7 +393,7 @@ struct CaptureFormatPanel: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .tint(.yellow)
+            .tint(.tan)
             .accessibilityIdentifier("format.rawStack")
 
             if s.rawStack {
@@ -460,7 +460,7 @@ struct CaptureFormatPanel: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
-                    .tint(.yellow)
+                    .tint(.tan)
                     .accessibilityIdentifier("format.rawStackCompare")
                 }
             }
@@ -472,7 +472,7 @@ struct CaptureFormatPanel: View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(s.rawStack ? Color.yellow.opacity(0.35) : Color.white.opacity(0.08), lineWidth: 1)
+                .stroke(s.rawStack ? Color.tan.opacity(0.45) : Color.white.opacity(0.08), lineWidth: 1)
         )
     }
 
@@ -506,7 +506,7 @@ struct PanelHeader: View {
             Spacer()
             Button("Done", action: done)
                 .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.yellow)
+                .foregroundStyle(Color.tan)
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
                 .accessibilityIdentifier("format.done")

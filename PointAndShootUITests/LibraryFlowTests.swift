@@ -443,20 +443,21 @@ final class LibraryFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["crop.reset"].waitForExistence(timeout: 3), "no Reset for the zoom-crop")
     }
 
-    /// Lightroom-style Tone Curve, editor histogram toggle, and experimental Edit → Look / Look → Edit
-    /// header pill all fit cleanly on screen without overlapping and edit the photo.
+    /// Studio Option B header, 5-tool bar, inline Advanced toggle, Lightroom-style Tone Curve,
+    /// and histogram toggle all fit cleanly on screen without overlapping and edit the photo.
     func testEditorToneCurveHistogramAndExperimentalOrderFitOnScreen() {
         openViewer()
         app.buttons["viewer.edit"].tap()
         XCTAssertTrue(app.buttons["editor.tool.tone"].waitForExistence(timeout: 8))
         Thread.sleep(forTimeInterval: 1.5)
 
-        // Pick a film look (Phromagraph) so the experimental Edit Order pill appears in the header.
+        // Pick a film look (Phromagraph) and confirm no 6th Film tab appears on the bottom bar.
         let phromagraph = app.buttons["Phromagraph"]
         if phromagraph.waitForExistence(timeout: 3) { phromagraph.tap() }
+        XCTAssertFalse(app.buttons["editor.tool.film"].exists, "Film lab controls live inside Tone/Color/Texture, not a 6th tab")
 
         let screen = app.windows.firstMatch.frame
-        let headerIDs = ["editor.save", "editor.undo", "editor.editOrder", "editor.histogram.toggle", "editor.more"]
+        let headerIDs = ["editor.cancel", "editor.undo", "editor.histogram.toggle", "editor.more", "editor.export", "editor.save"]
         let headerFrames = headerIDs.map { id -> CGRect in
             let el = app.buttons[id]
             XCTAssertTrue(el.waitForExistence(timeout: 3), "header button \(id) missing")
@@ -467,20 +468,19 @@ final class LibraryFlowTests: XCTestCase {
             XCTAssertLessThanOrEqual(a.maxX, b.minX + 1.0, "header buttons overlap: \(a) vs \(b)")
         }
 
-        // Cycle experimental pipeline order: Default -> Edit -> Look -> Look -> Edit -> Default.
-        let orderBtn = app.buttons["editor.editOrder"]
-        orderBtn.tap()
-        XCTAssertTrue(orderBtn.label.contains("Edit → Look"), "expected Edit → Look, got \(orderBtn.label)")
-        orderBtn.tap()
-        XCTAssertTrue(orderBtn.label.contains("Look → Edit"), "expected Look → Edit, got \(orderBtn.label)")
-        orderBtn.tap()
-        XCTAssertTrue(orderBtn.label.contains("Default"), "expected Default, got \(orderBtn.label)")
-
         // Toggle live histogram overlay.
         app.buttons["editor.histogram.toggle"].tap()
 
-        // Open Tone -> Curve and drag to add a point.
+        // Open Tone: Essential mode hides Whites/Blacks; tapping + More reveals it.
         app.buttons["editor.tool.tone"].tap()
+        XCTAssertFalse(app.buttons["editor.sub.whitesBlacks"].exists, "Whites/Blacks should be behind + More by default")
+        let more = app.buttons["editor.advancedToggle"]
+        XCTAssertTrue(more.waitForExistence(timeout: 3), "no + More toggle in sub-tab bar")
+        more.tap()
+        XCTAssertTrue(app.buttons["editor.sub.whitesBlacks"].waitForExistence(timeout: 3), "+ More didn't reveal Whites/Blacks")
+        more.tap()
+
+        // Open Tone -> Curve and drag to add a point.
         let curveTab = app.buttons["editor.sub.toneCurve"]
         XCTAssertTrue(curveTab.waitForExistence(timeout: 3), "Tone has no Curve tab")
         curveTab.tap()

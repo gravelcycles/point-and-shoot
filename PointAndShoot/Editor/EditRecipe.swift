@@ -1033,6 +1033,13 @@ struct Look: Identifiable {
              set: .stocks, apply: film("mint400") { $0.vignette = 6 }),
         Look(id: "glow800", name: "Glow 800T", detail: "Tungsten movie film without its anti-halation layer: cool and teal by day, warm lights glowing red, soft contrast into deep blacks.",
              set: .stocks, apply: film("glow800") { $0.vignette = 15 }),
+        // Restrained, editorial stocks with natural colour and clean film structure (no heavy tint or overcooked chroma).
+        Look(id: "studio160", name: "Studio 160", detail: "Crisp medium-format daylight: clean neutral whites, true shadow anchor, natural skin, calm greens and fine grain with zero heavy colour cast.",
+             set: .stocks, apply: film("studio160") { $0.highlightRecovery = 20 }),
+        Look(id: "vision250", name: "Vision 250D", detail: "Clean daylight cinema negative: grounded mid-key, organic contrast, earthy foliage, deep natural skies without teal shifts and subtle halation.",
+             set: .stocks, apply: film("vision250") { $0.vignette = 6 }),
+        Look(id: "classic400", name: "Classic 400", detail: "Documentary silver-gelatin B&W: balanced mid-tones, open shadows, warm-neutral paper tone and organic 400-speed grain.",
+             set: .stocks, apply: film("classic400") { $0.mono = true; $0.vignette = 6 }),
         // Matched to the owner's roll of consumer 200 film, lab-scanned (2026-12-08): no RAWs,
         // so it was fitted to the scans' own statistics (scripts/roll-match.py). The rest of
         // its set are variations designed over it (2026-12-09).

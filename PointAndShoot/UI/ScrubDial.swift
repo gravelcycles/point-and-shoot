@@ -8,7 +8,7 @@ struct ScrubDial: View {
     /// Label for a tick, or nil for an unlabeled minor tick.
     let label: (Int) -> String?
     let onChange: (Int) -> Void
-    var accent: Color = .yellow
+    var accent: Color = .tan
     /// A drag started (true) or ended (false), after its last `onChange`.
     var onEditingChanged: (Bool) -> Void = { _ in }
 

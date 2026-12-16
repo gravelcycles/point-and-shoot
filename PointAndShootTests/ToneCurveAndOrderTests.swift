@@ -237,4 +237,54 @@ final class ToneCurveAndOrderTests: XCTestCase {
         XCTAssertEqual(reopened2.shots.map(\.id), [b.id, a.id])
         XCTAssertTrue(reopened2.trash.isEmpty)
     }
+
+    // MARK: Studio Option B + Grade Cube Fast Path + New Looks
+
+    func testGradeCubeFastPathMatchesFullCalculation() {
+        var r = EditRecipe()
+        r.setPointCurve([.zero, CurvePoint(x: 0.3, y: 0.45), CurvePoint(x: 0.75, y: 0.85), .one], for: .rgb)
+        r.setPointCurve([.zero, CurvePoint(x: 0.5, y: 0.58), .one], for: .red)
+        r.setPointCurve([.zero, CurvePoint(x: 0.5, y: 0.44), .one], for: .blue)
+        let fast = ExtraGrades.gradeCube(r.gradeParams)
+        var slowRecipe = r
+        slowRecipe.gradeShadowAmount = 0.0001
+        let slow = ExtraGrades.gradeCube(slowRecipe.gradeParams)
+        XCTAssertEqual(fast.count, slow.count)
+        let fFloats = fast.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+        let sFloats = slow.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+        var maxDiff: Float = 0
+        for i in fFloats.indices {
+            maxDiff = max(maxDiff, abs(fFloats[i] - sFloats[i]))
+        }
+        XCTAssertLessThan(maxDiff, 1e-4, "fast path diverged from full tint path: \(maxDiff)")
+    }
+
+    func testStudioOptionBToolAndSubTabLayout() {
+        XCTAssertEqual(EditorTool.allCases, [.looks, .tone, .color, .texture, .crop])
+        let essential = EditorView.toneSubTabs(isFilm: true, hasRAW: true, hidden: [], advanced: false).map(\.id)
+        XCTAssertTrue(essential.contains("exposure"))
+        XCTAssertTrue(essential.contains("toneCurve"))
+        XCTAssertTrue(essential.contains("light"))
+        XCTAssertTrue(essential.contains("sky"))
+        XCTAssertFalse(essential.contains("whitesBlacks"))
+        XCTAssertFalse(essential.contains("fade"))
+        XCTAssertFalse(essential.contains("process"))
+
+        let advanced = EditorView.toneSubTabs(isFilm: true, hasRAW: true, hidden: [], advanced: true).map(\.id)
+        XCTAssertTrue(advanced.contains("whitesBlacks"))
+        XCTAssertTrue(advanced.contains("fade"))
+        XCTAssertTrue(advanced.contains("process"))
+    }
+
+    func testNewRestrainedLooksExistAndRender() throws {
+        for id in ["studio160", "vision250", "classic400"] {
+            let look = try XCTUnwrap(Look.named(id), "missing look \(id)")
+            XCTAssertEqual(look.set, .stocks)
+            XCTAssertEqual(look.recipe.film?.stock, id)
+            XCTAssertNotNil(FilmStock.all[id])
+        }
+        XCTAssertTrue(Look.named("classic400")!.recipe.mono)
+        XCTAssertFalse(Look.named("studio160")!.recipe.mono)
+        XCTAssertFalse(Look.named("vision250")!.recipe.mono)
+    }
 }

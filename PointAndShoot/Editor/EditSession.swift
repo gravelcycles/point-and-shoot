@@ -106,6 +106,18 @@ final class EditSession {
     private(set) var peopleMasks: PeopleMask.Images?
     @ObservationIgnored private var peopleMasksRequested = false
     private var useDetail: Bool { zoomedIn && detailReady }
+    /// Changes when the preview switches between fit and zoomed-in detail source.
+    var detailSourceKey: Int { (useDetail ? 2 : 0) + (isLoading ? 1 : 0) }
+
+    private struct PreviewCacheKey: Equatable {
+        enum Kind { case edited, cropBase, untouched }
+        let kind: Kind
+        let revision: Int
+        let detail: Bool
+    }
+    /// Caches the constructed CIImage graph so unrelated SwiftUI body updates (tab switches,
+    /// menu opens, histogram updates) don't re-configure CIRAWFilter or rebuild the graph.
+    @ObservationIgnored private var previewGraphCache: (key: PreviewCacheKey, image: CIImage)?
 
     init(shot: Shot, store: ShotStore) {
         self.shot = shot
@@ -117,8 +129,6 @@ final class EditSession {
     /// small preview).
     var developsFromRAW: Bool { hasRAW }
     var hasChanges: Bool { !isLoading && recipe != savedRecipe }
-    /// Something to reset: the grade isn't the untouched original.
-    var canRevert: Bool { savedRecipe.look != nil || savedRecipe.film != nil || savedRecipe != Self.blank(savedRecipe) }
 
     /// A fresh grade keeping the RAW develop settled for this shot.
     private static func blank(_ r: EditRecipe) -> EditRecipe {
@@ -176,7 +186,8 @@ final class EditSession {
         guard previewRAW != nil || previewBase != nil else {
             errorMessage = EditError.couldNotLoad.localizedDescription
             Diag.error(.editor, "couldn't load \(shot.id.uuidString.prefix(8)) for editing")
-            isLoading = false
+            previewGraphCache = nil
+        isLoading = false
             return
         }
 
@@ -189,24 +200,28 @@ final class EditSession {
         if recipe.usesPeopleMasks { loadPeopleMasks() }
         Diag.log(.editor, "editor open \(shot.id.uuidString.prefix(8)) (\(shot.kind.rawValue)\(hasRAW ? "" : ", no RAW")): "
                  + recipe.developSummary + (recipe != loaded ? " (settled from: \(loaded.developSummary))" : ""))
+        previewGraphCache = nil
         isLoading = false
         if wantsHistogram { scheduleHistogram(immediate: true) }
         Task { await renderLookThumbnails() }
     }
 
     /// Computes the edited photo's histogram off the main thread on a dedicated CIContext
-    /// (debounced during rapid drags so slider/curve responsiveness stays at 60 fps).
+    /// (debounced during rapid drags so slider/curve responsiveness stays at 60 fps, and
+    /// building the CIImage graph only *after* the debounce expires so dragged frames never
+    /// configure CIRAWFilter twice on the main thread).
     func scheduleHistogram(immediate: Bool = false) {
         histogramTask?.cancel()
-        guard !isLoading, let edited = editedPreview() else { return }
+        guard !isLoading else { return }
         histogramGeneration &+= 1
         let gen = histogramGeneration
-        let box = CIImageBox(image: edited)
         histogramTask = Task {
             if !immediate {
                 try? await Task.sleep(for: .milliseconds(90))
                 guard !Task.isCancelled else { return }
             }
+            guard !isLoading, let edited = editedPreview() else { return }
+            let box = CIImageBox(image: edited)
             let h = await Task.detached(priority: .utility) { () -> Histogram in
                 Histogram.compute(from: box.image, context: Self.histogramContext,
                                   colorSpace: EditPipeline.displayColorSpace, bins: 64, maxSide: 144)
@@ -280,10 +295,14 @@ final class EditSession {
     /// What the crop tool draws: the graded photo turned and flipped, before straighten and
     /// crop (the canvas rotates, scales and moves it itself, so gestures never re-render).
     func cropBasePreview() -> CIImage? {
+        let key = PreviewCacheKey(kind: .cropBase, revision: cropBaseRevision, detail: useDetail)
+        if let cached = previewGraphCache, cached.key == key { return cached.image }
         // Not the placeholder: it's the saved preview, already cropped.
         guard let source = sourcePreview() else { return nil }
-        return EditPipeline.apply(Self.cropBase(recipe), to: source.image, developedFromRAW: developsFromRAW, applyCrop: false,
-                                  appleTone: appleToneMap, people: peopleMasks, appleToneOff: source.appleToneOff)
+        let out = EditPipeline.apply(Self.cropBase(recipe), to: source.image, developedFromRAW: developsFromRAW, applyCrop: false,
+                                     appleTone: appleToneMap, people: peopleMasks, appleToneOff: source.appleToneOff)
+        previewGraphCache = (key, out)
+        return out
     }
 
     /// The angle (degrees, clockwise, like `straighten`) that levels the horizon Vision finds
@@ -320,6 +339,8 @@ final class EditSession {
     /// (the owner: "hold press should show original image without anything"). It used to
     /// show the camera's processed quick preview, which isn't the original.
     func untouchedPreview() -> CIImage? {
+        let key = PreviewCacheKey(kind: .untouched, revision: 0, detail: useDetail)
+        if let cached = previewGraphCache, cached.key == key { return cached.image }
         var o = EditRecipe()
         o.useRAW = recipe.useRAW
         o.rawInitialized = true
@@ -329,16 +350,24 @@ final class EditSession {
         if developsFromRAW, let raw = (useDetail ? detailRAW : nil) ?? previewRAW {
             EditPipeline.configure(raw, recipe: o, defaults: rawDefaults)
             guard let developed = raw.outputImage else { return placeholder }
-            return EditPipeline.apply(o, to: developed, developedFromRAW: true)
+            let out = EditPipeline.apply(o, to: developed, developedFromRAW: true)
+            previewGraphCache = (key, out)
+            return out
         }
         guard let base = (useDetail ? detailBase : nil) ?? previewBase else { return placeholder }
-        return EditPipeline.apply(o, to: base, developedFromRAW: false)
+        let out = EditPipeline.apply(o, to: base, developedFromRAW: false)
+        previewGraphCache = (key, out)
+        return out
     }
 
     func editedPreview() -> CIImage? {
+        let key = PreviewCacheKey(kind: .edited, revision: recipeRevision, detail: useDetail)
+        if let cached = previewGraphCache, cached.key == key { return cached.image }
         guard let source = sourcePreview() else { return placeholder }
-        return EditPipeline.apply(recipe, to: source.image, developedFromRAW: developsFromRAW, appleTone: appleToneMap,
-                                  people: peopleMasks, appleToneOff: source.appleToneOff)
+        let out = EditPipeline.apply(recipe, to: source.image, developedFromRAW: developsFromRAW, appleTone: appleToneMap,
+                                     people: peopleMasks, appleToneOff: source.appleToneOff)
+        previewGraphCache = (key, out)
+        return out
     }
 
     /// The image the grade applies to, and (while Apple Tone's Amount blends) the RAW
@@ -395,28 +424,60 @@ final class EditSession {
         return turned ? size.height / size.width : size.width / size.height
     }
 
+    /// Renders look thumbnails progressively: pre-bakes one small 180 px base bitmap once
+    /// (instead of scaling 2400 px for every look), prioritizes the active look + Essentials,
+    /// and publishes batches of 4 so the strip populates immediately.
     private func renderLookThumbnails() async {
         guard let base = previewBase ?? placeholder else { return }
         let recipe = self.recipe
-        let thumbs = await Task.detached(priority: .utility) { () -> [String: UIImage] in
-            let s = 220 / max(base.extent.width, base.extent.height)
-            var small = base.transformed(by: CGAffineTransform(scaleX: s, y: s))
-            small = small.transformed(by: CGAffineTransform(translationX: -small.extent.minX, y: -small.extent.minY))
-            var result: [String: UIImage] = [:]
-            for look in Look.all {
-                var r = recipe
-                r.resetTone()
-                r.crop = CGRect(x: 0, y: 0, width: 1, height: 1)
-                look.apply(&r)
-                let img = EditPipeline.apply(r, to: small, developedFromRAW: false)
-                if let cg = Self.thumbnailContext.createCGImage(img, from: img.extent, format: .RGBA8,
-                                                                colorSpace: EditPipeline.displayColorSpace) {
-                    result[look.id] = UIImage(cgImage: cg)
+        let activeID = recipe.look
+        let orderedLooks: [Look] = {
+            let all = Look.all
+            var head: [Look] = []
+            var tail: [Look] = []
+            for look in all {
+                if look.id == "none" || look.id == activeID || look.set == .essentials {
+                    head.append(look)
+                } else {
+                    tail.append(look)
                 }
             }
-            return result
+            return head + tail
+        }()
+        let smallBox: CIImageBox? = await Task.detached(priority: .utility) { () -> CIImageBox? in
+            let s = min(1, 180 / max(base.extent.width, base.extent.height, 1))
+            var small = base.transformed(by: CGAffineTransform(scaleX: s, y: s))
+            small = small.transformed(by: CGAffineTransform(translationX: -small.extent.minX, y: -small.extent.minY))
+            guard let cg = Self.thumbnailContext.createCGImage(small, from: small.extent, format: .RGBA8,
+                                                               colorSpace: EditPipeline.displayColorSpace) else { return nil }
+            return CIImageBox(image: CIImage(cgImage: cg))
         }.value
-        lookThumbnails = thumbs
+        guard let smallBox else { return }
+        let batchSize = 4
+        var index = 0
+        while index < orderedLooks.count {
+            guard !Task.isCancelled else { return }
+            let end = min(index + batchSize, orderedLooks.count)
+            let slice = Array(orderedLooks[index..<end])
+            let batch = await Task.detached(priority: .utility) { () -> [String: UIImage] in
+                var result: [String: UIImage] = [:]
+                for look in slice {
+                    var r = recipe
+                    r.resetTone()
+                    r.crop = CGRect(x: 0, y: 0, width: 1, height: 1)
+                    look.apply(&r)
+                    let img = EditPipeline.apply(r, to: smallBox.image, developedFromRAW: false)
+                    if let cg = Self.thumbnailContext.createCGImage(img, from: img.extent, format: .RGBA8,
+                                                                    colorSpace: EditPipeline.displayColorSpace) {
+                        result[look.id] = UIImage(cgImage: cg)
+                    }
+                }
+                return result
+            }.value
+            guard !Task.isCancelled else { return }
+            lookThumbnails.merge(batch) { _, new in new }
+            index = end
+        }
     }
 
     func apply(look: Look) {
@@ -529,12 +590,6 @@ final class EditSession {
         }
     }
 
-    /// Back to the untouched original (no look, every slider at zero).
-    @discardableResult
-    func revertToOriginal() async -> Bool {
-        recipe = Self.blank(recipe)
-        return await save()
-    }
 }
 
 /// A gain map built off the main thread, handed back once.

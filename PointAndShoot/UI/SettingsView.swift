@@ -52,7 +52,8 @@ struct SettingsView: View {
                 }
 
                 Section {} footer: {
-                    Text("Point & Shoot \(Diag.buildDescription)")
+                    let appName = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Point & Shoot"
+                    Text("\(appName) \(Diag.buildDescription)")
                         .frame(maxWidth: .infinity)
                 }
             }
@@ -271,16 +272,6 @@ struct SettingsView: View {
             }
         }
         Section {
-            Picker("Flash", selection: camera.binding(\.flash)) {
-                ForEach(FlashSetting.allCases) { Text($0.menuLabel).tag($0) }
-            }
-            Picker("Self-timer", selection: camera.binding(\.selfTimer)) {
-                ForEach(SelfTimer.allCases) { Text($0.label).tag($0) }
-            }
-        } header: {
-            Text("Shooting")
-        }
-        Section {
             Toggle("Grid", isOn: camera.binding(\.showGrid))
             Toggle("Level", isOn: camera.binding(\.showLevel))
             Toggle("Histogram", isOn: camera.binding(\.showHistogram))
@@ -454,6 +445,10 @@ struct DefaultGradeSection: View {
         return s.defaultGradeForActiveLook ?? Look.named(s.captureLook)?.recipe ?? EditRecipe()
     }
 
+    private func fmt(_ id: String, _ value: Double) -> String {
+        Adjustment.catalog[id]?.label(value) ?? "\(Int(value.rounded()))"
+    }
+
     private func slider(_ id: String) -> some View {
         let a = Adjustment.catalog[id]!
         return SettingsGradeRow(adjustment: a, value: base[keyPath: a.keyPath]) { v in
@@ -491,14 +486,14 @@ struct DefaultGradeSection: View {
                 ForEach(Look.all) { Text($0.name).tag($0.id) }
             }
             .accessibilityIdentifier("settings.defaultLook")
-            group("tone", "Tone", summary: String(format: "%+.1f Stops · Contrast %d", g.exposure / 50, Int(g.contrast))) {
+            group("tone", "Tone", summary: "\(fmt("exposure", g.exposure)) Stops · Contrast \(fmt("contrast", g.contrast))") {
                 slider("exposure")
                 slider("contrast")
                 if g.film != nil { slider("pivot") }
                 slider("highlights")
                 slider("shadows")
             }
-            group("color", "Color", summary: "Warmth \(Int(g.warmth)) · Sat \(Int(g.saturation))") {
+            group("color", "Color", summary: "Warmth \(fmt("warmth", g.warmth)) · Sat \(fmt("saturation", g.saturation))") {
                 slider("warmth")
                 slider("tint")
                 slider("saturation")
@@ -510,9 +505,9 @@ struct DefaultGradeSection: View {
                 if g.film != nil { slider("crossover") }
             }
             // Grain is the film's: a photo without a look starts clean, and grain is added
-            // in the editor (Details → Grain).
+            // in the editor (Texture → Grain).
             group("texture", "Texture", summary: g.film != nil
-                  ? "Grain \(Int(g.grain)) · Halation \(Int(g.filmHalation))" : "Vignette \(Int(g.vignette))") {
+                  ? "Grain \(fmt("grain", g.grain)) · Halation \(fmt("halation", g.filmHalation))" : "Vignette \(fmt("vignette", g.vignette))") {
                 if g.film != nil {
                     slider("grain")
                     slider("grainSize")
@@ -531,31 +526,24 @@ struct DefaultGradeSection: View {
     }
 }
 
-/// Which of the editor's optional controls show (all by default). Stored in the same
-/// place the editor reads (`EditorExtra.storageKey`).
+/// Single toggle for the editor's pro/lab controls (also toggleable directly in the editor).
 private struct EditorControlsSection: View {
-    @AppStorage(EditorExtra.storageKey) private var hidden = ""
+    @AppStorage(EditorExtra.advancedStorageKey) private var advanced = false
 
     var body: some View {
         Section {
-            ForEach(EditorExtra.allCases) { extra in
-                Toggle(isOn: Binding(get: { !EditorExtra.hidden(hidden).contains(extra) },
-                                     set: { on in
-                                         var set = EditorExtra.hidden(hidden)
-                                         if on { set.remove(extra) } else { set.insert(extra) }
-                                         hidden = EditorExtra.store(set)
-                                     })) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(extra.name)
-                        Text(extra.detail).font(.caption).foregroundStyle(.secondary)
-                    }
+            Toggle(isOn: $advanced) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Advanced Editor Controls")
+                    Text("Whites/Blacks, Fade, Push/Pull & Flashing, Crossover, Printer Lights, Colour Tinting, Grain Colour, Halation Size/Colour, Silver Retention, and Dehaze.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
-                .accessibilityIdentifier("settings.extra.\(extra.rawValue)")
             }
+            .accessibilityIdentifier("settings.advancedEditor")
         } header: {
-            Text("Editor Controls")
+            Text("Editor")
         } footer: {
-            Text("Extra controls in the editor. Turning one off hides it; photos already edited with it keep the edit.")
+            Text("Keep this off for a clean editor, or flip it on here (or with + More inside the editor). Photos already edited with advanced controls always keep their look.")
         }
     }
 }
