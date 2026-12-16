@@ -259,13 +259,15 @@ struct FormatPill: View {
 
 enum CameraFormat {
     static func summary(_ s: CameraSettings) -> String {
+        let format = s.rawStack ? "RAW ×\(RawStackFrames.clamp(s.rawStackFrames))"
+            : (s.shootsProRAW ? "ProRAW" : "RAW")
         let look = Look.named(s.activeLook)?.name
-        return [s.shootsProRAW ? "ProRAW" : "RAW", look].compactMap { $0 }.joined(separator: " · ")
+        return [format, look].compactMap { $0 }.joined(separator: " · ")
     }
 
-    /// Highlight the pill while shooting ProRAW.
+    /// Highlight the pill while shooting ProRAW or Stacked RAW.
     static func isPro(_ s: CameraSettings) -> Bool {
-        s.shootsProRAW
+        s.shootsProRAW || s.rawStack
     }
 }
 
@@ -275,10 +277,16 @@ enum CameraFormat {
 struct CaptureFormatPanel: View {
     let camera: CameraController
     @Environment(\.dismiss) private var dismiss
+    @State private var headerHeight: CGFloat = 0
+    @State private var bodyHeight: CGFloat = 0
 
-    /// The sheet's height: shorter where there's no resolution to choose.
+    /// Initial sheet height before layout measures the exact content height.
     static func height(_ camera: CameraController) -> CGFloat {
-        showsResolution(camera) ? 400 : 300
+        let s = camera.settings
+        var h: CGFloat = 310
+        if showsResolution(camera) { h += 96 }
+        if s.rawStack { h += s.proRAWAvailable ? 275 : 205 }
+        return h
     }
 
     /// Max resolution only means something on a 48 MP sensor, shooting ProRAW.
@@ -291,48 +299,213 @@ struct CaptureFormatPanel: View {
         return camera.settings.shootsProRAW && (camera.supportsMaxResolution || uiTest)
     }
 
+    static func framesHint(_ frames: Int) -> String {
+        switch RawStackFrames.clamp(frames) {
+        case ...4: "Faster · ~1 stop cleaner"
+        case ...8: "~1½ stops cleaner"
+        default: "Cleanest · ~2 stops"
+        }
+    }
+
+    static func protectChoiceLabel(_ setting: Int) -> String {
+        switch setting {
+        case HighlightProtect.auto: "Auto"
+        case ...0: "Off"
+        default: "−\(min(setting, HighlightProtect.maxStops))"
+        }
+    }
+
+    static func protectHint(_ setting: Int) -> String {
+        switch setting {
+        case HighlightProtect.auto: "Auto · 0–3 EV"
+        case ...0: "Off · metered"
+        default: "−\(min(setting, HighlightProtect.maxStops)) EV"
+        }
+    }
+
+    private var sheetHeight: CGFloat {
+        if headerHeight > 0 && bodyHeight > 0 {
+            return ceil(headerHeight + bodyHeight)
+        }
+        return Self.height(camera)
+    }
+
     var body: some View {
         let s = camera.settings
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(spacing: 0) {
             PanelHeader(title: "Photo format") { dismiss() }
+                .padding(.horizontal, 20)
+                .padding(.top, 14)
+                .padding(.bottom, 6)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
 
-            PanelRow(title: "RAW", note: rawNote(s)) {
-                if s.proRAWAvailable {
-                    Picker("RAW", selection: Binding(get: { s.shootsProRAW ? RawMode.proRAW : .bayer },
-                                                     set: { v in camera.update { $0.rawMode = v } })) {
-                        ForEach([RawMode.proRAW, .bayer]) { mode in
-                            Text(mode.choice).tag(mode)
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 16) {
+                    PanelRow(title: "RAW", note: rawNote(s)) {
+                        if s.proRAWAvailable {
+                            Picker("RAW", selection: Binding(get: { s.shootsProRAW ? RawMode.proRAW : .bayer },
+                                                             set: { v in camera.update { $0.rawMode = v } })) {
+                                ForEach([RawMode.proRAW, .bayer]) { mode in
+                                    Text(mode.choice).tag(mode)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .accessibilityIdentifier("format.rawMode")
+                        } else {
+                            // No ProRAW on this phone: nothing to choose, and the note says why.
+                            Text("Bayer RAW")
+                                .font(.system(size: 15, weight: .semibold))
+                                .accessibilityIdentifier("format.rawFixed")
+                        }
+                    }
+
+                    if Self.showsResolution(camera) {
+                        PanelRow(title: "Resolution", note: resolutionNote(s)) {
+                            Picker("Resolution", selection: camera.binding(\.resolution)) {
+                                ForEach(PhotoResolution.allCases) { Text($0.label).tag($0) }
+                            }
+                            .pickerStyle(.segmented)
+                            .accessibilityIdentifier("format.resolution")
+                        }
+                    }
+
+                    stackedRAWCard(s)
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 4)
+                .padding(.bottom, 20)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bodyHeight = $0 }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+        .sensoryFeedback(.selection, trigger: s) { _, _ in s.haptics }
+        .preferredColorScheme(.dark)
+        .presentationDetents([.height(sheetHeight)])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func stackedRAWCard(_ s: CameraSettings) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Toggle(isOn: Binding(
+                get: { s.rawStack },
+                set: { on in
+                    withAnimation(.snappy(duration: 0.25)) {
+                        camera.update { $0.rawStack = on }
+                    }
+                }
+            )) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Stacked RAW")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.white)
+                    Text(s.rawStack
+                         ? "Merges Bayer RAW frames · hold still, 1×, no flash"
+                         : "Merge a burst of Bayer RAW frames for less noise")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.white.opacity(0.6))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .tint(.yellow)
+            .accessibilityIdentifier("format.rawStack")
+
+            if s.rawStack {
+                Divider().overlay(Color.white.opacity(0.1))
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("FRAMES")
+                            .font(.system(size: 11, weight: .semibold))
+                            .tracking(0.6)
+                            .foregroundStyle(.white.opacity(0.55))
+                        Spacer(minLength: 4)
+                        Text(Self.framesHint(s.rawStackFrames))
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.55))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
+                    Picker("Frames", selection: camera.binding(\.rawStackFrames)) {
+                        ForEach(RawStackFrames.choices, id: \.self) { Text("\($0)").tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("format.rawStackFrames")
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("PROTECT HIGHLIGHTS")
+                            .font(.system(size: 11, weight: .semibold))
+                            .tracking(0.6)
+                            .foregroundStyle(.white.opacity(0.55))
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        Text(Self.protectHint(s.rawStackProtect))
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.55))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
+                    Picker("Protect highlights", selection: camera.binding(\.rawStackProtect)) {
+                        ForEach(HighlightProtect.choices, id: \.self) { choice in
+                            Text(Self.protectChoiceLabel(choice)).tag(choice)
                         }
                     }
                     .pickerStyle(.segmented)
-                } else {
-                    // No ProRAW on this phone: nothing to choose, and the note says why.
-                    Text("Bayer RAW")
-                        .font(.system(size: 15, weight: .semibold))
-                        .accessibilityIdentifier("format.rawFixed")
+                    .accessibilityIdentifier("format.rawStackProtect")
+                    Text("Shoots frames darker to save skies and windows, then lifts the merge back.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.white.opacity(0.6))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-            }
 
-            if Self.showsResolution(camera) {
-                PanelRow(title: "Resolution", note: "ProRAW at the sensor's full 48 MP, or 12 MP (smaller files, faster).") {
-                    Picker("Resolution", selection: camera.binding(\.resolution)) {
-                        ForEach(PhotoResolution.allCases) { Text($0.label).tag($0) }
+                if s.proRAWAvailable {
+                    Divider().overlay(Color.white.opacity(0.1))
+
+                    Toggle(isOn: camera.binding(\.rawStackCompare)) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Also shoot normal ProRAW")
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(.white)
+                            Text("Saves a standard ProRAW alongside the stack to compare")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.white.opacity(0.6))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
-                    .pickerStyle(.segmented)
+                    .tint(.yellow)
+                    .accessibilityIdentifier("format.rawStackCompare")
                 }
             }
-            Spacer(minLength: 0)
         }
-        .padding(20)
-        .sensoryFeedback(.selection, trigger: s) { _, _ in s.haptics }
-        .preferredColorScheme(.dark)
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color.white.opacity(0.07))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(s.rawStack ? Color.yellow.opacity(0.35) : Color.white.opacity(0.08), lineWidth: 1)
+        )
     }
 
     private func rawNote(_ s: CameraSettings) -> String {
         if let reason = s.proRAWUnavailableReason {
-            return reason + " " + RawMode.bayer.tradeoff
+            return s.rawStack ? reason : (reason + " " + RawMode.bayer.tradeoff)
+        }
+        if s.rawStack {
+            return "Used when a shot can't stack (zoomed in or flash on)."
         }
         return (s.shootsProRAW ? RawMode.proRAW : .bayer).tradeoff
+    }
+
+    private func resolutionNote(_ s: CameraSettings) -> String {
+        if s.rawStack {
+            return s.stackComparesProRAW
+                ? "For the normal ProRAW shot alongside the stack (12 MP is faster)."
+                : "For ProRAW when a shot can't stack (12 MP is faster)."
+        }
+        return "ProRAW at the sensor's full 48 MP, or 12 MP (smaller files, faster)."
     }
 }
 

@@ -31,8 +31,8 @@ enum RecipeBaker {
             let defaults = EditPipeline.readDefaults(raw)
             if !recipe.rawInitialized {
                 // Start from the camera's own noise reduction for this shot, as the editor
-                // does, never below the editor's default: a film look has no sharpening and
-                // brings its own grain, and a single-frame RAW at indoor ISOs is noisy.
+                // does, never below the editor's default: a film look brings its own grain,
+                // and a single-frame RAW at indoor ISOs is noisy.
                 recipe.rawNoiseReduction = max(Double(defaults.noiseReduction * 100), EditRecipe.filmMinimumNoiseReduction)
             }
             recipe.rawInitialized = true
@@ -41,11 +41,17 @@ enum RecipeBaker {
             // The photo comes from the RAW alone: developed at the look's fixed exposure
             // (picking the look sets it; pinned here too, so it's always in the saved edit).
             if recipe.rawFilmExposure == nil { recipe.rawFilmExposure = EditRecipe.filmRAWExposure(bayer: false, ev100: nil) }
-            EditPipeline.configure(raw, recipe: recipe, defaults: defaults)
+            let developed = EditPipeline.develop(raw, recipe: recipe, defaults: defaults)
             // The processed photo is the same capture: same exposure in its EXIF.
             Diag.log(.bake, "RAW develop: " + EditPipeline.developReport(raw, recipe: recipe,
                                                                           properties: CIImage(contentsOf: url)?.properties))
-            output = raw.outputImage.map { EditPipeline.apply(recipe, to: $0, developedFromRAW: true) }
+            // Apple Tone's gain map, from a second, fresh filter of the same RAW.
+            var appleTone: CIImage?
+            if recipe.usesAppleToneMap, let mapRAW = await rawFilter(rawData, asset: asset) {
+                appleTone = AppleToneMap.build(mapRAW)?.gainImage()
+            }
+            output = developed.image.map { EditPipeline.apply(recipe, to: $0, developedFromRAW: true, appleTone: appleTone,
+                                                              appleToneOff: developed.appleToneOff) }
                 ?? EditPipeline.apply(recipe, to: base, developedFromRAW: false)
         } else {
             output = EditPipeline.apply(recipe, to: base, developedFromRAW: false)

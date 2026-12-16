@@ -120,4 +120,71 @@ enum TestDNG {
         }
         return out
     }
+
+    /// A minimal TIFF whose IFD0 (orientation `orientation`) has one SubIFD per image, each
+    /// named by SemanticName (tag 52526) like the mattes in an iPhone ProRAW: NewSubfileType
+    /// 65540, lossy JPEG (34892), PhotometricInterpretation 52527, and its strips as given.
+    static func withSemanticImages(_ images: [(name: String, width: Int, height: Int, rowsPerStrip: Int, strips: [Data])],
+                                   orientation: UInt16 = 1) -> Data {
+        var out = Data([0x49, 0x49, 42, 0, 0, 0, 0, 0])
+        func le16(_ v: [UInt16]) -> [UInt8] { v.flatMap { [UInt8($0 & 0xff), UInt8($0 >> 8)] } }
+        func le32(_ v: [UInt32]) -> [UInt8] { v.flatMap { x in (0..<4).map { UInt8((x >> (8 * $0)) & 0xff) } } }
+        func pad() { if out.count % 2 == 1 { out.append(0) } }
+        /// Appends an IFD (and its out-of-line values right after it); returns its offset.
+        func writeIFD(_ entries: [(tag: UInt16, type: UInt16, count: UInt32, bytes: [UInt8])]) -> UInt32 {
+            pad()
+            let start = out.count
+            let size = 2 + 12 * entries.count + 4
+            var extra: [UInt8] = []
+            var fields: [[UInt8]] = []
+            for e in entries {
+                if e.bytes.count <= 4 {
+                    fields.append(e.bytes + Array(repeating: 0, count: 4 - e.bytes.count))
+                } else {
+                    if extra.count % 2 == 1 { extra.append(0) }
+                    fields.append(le32([UInt32(start + size + extra.count)]))
+                    extra += e.bytes
+                }
+            }
+            out.append(contentsOf: le16([UInt16(entries.count)]))
+            for (e, f) in zip(entries, fields) {
+                out.append(contentsOf: le16([e.tag, e.type]) + le32([e.count]) + f)
+            }
+            out.append(contentsOf: le32([0]))
+            out.append(contentsOf: extra)
+            return UInt32(start)
+        }
+        var subs: [UInt32] = []
+        for image in images {
+            var offsets: [UInt32] = [], counts: [UInt32] = []
+            for strip in image.strips {
+                pad()
+                offsets.append(UInt32(out.count)); counts.append(UInt32(strip.count))
+                out.append(strip)
+            }
+            let name = Array(image.name.utf8) + [0]
+            subs.append(writeIFD([
+                (254, 4, 1, le32([65540])),
+                (256, 4, 1, le32([UInt32(image.width)])),
+                (257, 4, 1, le32([UInt32(image.height)])),
+                (258, 3, 1, le16([8])),
+                (259, 3, 1, le16([34892])),
+                (262, 3, 1, le16([52527])),
+                (273, 4, UInt32(offsets.count), le32(offsets)),
+                (277, 3, 1, le16([1])),
+                (278, 4, 1, le32([UInt32(image.rowsPerStrip)])),
+                (279, 4, UInt32(counts.count), le32(counts)),
+                (52526, 2, UInt32(name.count), name),
+            ]))
+        }
+        let ifd0 = writeIFD([
+            (254, 4, 1, le32([1])),
+            (256, 4, 1, le32([1])),
+            (257, 4, 1, le32([1])),
+            (274, 3, 1, le16([orientation])),
+            (330, 4, UInt32(subs.count), le32(subs)),
+        ])
+        out.replaceSubrange(4..<8, with: le32([ifd0]))
+        return out
+    }
 }

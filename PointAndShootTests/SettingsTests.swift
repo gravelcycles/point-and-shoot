@@ -120,6 +120,42 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(s.startingGrade?.exposure, 0)
     }
 
+    /// Grain is the film's: a plain default grade starts new shots without it (and one that
+    /// was only grain starts them as the original), while a film look keeps its grain.
+    func testStartingGradeDropsGrainWithoutAFilm() {
+        var s = CameraSettings()
+        var g = Look.all[0].recipe          // Original
+        g.grain = 80
+        g.grainSize = 150
+        s.defaultGrade = g
+        XCTAssertNil(s.startingGrade, "grain alone on an Original grade: the original")
+        g.exposure = 50
+        s.defaultGrade = g
+        XCTAssertEqual(s.startingGrade?.grain, 0)
+        XCTAssertNil(s.startingGrade?.grainSize)
+        XCTAssertEqual(s.startingGrade?.exposure, 50, "the rest of the grade still applies")
+
+        var film = Look.named("phromagraph")!.recipe
+        film.grain = 60
+        s.defaultGrade = film
+        s.captureLook = "phromagraph"
+        XCTAssertEqual(s.startingGrade?.grain, 60, "a film look keeps its grain")
+    }
+
+    /// Settings edits the grade for the look the camera is on: a grade saved for another
+    /// look isn't what new shots use, so it isn't what Settings shows.
+    func testDefaultGradeForActiveLook() {
+        var s = CameraSettings()
+        var g = Look.named("phromagraph")!.recipe
+        g.exposure = 25
+        s.defaultGrade = g
+        s.captureLook = "phromagraph"
+        XCTAssertEqual(s.defaultGradeForActiveLook?.exposure, 25)
+        s.captureLook = nil
+        XCTAssertNil(s.defaultGradeForActiveLook, "the camera moved to Original: Phromagraph's grade doesn't apply")
+        XCTAssertNil(s.startingGrade)
+    }
+
     func testAnUnreadableDefaultGradeKeepsTheRestOfTheSettings() throws {
         var object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(CameraSettings())) as! [String: Any]
         object["showGrid"] = false
@@ -214,11 +250,16 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(Look.named("bleach")?.name, "Bleach Grit")
         XCTAssertEqual(Look.named("classicslide")?.set, .stocks)
         XCTAssertEqual(Look.named("bleachbypass")?.set, .movie)
+        XCTAssertEqual(LookSet.stocks.looks.map(\.id), ["portrait400", "portrait400plus", "evergreen", "classicslide", "lush", "vivid100", "metro400", "mint400", "glow800"])
+        XCTAssertEqual(LookSet.golden.looks.map(\.id), ["golden200", "goldenneutral", "goldenover", "goldenpush", "golden400"])
         // Every film look's stock exists (a typo would fall back to Print without a word).
+        // A look shares its stock's id, except variants that reuse a stock with different
+        // sliders on purpose (photos name their look by `EditRecipe.look`, never the stock).
+        let sharedStock = ["portrait400plus": "portrait400"]
         for look in Look.all {
             guard let stock = look.recipe.film?.stock else { continue }
             XCTAssertNotNil(FilmStock.all[stock], "\(look.id) uses stock \(stock), which doesn't exist")
-            XCTAssertEqual(stock, look.id, "\(look.id)'s stock should share its id")
+            XCTAssertEqual(stock, sharedStock[look.id] ?? look.id, "\(look.id)'s stock should share its id")
         }
         s.lookSet = LookSet.movie.rawValue
         let decoded = try XCTUnwrap(CameraSettings.decodeSaved(try JSONEncoder().encode(s)))

@@ -9,6 +9,9 @@ enum DialKind: String, CaseIterable, Identifiable {
 struct ControlStrip: View {
     let camera: CameraController
     @Binding var active: DialKind?
+    /// EV was held to flash the exposure warnings: the tap that ends the press is ignored.
+    @State private var heldEV = false
+    @State private var evTouchDown = false
 
     var body: some View {
         // Everything in one row: six cells of ~60 pt even on a 375 pt-wide phone.
@@ -43,11 +46,13 @@ struct ControlStrip: View {
         // White = auto, yellow = set by you (like the other cells), so no "A" prefix needed.
         case .auto: "\(Int((camera.measuredKelvin / 100).rounded()) * 100)K"
         case .kelvin(let k): "\(Int(k))K"
+        case .picked(let k, _): "\(Int(k))K"
         }
     }
 
     private func item(_ kind: DialKind, title: String, value: String, manual: Bool, enabled: Bool) -> some View {
         Button {
+            if kind == .ev && heldEV { heldEV = false; return }
             withAnimation(.snappy(duration: 0.25)) { active = active == kind ? nil : kind }
         } label: {
             VStack(spacing: 2) {
@@ -67,11 +72,34 @@ struct ControlStrip: View {
             }
             .padding(.horizontal, 2)
             .frame(maxWidth: .infinity, minHeight: 44)
+            .overlay(alignment: .topTrailing) {
+                if kind == .ev { ExposureBadge(camera: camera).offset(x: -1, y: 3) }
+            }
             .background(active == kind ? Color.white.opacity(0.14) : Color.clear,
                         in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         }
         .buttonStyle(PressScaleStyle(scale: 0.94))
+        // Hold the EV readout: the viewfinder flashes what's blown (red) and crushed (blue)
+        // until you let go. A long press never also opens the dial.
+        // Simultaneous, so they never compete with the button's own tap: the hold is
+        // recognized at 0.3 s (before the tap's action runs at the lift, which then sees
+        // `heldEV`), and the touch-tracking drag turns the flashing off at the lift.
+        .simultaneousGesture(LongPressGesture(minimumDuration: 0.3, maximumDistance: 40).onEnded { _ in
+            guard kind == .ev, camera.settings.exposureWarnings else { return }
+            heldEV = true
+            camera.blinkHeld = true
+            camera.haptic(.light)
+        }, including: kind == .ev ? .all : .subviews)
+        .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in
+            guard kind == .ev, !evTouchDown else { return }
+            evTouchDown = true
+            heldEV = false
+        }.onEnded { _ in
+            guard kind == .ev else { return }
+            evTouchDown = false
+            camera.blinkHeld = false
+        }, including: kind == .ev ? .all : .subviews)
         // Double-tap any control to put it back on automatic.
         .simultaneousGesture(TapGesture(count: 2).onEnded {
             camera.resetToAuto(kind)
@@ -83,6 +111,33 @@ struct ControlStrip: View {
         .opacity(enabled ? 1 : 0.35)
         .accessibilityIdentifier("strip.\(kind.rawValue)")
         .accessibilityHint("Double-tap to reset to automatic")
+    }
+}
+
+/// ▲ red: highlights are blowing out in the live picture; ▼ blue: most of it is near black.
+/// Its own view so the strip doesn't re-render with every reading (it changes only when a
+/// warning starts or stops).
+struct ExposureBadge: View {
+    let camera: CameraController
+
+    var body: some View {
+        let w = camera.exposureWarning
+        if camera.settings.exposureWarnings && !w.isEmpty {
+            VStack(spacing: 0) {
+                if w.over {
+                    Image(systemName: "arrowtriangle.up.fill").foregroundStyle(Color(red: 1, green: 0.25, blue: 0.2))
+                }
+                if w.under {
+                    Image(systemName: "arrowtriangle.down.fill").foregroundStyle(Color(red: 0.35, green: 0.6, blue: 1))
+                }
+            }
+            .font(.system(size: 7, weight: .bold))
+            .transition(.opacity)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel([w.over ? "Highlights blowing out" : nil, w.under ? "Mostly dark" : nil]
+                .compactMap { $0 }.joined(separator: ", "))
+            .accessibilityIdentifier("strip.ev.warning")
+        }
     }
 }
 
@@ -110,6 +165,27 @@ struct DialPanel: View {
             dial
         }
         .padding(.horizontal, 12)
+    }
+
+    /// Arms the white balance eyedropper: the next tap on the viewfinder picks a neutral.
+    private var eyedropper: some View {
+        let armed = camera.pickingWhiteBalance
+        return Button {
+            camera.haptic(.light)
+            camera.pickingWhiteBalance.toggle()
+            if camera.pickingWhiteBalance { camera.toast = "Tap something white or grey" }
+        } label: {
+            Image(systemName: "eyedropper")
+                .font(.system(size: 15, weight: .semibold))
+                .frame(width: 34, height: 34)
+                .background(Circle().fill(armed ? Color.yellow : Color.white.opacity(0.15)))
+                .foregroundStyle(armed ? Color.black : Color.white)
+                .contentShape(Circle().inset(by: -5))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("dial.eyedropper")
+        .accessibilityValue(armed ? "armed" : "off")
+        .accessibilityLabel("Pick white balance from the picture")
     }
 
     private var isAuto: Bool {
@@ -288,15 +364,13 @@ struct DialPanel: View {
                       onChange: { camera.setExposureBias(values[$0]) })
         case .wb:
             let values = Stops.kelvin
-            let current: Float = {
-                if case .kelvin(let k) = camera.whiteBalance { return k }
-                return camera.measuredKelvin
-            }()
+            let current = camera.whiteBalance.kelvin ?? camera.measuredKelvin
             ScrubDial(count: values.count,
                       index: Stops.nearestIndex(current, in: values),
                       label: { i in Int(values[i]) % 1000 == 0 ? "\(Int(values[i]) / 1000)K" : nil },
                       onChange: { camera.setWhiteBalance(.kelvin(values[$0])) },
                       accent: .orange)
+            if camera.settings.wbEyedropper { eyedropper }
         case .look:
             filterStrip
         case .focus:

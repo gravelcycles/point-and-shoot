@@ -72,7 +72,7 @@ struct SettingsView: View {
                         guard !results.isEmpty else { return }
                         importing = true
                         Task {
-                            let grade = camera.settings.defaultGrade ?? EditRecipe()
+                            let grade = camera.settings.startingGrade ?? EditRecipe()
                             let r = await ShotArchive.importPicked(results, store: ShotStore.shared, grade: grade) { done, total in
                                 importProgress = BatchProgress(verb: "Importing", done: done, total: total)
                             }
@@ -301,12 +301,10 @@ struct SettingsView: View {
             Picker("Frame lines", selection: camera.binding(\.frameLines)) {
                 ForEach(FrameLines.allCases) { Text($0.label).tag($0) }
             }
-            Toggle("Plain live view", isOn: camera.binding(\.plainLiveView))
-                .accessibilityIdentifier("settings.plainLiveView")
         } header: {
             Text("Viewfinder")
         } footer: {
-            Text("Focus peaking shows while focusing by hand. Frame lines mark a crop; the whole frame is always saved. Plain live view (experimental) shows a flatter picture, closer to how the RAW develops.")
+            Text("Focus peaking shows while focusing by hand. Frame lines mark a crop; the whole frame is always saved.")
         }
         Section {
             Toggle("Volume buttons take photo", isOn: camera.binding(\.volumeShutter))
@@ -322,11 +320,33 @@ struct SettingsView: View {
                  ? "The shutter is silent unless Shutter sound is on."
                  : "This iPhone or region doesn't let apps mute the shutter. The Ring/Silent switch still does.")
         }
+        experimental(s)
         Section {
             Button("Reset Camera Settings", role: .destructive) { confirmReset = .camera }
                 .settingsRow()
         } footer: {
             Text("Factory settings for RAW format, shooting, viewfinder and controls. Your library, export options and default grade stay as they are.")
+        }
+    }
+
+    // MARK: Experimental
+
+    /// New features, each with its own switch, until they've proven themselves on the phone.
+    @ViewBuilder
+    private func experimental(_ s: CameraSettings) -> some View {
+        Section {
+            Toggle("Exposure warnings", isOn: camera.binding(\.exposureWarnings))
+                .accessibilityIdentifier("settings.exposureWarnings")
+            Toggle("White balance eyedropper", isOn: camera.binding(\.wbEyedropper))
+                .accessibilityIdentifier("settings.wbEyedropper")
+            Toggle("Plain live view", isOn: camera.binding(\.plainLiveView))
+                .accessibilityIdentifier("settings.plainLiveView")
+            Toggle("All lenses at once", isOn: camera.binding(\.allLenses))
+                .accessibilityIdentifier("settings.allLenses")
+        } header: {
+            Text("Experimental")
+        } footer: {
+            Text("Exposure warnings: ▲ by EV when highlights blow out, ▼ when the picture is mostly dark; hold EV to flash those areas. The viewer says when a photo's RAW clipped. The eyedropper on the WB dial sets white balance from a grey or white you tap. Plain live view shows a flatter picture, closer to how the RAW develops. All lenses at once saves a photo from every back lens (0.5, 1×, 2…) with each press; they may come as HEIF rather than RAW.")
         }
     }
 
@@ -425,8 +445,13 @@ struct DefaultGradeSection: View {
     let camera: CameraController
     @State private var open: Set<String> = []
 
+    /// The grade for the look the camera is on. It used to show the saved default grade
+    /// whatever look it was saved with: after picking another look in the camera, Settings
+    /// showed (and edited) a grade new shots no longer used, so changes "don't always
+    /// update" new photos.
     private var base: EditRecipe {
-        camera.settings.defaultGrade ?? Look.named(camera.settings.captureLook)?.recipe ?? EditRecipe()
+        let s = camera.settings
+        return s.defaultGradeForActiveLook ?? Look.named(s.captureLook)?.recipe ?? EditRecipe()
     }
 
     private func slider(_ id: String) -> some View {
@@ -484,10 +509,15 @@ struct DefaultGradeSection: View {
                 }))
                 if g.film != nil { slider("crossover") }
             }
-            group("texture", "Texture", summary: "Grain \(Int(g.grain))\(g.film != nil ? " · Halation \(Int(g.filmHalation))" : "")") {
-                slider("grain")
-                slider("grainSize")
-                if g.film != nil { slider("halation") }
+            // Grain is the film's: a photo without a look starts clean, and grain is added
+            // in the editor (Details → Grain).
+            group("texture", "Texture", summary: g.film != nil
+                  ? "Grain \(Int(g.grain)) · Halation \(Int(g.filmHalation))" : "Vignette \(Int(g.vignette))") {
+                if g.film != nil {
+                    slider("grain")
+                    slider("grainSize")
+                    slider("halation")
+                }
                 slider("vignette")
             }
             Button("Reset to Defaults") { camera.update { $0.defaultGrade = nil } }
@@ -496,7 +526,7 @@ struct DefaultGradeSection: View {
         } header: {
             Text("Default Grade")
         } footer: {
-            Text("The look and settings every new photo starts with, and what the editor's Reset This Image restores. Picking another look in the camera starts from that look instead. Changing this doesn't affect photos you've already taken.")
+            Text("The look and settings every new photo starts with, and what the editor's Reset This Image restores. It's for the look the camera is on: picking another look in the camera starts from that look instead. Without a look, photos start without grain; add it in the editor. Changing this doesn't affect photos you've already taken.")
         }
     }
 }

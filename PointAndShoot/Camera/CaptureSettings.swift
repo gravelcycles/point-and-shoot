@@ -201,6 +201,27 @@ struct CameraSettings: Codable, Equatable {
     var peakingColor: PeakingColor = .red
     var zebras: Bool = false
     var zebraThreshold: Double = 0.95
+    /// The EV readout's ▲ (highlights blowing out) / ▼ (frame mostly black) badge; hold the
+    /// readout to flash what's blown and crushed. Each shot's RAW is checked too.
+    var exposureWarnings: Bool = true
+    /// An eyedropper on the WB dial: tap a grey or white in the frame to set white balance.
+    var wbEyedropper: Bool = true
+    /// Stacked RAW: each photo is a burst of identical Bayer RAW frames merged into one
+    /// cleaner DNG (`BayerStack`). Needs 1× and no flash; otherwise a normal shot.
+    var rawStack: Bool = false
+    /// Frames per stacked photo (`RawStackFrames.choices`).
+    var rawStackFrames: Int = 8
+    /// Each stacked press also saves an ordinary ProRAW of the same moment, as its own shot
+    /// next to the stack, to compare against Apple's own multi-frame merge. On while Stacked
+    /// RAW is experimental; only where the phone has ProRAW (`stackComparesProRAW`).
+    var rawStackCompare: Bool = true
+    /// Stacked RAW's "Protect highlights": every frame this many stops under, the DNG's
+    /// baseline raised to match (`HighlightProtect`). `HighlightProtect.auto` (-1, the
+    /// default) picks 0–3 from the live view's blown share; 0 = off; 1…3 fixed.
+    var rawStackProtect: Int = HighlightProtect.auto
+    /// All lenses at once: the back camera runs as the virtual multi-camera device and each
+    /// press saves one photo per lens (`AllLensesCaptureProcessor`). No zoom, no lens picker.
+    var allLenses: Bool = false
     var frameLines: FrameLines = .none
     var volumeShutter: Bool = true
     /// Geotag photos (GPS works offline / in airplane mode).
@@ -412,6 +433,18 @@ enum FocusMode: String {
 enum WhiteBalanceMode: Equatable {
     case auto
     case kelvin(Float)
+    /// Picked off a neutral in the frame (the eyedropper): its temperature and tint, which
+    /// carry over to another lens (raw gains are per camera).
+    case picked(kelvin: Float, tint: Float)
+
+    /// The temperature shown and dialled from.
+    var kelvin: Float? {
+        switch self {
+        case .auto: nil
+        case .kelvin(let k): k
+        case .picked(let k, _): k
+        }
+    }
 }
 
 /// Standard photographic stops so the dials snap to numbers a photographer recognizes.
@@ -498,14 +531,30 @@ extension CameraSettings {
     var activeLook: String? { captureLook }
 
     /// The grade a new shot starts with: the default grade if its look is the active one,
-    /// otherwise the active look as designed.
+    /// otherwise the active look as designed. Without a film look it never adds grain:
+    /// grain is the film's, and on a plain photo it's an edit you add in the editor (the
+    /// owner: "grain doesn't make sense for not filtered photos"), so a grain saved in an
+    /// older default grade is dropped here.
     var startingGrade: EditRecipe? {
+        guard var g = defaultGradeForActiveLook ?? Look.named(activeLook)?.recipe else { return nil }
+        if g.film == nil {
+            g.grain = 0
+            g.grainSize = nil
+            if g == EditRecipe() { return nil }
+        }
+        return g
+    }
+
+    /// The saved default grade, if it belongs to the look the camera is on: what Settings →
+    /// Default Grade edits and new shots start from. A default grade saved for another look
+    /// doesn't apply (picking another look in the camera starts from that look as designed).
+    var defaultGradeForActiveLook: EditRecipe? {
         // "none" and nil both mean no look.
         func norm(_ id: String?) -> String? { id == "none" ? nil : id }
         // On today's film engine: a grade saved with older math moves to it with the sliders
         // that match its look (`FilmMigration`), so new shots get today's controls.
-        if let g = defaultGrade, norm(g.look) == norm(activeLook) { return FilmMigration.migrate(g, developsFromRAW: true).recipe }
-        return Look.named(activeLook)?.recipe
+        guard let g = defaultGrade, norm(g.look) == norm(activeLook) else { return nil }
+        return FilmMigration.migrate(g, developsFromRAW: true).recipe
     }
 
     /// The RAW choice: ProRAW, cleaner, by default; Bayer RAW, the sensor's single frame,
@@ -515,6 +564,17 @@ extension CameraSettings {
     /// and the phone has it, otherwise Bayer RAW. Where one lens has no ProRAW,
     /// `PhotoPlanner` falls back safely.
     var shootsProRAW: Bool { prefersProRAW && proRAWAvailable }
+    /// The live view is measured for Protect highlights' Auto (as for exposure warnings).
+    var measuresLiveForStack: Bool { rawStack && rawStackProtect == HighlightProtect.auto }
+    /// A stacked press also captures a ProRAW to compare (the phone has ProRAW).
+    var stackComparesProRAW: Bool { rawStack && rawStackCompare && proRAWAvailable }
+    /// ProRAW is switched on in the photo output: always when it's what we shoot
+    /// (`shootsProRAW`; with it off, every "ProRAW" shot silently came out Bayer), and also
+    /// while Stacked RAW captures a ProRAW to compare, so no press reconfigures the session.
+    /// The extra direction is safe: enabling ProRAW only adds formats to the output, and
+    /// `PhotoPlanner` names the RAW of every request (Bayer for the stack's frames and for
+    /// Bayer-mode shots), so nothing switches to ProRAW unless the planner picks it.
+    var proRAWOnOutput: Bool { shootsProRAW || stackComparesProRAW }
     /// The active look is a film stock (it develops from scene light).
     var captureLookNeedsRAW: Bool { Look.named(activeLook)?.capturesRAW == true }
 

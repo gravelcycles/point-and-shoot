@@ -166,6 +166,12 @@ has `floor` 0, and split toning is gone or a trace.
 | Evergreen (`evergreen`) | Fuji 400 | Emerald greens, pink skin, magenta highlights over green shadows (crossover [+.05, +.05]) |
 | Slide (`classicslide`) | Kodachrome | Dark key, hard contrast, dense crimson reds and gold against muted olive greens and deep skies |
 | Lush (`lush`) | Velvia | Lush greens, violet-leaning deep skies, warm hues pushed to red, hard white clip |
+| Golden 200 (`golden200`, 2026-12-08, v2 12-09, §1⅞) | Gold 200 / UltraMax, Frontier-scanned | Golden skin, hot yellows, colour in the mid-tones draining to cream highlights, pale cyan skies, open olive blacks, a top end that never clips |
+| Golden Neutral / +2 / Pushed / 400 (`goldenneutral`, `goldenover`, `goldenpush`, `golden400`, 2026-12-09, §1⅞) | Gold 200 on a Noritsu; two stops over; a stop under, pushed; UltraMax 400 | Variations designed over Golden 200 (set `golden`) |
+| Vivid 100 (`vivid100`, 2026-12-09) | Ektar 100 | Highest gamma, punchy saturated reds, deep blue skies, neutral greys, fine grain |
+| Metro 400 (`metro400`, 2026-12-09) | Superia X-TRA 400 | Lime-to-emerald greens, cool cyan-blue highlights over warmer shadows (blue gamma 0.75 vs red 0.57), soft toe |
+| Mint 400 (`mint400`, 2026-12-09) | Pro 400H | High key, pastel, mint greens, pink skin, pale cool skies |
+| Glow 800T (`glow800`, 2026-12-09) | CineStill 800T (Vision3 500T, no remjet) | Cool and teal by day, strong red halation, soft contrast into deep blacks; lighter and less pushed than Night 800 |
 | Three-Strip (`threestrip`) | Technicolor dye transfer | High key, pure dense primaries (key black), rosy skin, warm light |
 | Blockbuster (`blockbuster`) | Teal and orange, done by a colourist | Skin hue locked, greens and skies turned teal, purples muted, neutral blacks |
 | Night 800 (`night800`) | CineStill 800T | Cyan shadows under amber light, red halation, low key, grain |
@@ -221,6 +227,135 @@ aerial):
 
 **Not checked:** a real night scene for Night 800 (only daylight and sun flare), and
 anything on the device.
+
+## 1⅞. Golden 200: a look from scans alone (2026-12-08)
+
+The owner shared one roll of 35 mm colour negative, lab-scanned (17 JPEGs at 1565×1037,
+no EXIF, a sunny autumn day), and asked for a look that duplicates it: "i can't get
+you the raws this is all we have".
+
+**What film it is.** Golden skin and hot yellows, saturated reds and pinks, yellow-green
+grass, pale cyan-leaning skies, olive-yellow blacks (~40/255, blue lowest) and creamy whites
+(~245/255) that never clip. This reads as Kodak Gold 200 or UltraMax 400 on a
+Frontier-style scanner. Not Portra (too saturated, too yellow) and not Fuji (no magenta
+highlights or green-cyan cast).
+
+**How it was fitted: `scripts/roll-match.py`.** There's no RAW behind a scan, so
+`print-look.py fit` can't pair anything. Instead it matches the roll's *statistics*,
+measured on the scans, to the look rendered on the owner's own DNGs of similar scenes. It
+used 8 sunny-day ProRAW/Bayer files from `Chromagraph RAW …` (train window, the tree,
+city streets), developed with `raw-develop.swift` because rawpy can't
+read ProRAW.
+- Fitted (Powell): tone (grey, slope, shoulder, white, floor), printer lights, crossover
+  and interlayer, against the luminance percentiles, the neutral axis (a/b of near-greys
+  in five lightness bands) and median / p90 chroma.
+- By eye, from the per-hue table and the scans: hue twists (skin +8° toward gold, yellows
+  +20% and brighter, foliage a little toward yellow, skies −15° toward cyan and paler, reds
+  and pinks +15%), dye saturation 0.1, and a trace of cream in the highlights.
+- v1 (#76's first commit; installed on the owner's phone 2026-12-09): loss to the roll
+  0.018, against 0.148 for Portrait 400, the nearest existing look. Shadows and mid-tones
+  carried the roll's yellow-olive cast, but the highlights stayed too bright and too
+  colourful.
+
+**v2: the owner's two observations (2026-12-09).** "The blacks are pretty black but not
+dark dark… dark stuff doesn't disappear" and "the color palette… slightly duller". Both
+were measured on the scans against Apple's own render of the same kind of scenes
+(CIRAWFilter's default) and against v1:
+- **Saturation lives in the mid-tones.** The roll's median chroma peaks at L 0.5–0.6 (0.049)
+  and drains toward both ends: 0.015 at L 0.8–0.9 and 0.005 above. Apple's render keeps
+  bright colour (0.049 at L 0.8–0.9, skies), and so did v1 (0.034). So the roll isn't duller
+  overall; it is *more* saturated than the phone in the mid-tones. Its highlights go to
+  cream.
+- **Black but open, and a compressed top.** The roll's darkest 0.5% sit at L 0.25 (~32/255;
+  Apple 0.09), only 0.07% of pixels clip (Apple 1.6%), and only 3.4% are above L 0.9 (v1
+  10.7%). That's a soft negative under a scanner curve that keeps contrast in the shadows
+  and lower mids and squeezes the top.
+- **Sources:**
+  - Kodak's Gold 200 curves, as digitised in spektrafilm's `kodak_gold_200` profile
+    (https://github.com/andreavolpato/agx-emulsion, CC BY-SA 4.0: read for analysis, no
+    data copied). The negative is flat (straight-line gamma R 0.56 / G 0.51 / B 0.58),
+    records ~10 stops from 5% to 95% of its density, and its straight line is ~6 stops
+    (Vision3 5219, our base: 8). The green layer's lower gamma is a magenta–green crossover
+    the fit already leans toward.
+  - Saturation falling off with density at both ends: Art Adams, "The film look: what is
+    it, and why are there two of them?" (ProVideo Coalition).
+  - The S-curve and black point come from the scan, not the negative: Buchler, "Scanning
+    Color Negative Film" (abpy.github.io); Flanc on Frontier vs Noritsu.
+- **The fit:** `roll-match.py`'s signature plus chroma per lightness band, the share of
+  pixels per band and the black level, with `huePreserve` and `dye_saturation` freed. It
+  turned hue protection off (it was carrying scene colour into the highlights), raised
+  interlayer saturation (0.74 → 1.05) for the mid-tones, lowered the white (0.923 → 0.874)
+  and softened the shoulder (1.34 → 1.18). By eye on top: grey 0.174 → 0.195 (the fit had
+  traded key for the compressed top) and `huePreserve` 0.1, insurance against yellow faces
+  in bright sun.
+
+| Roll signature (Oklab) | Scans | v1 | v2 |
+|---|---|---|---|
+| L at 2 / 10 / 50 / 90 / 98 % | 0.27 / 0.32 / 0.55 / 0.83 / 0.94 | 0.26 / 0.34 / 0.54 / 0.90 / 0.95 | 0.28 / 0.35 / 0.53 / 0.87 / 0.93 |
+| Darkest 0.5% (L) | 0.25 | 0.21 | 0.24 |
+| Pixels above L 0.9 | 3.4% | 10.7% | 4.6% |
+| Median chroma at L 0.5–0.6 / 0.8–0.9 / > 0.9 | 0.048 / 0.014 / 0.005 | 0.043 / 0.034 / 0.018 | 0.047 / 0.020 / 0.008 |
+
+**Caveats.**
+- Statistics depend on what's in the frames, so the per-hue numbers (skin hue 57° in
+  the scans) were read, not fitted.
+- The scans include the lab's choices (Frontier auto-exposure and colour), so this
+  matches the roll as scanned, not the negative.
+- The light leak on an early frame isn't modelled.
+- Spacing: on the 12-DNG set used here the existing looks' nearest neighbours already
+  run 0.023–0.053 (median 0.047), not the official set's 0.06+. Golden 200's nearest is
+  Portrait 400 at 0.053 (v1: 0.044); they differ in key, chroma (0.044 vs 0.027) and
+  shadow cast (b +0.026 vs +0.007). Re-run `spread` on the official images when a Linux box
+  with them is at hand.
+- Shadow texture (local contrast at L 0.4–0.6) is still below the scans' (~0.03 vs ~0.05),
+  partly the Frontier's sharpening. Structure is a recipe extra if it's missed.
+
+**Ask the owner on the device:** v1 photos keep v1 (pinned tuning); picking the look again
+brings v2. Side by side with the roll: are faces golden in full sun without going yellow?
+Do the shadows stay open? Is the key bright enough?
+
+### Variations and datasheet stocks (2026-12-09)
+
+The owner liked Golden 200 v2 and asked for variations, plus other popular films rebuilt
+from data online. Their rule for this phase: **"yes and" until the best ones are found**;
+overlap is fine if a look is better. So these are candidates, kept next to Golden 200 (the
+baseline), to retire with `Look.retired` once the owner has picked.
+
+**Data.** Kodak and Fuji datasheet curves as digitised in spektrafilm's profiles
+(https://github.com/andreavolpato/spektrafilm; profiles CC BY-SA 4.0, code GPLv3): read
+for summary numbers only, nothing copied, nothing of spektrafilm run. Per stock: gamma
+per layer (median slope of the straight line), latitude (stops where the slope is over 60%
+of its peak), spectral sensitivity peaks.
+
+| Stock | Gamma R / G / B | Latitude (stops) | Red peak | Reading |
+|---|---|---|---|---|
+| Gold 200 | 0.53 / 0.49 / 0.56 | 8.3 | 655 nm | the shortest latitude: the compressed top end |
+| UltraMax 400 | 0.51 / 0.47 / 0.54 | 10.1 | 655 nm | a longer top, broader sensitivities |
+| Ektar 100 | 0.57 / 0.50 / 0.57 | 10.1 | 650 nm (widest) | the most contrast: punchy |
+| Superia X-TRA 400 | 0.57 / 0.57 / 0.75 | 10.6 | 630 nm | blue far steeper than red: cool highlights over warm shadows |
+| Pro 400H | 0.47 / 0.45 / 0.57 | 9.9 | 610 nm (4th layer) | soft, pastel; the short red layer |
+| Vision3 500T (CineStill 800T) | 0.45 / 0.40 / 0.50 | 10.5 | 655 nm | the flattest |
+| Portra 800, pushed 2 stops | 0.69 / 0.59 / 0.71 (from 0.52 / 0.47 / 0.53) | 9.4 | | a push raises gamma ~33%: Golden Pushed uses ~15% for one stop |
+
+**Method.** Each look starts from Golden 200 v2, the one rendering we've matched to real
+scans (Frontier), and changes what the datasheet and the stock's documented rendering say
+differ: contrast and shoulder from gamma and latitude; crossover from the layers' gamma
+ratios relative to Gold's (about half the raw difference, since the scanner corrects some);
+hue twists, printer lights and grain from how each stock is described. The scanner
+variation (Golden Neutral) is from descriptions only: Noritsu flatter, more neutral, more
+highlight detail. Sheets were made on our own DNGs (sunny, overcast and a lamp-lit
+alley).
+
+**Spread** on the 12-DNG set, where the existing looks' median nearest neighbour is 0.045:
+Film Stocks' new looks land 0.038–0.050 from their nearest (Vivid 100–Punch 0.038, Metro
+400–Portrait 400 0.048, Mint 400–Portrait 400 0.050, Glow 800T–Evergreen 0.046). The Golden
+family is 0.031–0.055 apart by design (variations of one film).
+
+**Unverified:** none of these were matched to real scans of the stocks. A roll of scans
+(`roll-match.py`) or paired shots of any of them would turn a design into a fit. Pairs:
+the film frame plus an iPhone ProRAW of the same scene at 1×, with the film camera's
+aperture and shutter written down, a bracketed scene or two, and a grey card in a few
+frames.
 
 ## 2. The owner's taste (from their own words)
 
@@ -676,6 +811,16 @@ viewfinder correction follows from the same function: −0.2 up to ~EV 11.9, dar
 The Bayer scale (0.63) is an estimate from Apple's renderings; a ProRAW and a Bayer shot of
 one scene should look equally bright, and the owner's side-by-side will check it.
 
+**Halfway back to Chromagraph (2026-12-13).** One of the owner's ProRAWs (a dim train,
+EV100 7.4) rendered by both apps with Phromagraph / grain 1.25: ours developed at +1.31,
+Chromagraph at +1.86. Shifting the Phromagraph curve 0.55 EV predicts our tones from
+Chromagraph's within ±0.02 encoded at every level; after converting ours from Display P3
+(Chromagraph's file is untagged), colour agrees within a few levels (ours ~5/255 cooler on
+skin, ~8% less saturated: the fit's own residual). The window kept more detail in ours only
+because the darker develop keeps it off the shoulder. The owner: "let's get 50% closer to
+chromagraph on exposure": `EditRecipe.chromagraphPull` = 0.5, so the develop is halfway
+from the natural rule to +1.86 (this shot: +1.59).
+
 ## 6. Grain and noise: what's known and what isn't
 
 **Chromagraph's grain, measured (film engine 7, 2026-11-20).** The owner exported one of
@@ -708,6 +853,25 @@ renders ours through the app's own FilmPipeline.swift via `scripts/film-render`)
 - **What's left:** our red fades less toward white (warm highlights ~20% more red grain);
   lag-2 −0.05 vs −0.09 (slightly less crisp); one scene, mostly mid-to-light tones (no data
   under ~94/255).
+
+**Against Chromagraph on a real photo (2026-12-13).** The owner's ProRAW of a dim train,
+exported from Chromagraph with grain 1.25/Size 1 and with grain off, and from us
+(Phromagraph, grain 50); all three aligned to the pixel, our P3 file converted to sRGB and
+our tones mapped onto Chromagraph's (we developed 0.55 EV darker).
+- **Grain matches.** Chromagraph's (on − off) is 0.016 per pixel in the mid-tones after the
+  upload's shrink to 2576 px (lag-1 0.36, lag-2 −0.09, channels 0.95 correlated), fading
+  to 0.005 by Y 0.1 and 0.9. Ours by design: 0.016 (lag-1 0.28).
+- **Detail above a pixel matches** (σ 1.5–4 band within a few %).
+- **The develop didn't.** Chromagraph's grain-off render kept 0.011–0.016 of fine (σ < 1.5)
+  mid-tone texture ours lacked: as much again as the grain, little in shadows, none in
+  highlights. Our film develop set CIRAWFilter's `sharpnessAmount` and `detailAmount` to 0;
+  Original keeps the RAW's own. Film looks now keep the RAW's own too
+  (`EditPipeline.filmTexture`). Diagnostics' "RAW develop" line prints the filter's NR,
+  sharpness, detail and scale to confirm on device. If texture is still short, the next
+  suspect is exports developing through CIRAWFilter's `scaleFactor` (2880 of 4032) instead
+  of developing full size and downscaling.
+- `scripts/raw-develop.swift` (the Phromagraph fit's develop) still uses 0/0: the fit compares
+  blurred colour samples, which sharpness and detail don't move.
 
 **Known:**
 - **Synthetic grain** is added in negative density, mostly monochrome (`grainChroma`

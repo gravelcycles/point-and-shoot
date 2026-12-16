@@ -89,17 +89,17 @@ final class ExtraControlsTests: XCTestCase {
                        pow(2, ExtraGrades.localToneLimit), accuracy: 1e-9)
         XCTAssertLessThan(ExtraGrades.localToneGain(region: d, average: average, amount: 1, sceneLinear: false),
                           ExtraGrades.localToneGain(region: d, average: average, amount: 1, sceneLinear: true))
-        // Through the whole edit, on a film look and on Original: it changes the picture.
+        // Through the whole edit, on a film look and on Original: older grades that used it
+        // still render with it (its slider left the editor in 2026-12).
         for start in [EditRecipe(), printRecipe] {
             var r = start
             r.localTone = 80
             XCTAssertGreaterThan(maxDiff(pixels(r), pixels(start)), 0.01)
         }
-        // It sits under the looks strip: trying another look keeps it, like Apple Tone.
+        // No slider any more: like Subject, a look change clears it, and a look never sets it.
         var r = EditRecipe()
         r.localTone = 60
-        for look in Look.all { XCTAssertEqual(r.withLook(look).localTone, 60, look.id) }
-        // A look on its own never sets it.
+        for look in Look.all { XCTAssertNil(r.withLook(look).localTone, look.id) }
         for look in Look.all { XCTAssertNil(look.recipe.localTone, look.id) }
     }
 
@@ -199,8 +199,9 @@ final class ExtraControlsTests: XCTestCase {
         r.appleToneValue = true
         XCTAssertTrue(r.printsAppleRender)
         XCTAssertEqual(EditPipeline.rawExposureSplit(r).develop, 0.5, accuracy: 1e-9, "no film develop exposure")
-        // Without EXIF the scene counts as EV 10, where the viewfinder sits 0.2 under Apple.
-        XCTAssertEqual(EditPipeline.appleToneExposure(properties: nil), EditRecipe.naturalBias, accuracy: 1e-9)
+        // Without EXIF the scene counts as EV 10, where the viewfinder sits a touch under Apple.
+        XCTAssertEqual(EditPipeline.appleToneExposure(properties: nil), ViewfinderMatch.correction(ev100: 10), accuracy: 1e-9)
+        XCTAssertLessThan(EditPipeline.appleToneExposure(properties: nil), 0)
         let exif: [AnyHashable: Any] = [kCGImagePropertyExifDictionary as String: [
             kCGImagePropertyExifISOSpeedRatings as String: [50.0],
             kCGImagePropertyExifExposureTime as String: 1.0 / 4000,
@@ -210,7 +211,7 @@ final class ExtraControlsTests: XCTestCase {
         XCTAssertEqual(ev, log2(1.6 * 1.6 * 4000) + 1, accuracy: 1e-9)
         XCTAssertEqual(EditPipeline.appleToneExposure(properties: exif), ViewfinderMatch.correction(ev100: ev), accuracy: 1e-9)
         XCTAssertLessThan(EditPipeline.appleToneExposure(properties: exif), EditRecipe.naturalBias, "a bright day comes down")
-        // Kept when the look changes, like the RAW tab's settings.
+        // Kept when the look changes, like the RAW develop's settings.
         let other = Look.all.first { $0.recipe.film != nil && $0.id != r.look }!
         XCTAssertEqual(r.withLook(other).appleTone, true)
         // Engine 1 (its un-render never saw a RAW) and Original ignore it.
@@ -371,18 +372,112 @@ final class ExtraControlsTests: XCTestCase {
 
     /// Every slider and toggle has an ⓘ explanation (the colour mixer's per-band sliders are
     /// covered by the band picker's).
+    /// The owner: "it should be Apple tone on off and then a slider for it ... like the old
+    /// control. The old control used to work, the new control does not." The switch puts a
+    /// film look on Apple's own rendering (the classic path); Amount is its local tone mapping.
+    func testAppleToneSwitchAndAmount() {
+        var film = Look.all.first { $0.id == "phromagraph" }!.recipe
+        XCTAssertFalse(film.appleToneOn)
+        film.appleToneOn = true
+        XCTAssertTrue(film.printsAppleRender, "on prints Apple's rendering")
+        XCTAssertFalse(film.usesAppleToneMap)
+        XCTAssertEqual(film.appleToneAmount, 100, "on starts at all of Apple Tone")
+        XCTAssertFalse(film.blendsAppleTone)
+        let localTone = film.rawLocalTone
+        film.appleToneAmount = 40
+        XCTAssertEqual(film.appleToneMix, 40, "Amount blends off → on under a film look")
+        XCTAssertEqual(film.rawLocalTone, localTone, "it no longer moves Apple's local tone mapping")
+        XCTAssertTrue(film.printsAppleRender)
+        XCTAssertTrue(film.blendsAppleTone)
+        XCTAssertFalse(film.withoutAppleTone.printsAppleRender)
+        XCTAssertNil(film.withoutAppleTone.appleToneMix)
+        film.appleToneAmount = 100
+        XCTAssertNil(film.appleToneMix, "100 is stored as nil: a classic edit")
+        film.appleToneAmount = 30
+        film.appleToneOn = false
+        XCTAssertFalse(film.printsAppleRender)
+        XCTAssertFalse(film.appleToneOn)
+        XCTAssertNil(film.appleToneMix, "off forgets the Amount; on starts at 100 again")
+
+        // A gain-map edit (the strength) reads as on, at its strength; moving Amount moves it
+        // to the switch's render.
+        var mapped = Look.all.first { $0.id == "phromagraph" }!.recipe
+        mapped.appleToneStrength = 70
+        XCTAssertTrue(mapped.appleToneOn)
+        XCTAssertEqual(mapped.appleToneAmount, 70)
+        XCTAssertTrue(mapped.usesAppleToneMap, "it renders as before until touched")
+        mapped.appleToneAmount = 60
+        XCTAssertNil(mapped.appleToneStrength)
+        XCTAssertTrue(mapped.printsAppleRender)
+        XCTAssertEqual(mapped.appleToneMix, 60)
+
+        // Original: Apple's local tone mapping in the develop.
+        var original = EditRecipe()
+        original.rawLocalTone = 80
+        XCTAssertTrue(original.appleToneOn)
+        original.appleToneOn = false
+        XCTAssertEqual(original.rawLocalTone, 0)
+        XCTAssertFalse(original.appleToneOn)
+        XCTAssertFalse(original.printsAppleRender, "Original never prints through the film")
+        original.appleToneAmount = 35
+        XCTAssertEqual(original.rawLocalTone, 35, "Original's Amount is Apple's local tone mapping")
+        XCTAssertNil(original.appleToneMix)
+        XCTAssertFalse(original.blendsAppleTone)
+    }
+
+    /// Apple Tone's Amount under a film look runs from the photo with Apple Tone off (0) to on
+    /// (100): the finished renders, blended (the owner: the slider "doesn't go b/w before apple
+    /// tone and after apple tone"). Two flat stand-ins for the two develops (the simulator
+    /// decodes no RAW).
+    func testAppleToneAmountBlendsOffAndOn() throws {
+        var r = Look.all.first { $0.id == "phromagraph" }!.recipe
+        r.appleToneOn = true
+        let rect = CGRect(x: 0, y: 0, width: 64, height: 64)
+        let offBase = CIImage(color: CIColor(red: 0.05, green: 0.05, blue: 0.05)).cropped(to: rect)
+        let onBase = CIImage(color: CIColor(red: 0.6, green: 0.6, blue: 0.6)).cropped(to: rect)
+        func luma(_ image: CIImage) -> Double {
+            var px = [Float](repeating: 0, count: 4)
+            let avg = image.applyingFilter("CIAreaAverage", parameters: [kCIInputExtentKey: CIVector(cgRect: image.extent)])
+            EditPipeline.context.render(avg, toBitmap: &px, rowBytes: 16, bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
+                                        format: .RGBAf, colorSpace: nil)
+            return Double(px[0] + px[1] + px[2]) / 3
+        }
+        let off = luma(EditPipeline.apply(r.withoutAppleTone, to: offBase, developedFromRAW: true))
+        let on = luma(EditPipeline.apply(r, to: onBase, developedFromRAW: true))
+        XCTAssertGreaterThan(on - off, 0.1, "the stand-ins differ")
+        // At 100 the off develop isn't used at all: the classic render.
+        XCTAssertEqual(luma(EditPipeline.apply(r, to: onBase, developedFromRAW: true, appleToneOff: offBase)), on, accuracy: 1e-4)
+        for amount in [0.0, 25, 50, 75] {
+            r.appleToneAmount = amount
+            let blended = luma(EditPipeline.apply(r, to: onBase, developedFromRAW: true, appleToneOff: offBase))
+            XCTAssertEqual(blended, off + (on - off) * amount / 100, accuracy: 0.01, "Amount \(amount)")
+        }
+    }
+
     func testEveryControlIsExplained() {
         let all = Adjustment.tune + Adjustment.details + Adjustment.filmDetails + Adjustment.raw
             + Adjustment.filmTool + Adjustment.extras
         for a in all {
             XCTAssertNotNil(EditorHelp.controls[a.id], "\(a.id) has no ⓘ text")
         }
-        for id in ["mono", "pixelGrain", "mixerBands", "mixerChannel", "appleTone", "highlightRecovery", "localTone"] {
+        for id in ["mono", "pixelGrain", "mixerBands", "mixerChannel", "appleTone", "appleToneOn", "appleToneAmount",
+                   "highlightRecovery"] {
             XCTAssertNotNil(EditorHelp.controls[id], id)
         }
-        for tab in ["contrast", "shadowHighlight", "grain", "printer", "process", "silver", "curveLights", "sky", "local", "raw", "recovery"] {
+        // Apple Tone reads differently on film looks (a gain map) and Original (Apple's own).
+        XCTAssertNotNil(EditorHelp.controls["appleTone"]?.film)
+        for tab in ["contrast", "shadowHighlight", "grain", "printer", "process", "silver", "curveLights", "sky", "local", "recovery"] {
             XCTAssertNotNil(EditorHelp.together(tab, isFilm: true), tab)
         }
+        XCTAssertNotNil(EditorHelp.together("local", isFilm: false))
+        // Local Tone and Tone → RAW (Apple Local Tone, Film Contrast) left the editor
+        // (2026-12, "remove our own local tone ... and remove the other RAW feature"): no
+        // slider, no text. Their recipe fields still decode and render.
+        for id in ["localTone", "rawLTM", "rawBoost"] {
+            XCTAssertNil(Adjustment.catalog[id], id)
+            XCTAssertNil(EditorHelp.controls[id], id)
+        }
+        XCTAssertNil(EditorHelp.together("raw", isFilm: true))
         // The Subject mask left the editor ("remove tone->subject"): no slider, no text.
         for id in ["subjectExposure", "subjectSaturation"] {
             XCTAssertNil(Adjustment.catalog[id], id)

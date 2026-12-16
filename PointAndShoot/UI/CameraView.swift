@@ -89,6 +89,7 @@ struct CameraView: View {
         .onAppear {
             camera.start()
             motion.start()
+            startEnergyLog()
             camera.heldOrientation = motion.bucket
             Task { await camera.syncSettingsFromAppContext() }
             #if !APP_EXTENSION
@@ -111,12 +112,14 @@ struct CameraView: View {
                 // after leaving the app from the library (the owner: "sometimes dies after
                 // closing screen or switching to another app").
                 motion.start()
+                startEnergyLog()
                 #if !APP_EXTENSION
                 Task { await LockedCaptureImporter.importPending() }
                 #endif
             case .active:
                 camera.start()
                 motion.start()
+                startEnergyLog()
                 Task { await camera.syncSettingsFromAppContext() }
                 #if !APP_EXTENSION
                 store.applyRetention(storeForever: camera.settings.storeForever)
@@ -126,6 +129,7 @@ struct CameraView: View {
             case .background:
                 camera.stop()
                 motion.stop()
+                EnergyLog.shared.stop()
             default:
                 break
             }
@@ -190,8 +194,6 @@ struct CameraView: View {
                 .zIndex(1)
                 .sheet(isPresented: $showFormat) {
                     CaptureFormatPanel(camera: camera)
-                        .presentationDetents([.height(CaptureFormatPanel.height(camera))])
-                        .presentationDragIndicator(.visible)
                 }
             #endif
             ZStack(alignment: .bottom) {
@@ -242,6 +244,13 @@ struct CameraView: View {
                 },
                 onLongPress: { p, size in handleTap(p, size: size, lock: true) },
                 onPinch: { scale, state in
+                    if camera.allLensesActive {
+                        if state == .began {
+                            camera.haptic(.light)
+                            camera.toast = "All lenses: each lens shoots its own view"
+                        }
+                        return
+                    }
                     if camera.settings.zoomLocked {
                         // RAW is the full sensor frame: say why nothing zooms, once per pinch.
                         if state == .began {
@@ -255,6 +264,11 @@ struct CameraView: View {
                 },
                 onPan: handlePan)
 
+            if camera.allLensesActive {
+                // Where the 1× and 2× photos land in the 0.5 view the viewfinder shows.
+                AllLensesGuides(guides: AllLenses.guides(relativeZooms: camera.lenses
+                    .filter { $0.position == .back && $0.zoom == 1 }.map(\.relativeZoom)))
+            }
             if s.showGrid { GridOverlay() }
             if let ratio = s.frameLines.ratio { FrameLinesOverlay(ratio: ratio, landscape: motion.isLandscape) }
             if s.showLevel { LevelOverlay(motion: motion) }
@@ -323,6 +337,10 @@ struct CameraView: View {
             }
             .frame(height: activeDial == .look ? 78 : 48)
             .animation(.snappy(duration: 0.25), value: activeDial)
+            // Closing the WB dial disarms its eyedropper, so a later tap focuses as usual.
+            .onChange(of: activeDial) { _, dial in
+                if dial != .wb { camera.pickingWhiteBalance = false }
+            }
 
             ControlStrip(camera: camera, active: $activeDial)
 
@@ -337,6 +355,18 @@ struct CameraView: View {
                     showLibrary = true
                 }
                 .accessibilityIdentifier("camera.thumbnail")
+                // The last photo's RAW clipped (`RawExposureCheck`): a small red dot.
+                .overlay(alignment: .topTrailing) {
+                    if camera.settings.exposureWarnings, let newest = store.newest,
+                       newest.id == camera.lastSavedShotID, newest.exposureNote.clipped != nil {
+                        Circle().fill(Color(red: 1, green: 0.25, blue: 0.2))
+                            .frame(width: 9, height: 9)
+                            .overlay(Circle().stroke(.black.opacity(0.6), lineWidth: 1))
+                            .offset(x: 2, y: -2)
+                            .allowsHitTesting(false)
+                            .accessibilityIdentifier("camera.thumbnail.clipped")
+                    }
+                }
                 .overlay(alignment: .top) { RollCountProbe(store: store).offset(y: -12) }
                 .overlay(alignment: .bottom) { ViewerEventProbeView().offset(y: 12) }
                 #endif
@@ -389,6 +419,12 @@ struct CameraView: View {
 
     /// A just-taken shot shows instantly from the capture; once the library has developed
     /// it the library takes over, so deletes and edits are reflected.
+    /// Battery and heat every two minutes with what's running (`EnergyLog`).
+    private func startEnergyLog() {
+        let camera = camera
+        EnergyLog.shared.start { EnergyLog.describe(camera.settings, sessionRunning: camera.isSessionRunning) }
+    }
+
     private var rollThumbnail: UIImage? {
         #if APP_EXTENSION
         camera.lastThumbnail ?? lockedThumbnail
@@ -532,6 +568,18 @@ struct CameraView: View {
     #endif
 
     private func handleTap(_ p: CGPoint, size: CGSize, lock: Bool) {
+        // The WB eyedropper is armed: this tap picks white balance, not focus.
+        if camera.pickingWhiteBalance && !lock && size.width > 0 && size.height > 0 {
+            camera.pickWhiteBalance(at: CGPoint(x: p.x / size.width, y: p.y / size.height))
+            reticle = p
+            reticleLocked = false
+            reticleID += 1
+            let id = reticleID
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
+                if reticleID == id { withAnimation(.easeOut(duration: 0.3)) { reticle = nil } }
+            }
+            return
+        }
         if activeDial != nil && !lock {
             withAnimation(.snappy) { activeDial = nil }
         }
@@ -608,11 +656,38 @@ struct LensPicker: View {
     let camera: CameraController
     let rotation: Angle
 
+    /// The chips on this side: none while all lenses shoot at once; cropped "lenses"
+    /// (zoom ≠ 1) are digital zoom, hidden while zoom is locked for RAW.
+    private func shownLenses(_ position: AVCaptureDevice.Position) -> [Lens] {
+        if camera.allLensesActive { return [] }
+        let locked: Bool = camera.settings.zoomLocked
+        return camera.lenses.filter { (lens: Lens) -> Bool in
+            lens.position == position && (!locked || lens.zoom == 1)
+        }
+    }
+
     var body: some View {
         let position = camera.currentLens?.position ?? .back
         HStack(spacing: 10) {
-            // Cropped "lenses" (zoom ≠ 1) are digital zoom: hidden while zoom is locked for RAW.
-            ForEach(camera.lenses.filter { $0.position == position && (!camera.settings.zoomLocked || $0.zoom == 1) }) { lens in
+            // All lenses at once: one chip, since every press shoots every lens.
+            if camera.allLensesActive {
+                Button {
+                    camera.haptic(.light)
+                    camera.toast = "Every lens shoots each photo (Preferences → Camera → Experimental)"
+                } label: {
+                    Text("ALL")
+                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                        .frame(width: 44, height: 44)
+                        .background(Circle().fill(Color.black.opacity(0.5)))
+                        .overlay(Circle().stroke(Color.yellow, lineWidth: 1.2))
+                        .foregroundStyle(Color.yellow)
+                        .rotationEffect(rotation)
+                }
+                .buttonStyle(PressScaleStyle())
+                .accessibilityIdentifier("lens.all")
+                .accessibilityLabel("All lenses")
+            }
+            ForEach(shownLenses(position)) { lens in
                 let selected = lens == camera.currentLens
                 // Relative to the main lens, like the Camera app: 0.5, 1×, 2, 3. The chosen
                 // lens follows a pinch (1.4×).
@@ -828,3 +903,31 @@ private struct LockedHandoffModifier: ViewModifier {
     }
 }
 #endif
+
+/// All lenses at once: thin outlines in the widest lens's view showing the frame each
+/// narrower lens will capture, labelled with its zoom (1×, 2).
+struct AllLensesGuides: View {
+    let guides: [(zoom: CGFloat, fraction: CGFloat)]
+
+    var body: some View {
+        GeometryReader { geo in
+            ForEach(guides, id: \.zoom) { g in
+                let w = geo.size.width * g.fraction, h = geo.size.height * g.fraction
+                ZStack(alignment: .topLeading) {
+                    Rectangle()
+                        .strokeBorder(Color.white.opacity(0.7), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                    Text(LensZoom.label(g.zoom) + "×")
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 4).padding(.vertical, 1)
+                        .background(Color.black.opacity(0.45), in: Capsule())
+                        .padding(4)
+                }
+                .frame(width: w, height: h)
+                .position(x: geo.size.width / 2, y: geo.size.height / 2)
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}

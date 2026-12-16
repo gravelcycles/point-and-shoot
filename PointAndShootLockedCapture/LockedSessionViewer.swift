@@ -1,9 +1,10 @@
 import SwiftUI
 
 /// Full-screen viewer for photos taken during THIS locked session.
-/// Supports horizontal paging, Photos-style pinch/double-tap zoom (`ZoomableImageView`),
-/// swipe-down to return to shooting, deleting bad shots before import, and unlocking into
-/// the main app to edit or browse the full library.
+/// Supports horizontal paging (with a "See All Photos" placeholder page to the left of the
+/// oldest session photo so you can swipe left or tap to unlock your full library), Photos-style
+/// pinch/double-tap zoom (`ZoomableImageView`), swipe-down to return to shooting, deleting bad
+/// shots before import, and unlocking into the main app to edit or browse the full library.
 struct LockedSessionViewer: View {
     let store: LockedShotStore
     let camera: CameraController
@@ -20,6 +21,7 @@ struct LockedSessionViewer: View {
     @State private var confirmDelete: LockedShot?
     @GestureState private var dismissDragActive = false
 
+    private static let seeAllID = "locked.seeAll"
     private static let pendingID = "locked.pending"
     private var recentlyPinched: Bool { Date().timeIntervalSince(lastMultiTouch) < 0.6 }
 
@@ -30,7 +32,8 @@ struct LockedSessionViewer: View {
         self.onOpenApp = onOpenApp
         let waiting = camera.capturesInFlight > 0
         _awaitingCapture = State(initialValue: waiting)
-        _selectedID = State(initialValue: waiting ? Self.pendingID : store.newest?.id.uuidString)
+        _selectedID = State(initialValue: waiting ? Self.pendingID
+                            : (store.newest?.id.uuidString ?? Self.seeAllID))
     }
 
     private var selectedShot: LockedShot? {
@@ -49,15 +52,9 @@ struct LockedSessionViewer: View {
                 .opacity(1 - min(Double(dragY) / 400, 0.7))
                 .ignoresSafeArea()
 
-            Group {
-                if store.shots.isEmpty && !awaitingCapture {
-                    emptyState
-                } else {
-                    pager
-                }
-            }
-            .offset(y: dragY)
-            .scaleEffect(1 - min(dragY / 2400, 0.12))
+            pager
+                .offset(y: dragY)
+                .scaleEffect(1 - min(dragY / 2400, 0.12))
 
             if !chromeHidden && dragY == 0 {
                 VStack(spacing: 0) {
@@ -87,7 +84,7 @@ struct LockedSessionViewer: View {
             if awaitingCapture && inFlight == 0 {
                 awaitingCapture = false
                 if selectedID == Self.pendingID || selectedID == nil {
-                    selectedID = store.newest?.id.uuidString
+                    selectedID = store.newest?.id.uuidString ?? Self.seeAllID
                 }
             }
         }
@@ -95,8 +92,8 @@ struct LockedSessionViewer: View {
             if awaitingCapture, let last = ids.last, camera.capturesInFlight == 0 {
                 awaitingCapture = false
                 selectedID = last.uuidString
-            } else if selectedID == nil, let last = ids.last {
-                selectedID = last.uuidString
+            } else if selectedID == nil {
+                selectedID = ids.last?.uuidString ?? Self.seeAllID
             }
         }
         .onChange(of: pageZoomed) { _, zoomed in
@@ -114,40 +111,18 @@ struct LockedSessionViewer: View {
         }
     }
 
-    // MARK: - Empty state
-
-    private var emptyState: some View {
-        VStack(spacing: 16) {
-            Image(systemName: "photo.on.rectangle.angled")
-                .font(.system(size: 44, weight: .thin))
-                .foregroundStyle(.white.opacity(0.6))
-            Text("No photos in this session")
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(.white)
-            Text("Photos you take while locked appear here. Unlock to browse or edit your full library.")
-                .font(.subheadline)
-                .foregroundStyle(.white.opacity(0.65))
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 36)
-            Button {
-                onOpenApp(.library, nil)
-            } label: {
-                Label("Open Library", systemImage: "lock.open.fill")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.black)
-                    .padding(.horizontal, 20).padding(.vertical, 11)
-                    .background(Color.tan, in: Capsule())
-            }
-            .buttonStyle(PressScaleStyle(scale: 0.95))
-            .padding(.top, 4)
-        }
-    }
-
     // MARK: - Pager
 
     private var pager: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             LazyHStack(spacing: 0) {
+                LockedSeeAllPage(hasSessionShots: !store.shots.isEmpty) {
+                    Haptics.impact(.light)
+                    onOpenApp(.library, nil)
+                }
+                .containerRelativeFrame(.horizontal)
+                .id(Self.seeAllID)
+
                 ForEach(store.shots) { shot in
                     let id = shot.id.uuidString
                     LockedShotPage(
@@ -248,6 +223,10 @@ struct LockedSessionViewer: View {
                             .monospacedDigit()
                     }
                 }
+            } else if selectedID == Self.seeAllID {
+                Text("Library")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.85))
             }
 
             Spacer()
@@ -265,10 +244,8 @@ struct LockedSessionViewer: View {
 
     private var bottomBar: some View {
         VStack(spacing: 12) {
-            if store.shots.count > 1 {
-                filmstrip
-                    .frame(height: 50)
-            }
+            filmstrip
+                .frame(height: 50)
 
             HStack {
                 Button {
@@ -343,6 +320,28 @@ struct LockedSessionViewer: View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 3) {
+                    let seeAllSelected = selectedID == Self.seeAllID
+                    ZStack {
+                        Color.white.opacity(0.14)
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.85))
+                    }
+                    .frame(width: seeAllSelected ? 50 : 36, height: 46)
+                    .overlay(RoundedRectangle(cornerRadius: 3).stroke(Color.white, lineWidth: seeAllSelected ? 2 : 0))
+                    .clipShape(RoundedRectangle(cornerRadius: 3))
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        Haptics.selectionChanged()
+                        if seeAllSelected {
+                            onOpenApp(.library, nil)
+                        } else {
+                            selectedID = Self.seeAllID
+                        }
+                    }
+                    .id(Self.seeAllID)
+                    .accessibilityLabel("See all photos")
+
                     ForEach(store.shots) { shot in
                         let id = shot.id.uuidString
                         let selected = id == selectedID
@@ -379,17 +378,69 @@ struct LockedSessionViewer: View {
         let oldIndex = store.shots.firstIndex(of: shot)
         store.delete(shot)
         if store.shots.isEmpty {
-            selectedID = nil
+            selectedID = Self.seeAllID
         } else if let i = oldIndex {
             let nextIndex = min(i, store.shots.count - 1)
             selectedID = store.shots[nextIndex].id.uuidString
         } else {
-            selectedID = store.newest?.id.uuidString
+            selectedID = store.newest?.id.uuidString ?? Self.seeAllID
         }
     }
 }
 
 // MARK: - Pages
+
+/// Placeholder "See All Photos" photo card on the left edge of the locked session roll.
+/// Tap to unlock and open the full library in Point & Shoot.
+private struct LockedSeeAllPage: View {
+    let hasSessionShots: Bool
+    let onUnlock: () -> Void
+
+    var body: some View {
+        Button(action: onUnlock) {
+            ZStack {
+                Color.black
+                VStack(spacing: 16) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .fill(Color.white.opacity(0.08))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                    .stroke(Color.white.opacity(0.18), lineWidth: 1)
+                            )
+                        VStack(spacing: 14) {
+                            Image(systemName: "photo.on.rectangle.angled")
+                                .font(.system(size: 46, weight: .thin))
+                                .foregroundStyle(.white.opacity(0.85))
+                            Text("See All Photos")
+                                .font(.title3.weight(.semibold))
+                                .foregroundStyle(.white)
+                            Text(hasSessionShots
+                                 ? "Unlock iPhone to view earlier photos and edit your library."
+                                 : "Photos taken while locked appear here. Unlock to view your full library.")
+                                .font(.subheadline)
+                                .foregroundStyle(.white.opacity(0.65))
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal, 24)
+                            Label("Unlock & Open Library", systemImage: "lock.open.fill")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(.black)
+                                .padding(.horizontal, 20).padding(.vertical, 11)
+                                .background(Color.tan, in: Capsule())
+                                .padding(.top, 4)
+                        }
+                        .padding(.vertical, 32)
+                    }
+                    .aspectRatio(3.0 / 4.0, contentMode: .fit)
+                    .padding(.horizontal, 28)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("See all photos. Unlock to open library.")
+    }
+}
 
 private struct LockedPendingPage: View {
     let image: UIImage?

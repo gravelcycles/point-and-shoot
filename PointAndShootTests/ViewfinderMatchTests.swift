@@ -33,12 +33,15 @@ final class ViewfinderMatchTests: XCTestCase {
         XCTAssertEqual(minusOne, metered, accuracy: 1e-9)
     }
 
-    /// The photo follows Apple's per-scene brightness (a touch under), so the preview only
-    /// needs that touch (−0.2), and comes down with the photo where it's capped.
-    func testCorrectionIsTheNaturalBiasUpToTheCap() {
+    /// The preview moves by exactly how far the photo's develop sits from Apple's rendering,
+    /// and comes down with the photo where it's capped.
+    func testCorrectionIsThePhotosDistanceFromApple() {
         for ev in stride(from: 3.0, through: 11.5, by: 0.5) {
-            XCTAssertEqual(ViewfinderMatch.correction(ev100: ev), EditRecipe.naturalBias, accuracy: 1e-9, "EV \(ev)")
+            XCTAssertEqual(ViewfinderMatch.correction(ev100: ev),
+                           EditRecipe.filmRAWExposure(bayer: false, ev100: ev) - EditRecipe.appleMatchedExposure(ev100: ev),
+                           accuracy: 1e-9, "EV \(ev)")
         }
+        XCTAssertGreaterThan(ViewfinderMatch.correction(ev100: 3.4), 0, "halfway to Chromagraph: a dim room is brighter than Apple's")
         // Brighter scenes stop at the cap (+1.86); Apple's rendering keeps getting brighter,
         // so the preview comes down with the photo.
         XCTAssertLessThan(ViewfinderMatch.correction(ev100: 14), EditRecipe.naturalBias)
@@ -68,9 +71,13 @@ final class ViewfinderMatchTests: XCTestCase {
         let dim = EditRecipe.filmRAWExposure(bayer: false, ev100: 3.4)     // the owner's bunk-bed room
         let room = EditRecipe.filmRAWExposure(bayer: false, ev100: 10)
         let sun = EditRecipe.filmRAWExposure(bayer: false, ev100: 15)
-        XCTAssertEqual(room, 1.63, accuracy: 1e-9)
-        XCTAssertLessThan(dim, 1.0, "a dim room isn't lifted to Chromagraph's +1.86")
-        XCTAssertGreaterThan(dim, 0.5)
+        XCTAssertEqual(room, (1.63 + 1.86) / 2, accuracy: 1e-9, "halfway from natural to Chromagraph")
+        XCTAssertLessThan(dim, 1.5, "a dim room isn't lifted all the way to Chromagraph's +1.86")
+        XCTAssertGreaterThan(dim, 1.2)
+        // The owner's dim train (ISO 125, 1/81 s, f/1.6): +1.31 before, +1.59 now.
+        let train = log2(1.6 * 1.6 * 81) - log2(1.25)
+        XCTAssertEqual(EditRecipe.naturalFilmExposure(ev100: train), 1.31, accuracy: 0.005)
+        XCTAssertEqual(EditRecipe.filmRAWExposure(bayer: false, ev100: train), 1.585, accuracy: 0.005)
         XCTAssertEqual(sun, EditRecipe.brightestFilmExposure, "never brighter than Chromagraph")
         XCTAssertLessThan(dim, room); XCTAssertLessThan(room, sun)
         XCTAssertEqual(EditRecipe.filmRAWExposure(bayer: false, ev100: 30), sun, "clamped to the measured range")
@@ -81,8 +88,9 @@ final class ViewfinderMatchTests: XCTestCase {
     func testFilmPhotoWithoutADevelopExposureGetsTheNaturalOne() {
         var r = Look.printLook.recipe
         r.rawFilmExposure = nil                       // as saved before 2026-11-14, or a fresh pick
-        XCTAssertEqual(r.withFilmDevelopExposure(hasRAW: true, bayer: false, ev100: 10).rawFilmExposure, 1.63)
-        XCTAssertEqual(r.withFilmDevelopExposure(hasRAW: true, bayer: true, ev100: 10).rawFilmExposure, 1.0)
+        func pinned(_ bayer: Bool, _ ev: Double) -> Double { (EditRecipe.filmRAWExposure(bayer: bayer, ev100: ev) * 100).rounded() / 100 }
+        XCTAssertEqual(r.withFilmDevelopExposure(hasRAW: true, bayer: false, ev100: 10).rawFilmExposure, pinned(false, 10))
+        XCTAssertEqual(r.withFilmDevelopExposure(hasRAW: true, bayer: true, ev100: 10).rawFilmExposure, pinned(true, 10))
         XCTAssertNil(r.withFilmDevelopExposure(hasRAW: false, bayer: false, ev100: 10).rawFilmExposure, "no RAW, nothing to develop")
         var processed = r
         processed.useRAW = false
@@ -97,6 +105,19 @@ final class ViewfinderMatchTests: XCTestCase {
             old.rawFilmExposure = earlier
             XCTAssertEqual(old.withFilmDevelopExposure(hasRAW: true, bayer: false, ev100: 3.4).rawFilmExposure,
                            (EditRecipe.filmRAWExposure(bayer: false, ev100: 3.4) * 100).rounded() / 100)
+        }
+        // A photo still on the natural rule's value for its scene moves halfway to Chromagraph.
+        for bayer in [false, true] {
+            var natural = r
+            natural.rawFilmExposure = EditRecipe.naturalPinnedExposure(bayer: bayer, ev100: 7.4)
+            XCTAssertEqual(natural.withFilmDevelopExposure(hasRAW: true, bayer: bayer, ev100: 7.4).rawFilmExposure,
+                           pinned(bayer, 7.4))
+            XCTAssertGreaterThan(pinned(bayer, 7.4), natural.rawFilmExposure!)
+            // ...but another scene's natural value is a hand-set number here, and stays.
+            var other = r
+            other.rawFilmExposure = EditRecipe.naturalPinnedExposure(bayer: bayer, ev100: 4)
+            XCTAssertEqual(other.withFilmDevelopExposure(hasRAW: true, bayer: bayer, ev100: 7.4).rawFilmExposure,
+                           other.rawFilmExposure)
         }
     }
 

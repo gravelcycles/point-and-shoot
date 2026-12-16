@@ -46,6 +46,17 @@ struct EditRecipe: Codable, Equatable {
     var curveLights: Double?
     var curveDarks: Double?
     var curveShadows: Double?
+    /// Lightroom-style interactive point tone curves (RGB master and R, G, B channels),
+    /// each a sorted list of normalized 0…1 `CurvePoint`s. nil = identity, so older edits
+    /// decode and untouched curves change nothing.
+    var pointCurveRGB: [CurvePoint]?
+    var pointCurveR: [CurvePoint]?
+    var pointCurveG: [CurvePoint]?
+    var pointCurveB: [CurvePoint]?
+    /// Experimental pipeline order under a film look: apply edits before the film filter
+    /// (`beforeFilter`), after the film filter (`afterFilter`), or nil for the default
+    /// hybrid pipeline (existing photos stay bit-exact).
+    var editOrder: EditOrder?
     /// Dehaze, −100…100.
     /// nil = the default (0), so older edits decode and an untouched slider changes nothing.
     var dehaze: Double?
@@ -56,22 +67,47 @@ struct EditRecipe: Codable, Equatable {
     var skySaturation: Double?
     var subjectExposure: Double?
     var subjectSaturation: Double?
+    /// People and Foreground (Tone → Light): exposure, 50 per stop (±2), of the people in the
+    /// photo (the whole person, faces a quarter more) and of everything that isn't sky, with a
+    /// little more colour on a lift (`PeopleMask`). nil = 0, so older edits decode and render
+    /// unchanged. Like the sky's, a look change clears them.
+    var peopleExposure: Double?
+    var foregroundExposure: Double?
     /// Highlight Recovery, 0…100 (film looks): the RAW develops with headroom (nothing clips
     /// before the film) and the scene above ~1 stop over grey is compressed before printing,
     /// so skies keep their clouds instead of running into the print's white
     /// (`FilmControls.recovery`). nil = 0, so older edits decode and render unchanged.
     var highlightRecovery: Double?
+    /// Black Point, 0…100 (RAW photos, any look): added to Core Image's own black offset in
+    /// the RAW develop (`CIRAWFilter.shadowBias`, sensor units), before white balance and the
+    /// colour matrix. The deepest tones go to black, blue first, so shadows come out darker,
+    /// warmer and more saturated: a protected stack's look before #88 (about 50 on the
+    /// owner's ProRAW of the same scene). nil = 0, so older edits decode and render unchanged.
+    var rawBlackPoint: Double?
     /// Local Tone, 0…100: dodging and burning (dark areas lifted, bright ones held back,
     /// region by region, fine detail untouched; `ExtraGrades.localTone`). Every look.
-    /// nil = 0, so older edits decode and render unchanged.
+    /// nil = 0, so older edits decode and render unchanged. Its slider left the editor
+    /// (2026-12, the owner: "let's also remove our own local tone"): grades that used it
+    /// still render so, until a look change or a reset clears it.
     var localTone: Double?
-    /// Apple Tone (film looks, RAW only): develop the RAW with Apple's own rendering (its
-    /// local tone mapping and tone curve: the RAW tab's two sliders), undo Apple's average
-    /// curve and print that on the film, exactly as the viewfinder does with the live video.
-    /// So the photo keeps what Apple's local tone mapping does to a scene (faces lifted out of
-    /// shade, skies held), as the viewfinder shows it. nil = off: the plain scene-light develop.
-    /// Kept when the look changes, like the RAW tab's settings.
+    /// The classic Apple Tone switch (film looks, RAW only): develop the RAW with Apple's own
+    /// rendering (its local tone mapping and tone curve: `rawLocalTone`, `rawBoost`), undo
+    /// Apple's average curve and print that on the film, as the viewfinder does with the live
+    /// video. Superseded by `appleToneStrength`; edits that have it on and no strength keep
+    /// rendering exactly so (`printsAppleRender`), and moving the Apple Tone slider moves
+    /// them to the strength (it clears this).
     var appleTone: Bool?
+    /// Apple Tone, 0…100 (film looks on a RAW): how much of Apple's local tone mapping the
+    /// plain develop gets, as a gain map measured from the RAW (`AppleToneMap`): faces lifted
+    /// out of shade and skies held, as the viewfinder shows them, without Apple's tone curve,
+    /// colour or brightness. nil = 0: the plain develop. Kept when the look changes.
+    var appleToneStrength: Double?
+    /// Apple Tone's Amount under a film look, 0…100: how far the photo goes from the plain
+    /// develop (0) to Apple's rendering printed through the film (100, `printsAppleRender`),
+    /// a blend of the two finished renders (`EditPipeline.apply`'s `appleToneOff`). The owner:
+    /// the slider has to go between before and after Apple Tone. nil = 100, so classic edits
+    /// render as they always did.
+    var appleToneMix: Double?
     var vignette: Double = 0
     var mono: Bool = false
     var look: String?
@@ -97,6 +133,10 @@ struct EditRecipe: Codable, Equatable {
     /// from before 2026-11-14 have none (developed ~2 stops dark); photos baked between #22
     /// and #42 carry a per-shot value matched to the viewfinder. Optional so older edits decode.
     var rawFilmExposure: Double?
+    /// The film develop keeps `EditPipeline.recoveryHeadroom` whatever the sliders say: set on
+    /// a Protect-highlights stack (`withFilmDevelopExposure(for:)`), whose RAW holds
+    /// highlights k stops above where a plain develop's white would clip them. nil = no.
+    var rawHeadroom: Bool?
     /// The film looks' RAW develop exposure, from the RAW and its saved camera settings
     /// alone (docs/film-looks.md §5⅞): natural brightness, about where Apple's camera puts
     /// the scene, a touch under ("def not too bright").
@@ -113,9 +153,27 @@ struct EditRecipe: Codable, Equatable {
     /// Chromagraph instead develops ProRAW at a fixed +1.86 (bright and lifted in dim
     /// scenes) and Bayer files at +0.54 (dark and flat): matched exactly in #34–#52, and too
     /// bright for the owner.
+    /// - Then halfway back (2026-12-13, the owner: "let's get 50% closer to chromagraph on
+    ///   exposure"): the develop is `chromagraphPull` of the way from the natural one to
+    ///   Chromagraph's +1.86. A dim train (EV100 7.4) went from +1.31 to +1.59; a bright
+    ///   interior (EV 10) from +1.63 to +1.75; sun stays at +1.86.
     static func filmRAWExposure(bayer: Bool, ev100: Double?) -> Double {
+        let natural = naturalFilmExposure(ev100: ev100)
+        return natural + chromagraphPull * (brightestFilmExposure - natural) - (bayer ? bayerScale : 0)
+    }
+    /// The ProRAW develop the natural rule gives (about Apple's, a touch under, capped at
+    /// Chromagraph's): the whole rule until 2026-12-13.
+    static func naturalFilmExposure(ev100: Double?) -> Double {
         let ev = min(max(ev100 ?? 10, 3), 15)
-        return min(appleMatchedExposure(ev100: ev) + naturalBias, brightestFilmExposure) - (bayer ? bayerScale : 0)
+        return min(appleMatchedExposure(ev100: ev) + naturalBias, brightestFilmExposure)
+    }
+    /// How far the develop goes from the natural one toward Chromagraph's +1.86 (0 = natural,
+    /// 1 = Chromagraph).
+    static let chromagraphPull = 0.5
+    /// The automatic value this photo got under the natural rule alone (before
+    /// `chromagraphPull`), rounded as it was pinned: a photo still on it moves to today's.
+    static func naturalPinnedExposure(bayer: Bool, ev100: Double?) -> Double {
+        ((naturalFilmExposure(ev100: ev100) - (bayer ? bayerScale : 0)) * 100).rounded() / 100
     }
     static let brightestFilmExposure = 1.86
     /// The ProRAW develop exposure that lands at Apple's brightness for a scene this bright.
@@ -132,8 +190,9 @@ struct EditRecipe: Codable, Equatable {
     /// the shot), rounded to 0.01 EV. Also:
     /// - photos from before film looks had one (shot before 2026-11-14) developed ~1.9 EV
     ///   dark; the editor opens them this way, as an unsaved change;
-    /// - a photo still on an earlier automatic value (`earlierFixedExposures`) moves to
-    ///   the natural one. Any other value (a viewfinder match from #22–#41, a later pin) stays.
+    /// - a photo still on an earlier automatic value (`earlierFixedExposures`, or the natural
+    ///   rule's value for its scene before `chromagraphPull`) moves to today's. Any other
+    ///   value (a viewfinder match from #22–#41, a later pin) stays.
     /// One line for Diagnostics: how this edit develops (look, the RAW develop's exposure
     /// split into the film's and the slider's, noise reduction, film engine). A film look on
     /// a RAW with no film exposure renders ~2 stops dark, so it's flagged.
@@ -149,17 +208,27 @@ struct EditRecipe: Codable, Equatable {
         } else {
             parts.append(String(format: "exposure %+.2f EV", exposure / 50))
         }
+        if film != nil {
+            if printsAppleRender { parts.append("Apple Tone classic") }
+            else if appleToneStrengthValue > 0 { parts.append(String(format: "Apple Tone %.0f", appleToneStrengthValue)) }
+            if printsAppleRender && appleToneMixValue < 100 { parts.append(String(format: "Apple Tone amount %.0f", appleToneMixValue)) }
+            if let order = editOrder { parts.append("order \(order.shortLabel)") }
+        }
         parts.append(useRAW ? String(format: "RAW NR %.0f", rawNoiseReduction) : "processed")
         return parts.joined(separator: ", ")
     }
 
     func withFilmDevelopExposure(hasRAW: Bool, bayer: Bool, ev100: Double?) -> EditRecipe {
         guard hasRAW, useRAW, film != nil else { return self }
-        let auto = EditRecipe.filmRAWExposure(bayer: bayer, ev100: ev100)
-        let isEarlierDefault = rawFilmExposure.map { v in EditRecipe.earlierFixedExposures.contains { abs($0 - v) < 1e-9 } } ?? false
+        let auto = (EditRecipe.filmRAWExposure(bayer: bayer, ev100: ev100) * 100).rounded() / 100
+        // Earlier builds' automatic values: #42's and #52's fixed ones, and the natural rule's
+        // for this photo (before the pull toward Chromagraph). Nothing else sets these
+        // exact values, so a photo on one was never set by hand.
+        let earlier = EditRecipe.earlierFixedExposures + [EditRecipe.naturalPinnedExposure(bayer: bayer, ev100: ev100)]
+        let isEarlierDefault = rawFilmExposure.map { v in earlier.contains { abs($0 - v) < 1e-9 } } ?? false
         guard rawFilmExposure == nil || (isEarlierDefault && rawFilmExposure != auto) else { return self }
         var r = self
-        r.rawFilmExposure = (auto * 100).rounded() / 100
+        r.rawFilmExposure = auto
         return r
     }
 
@@ -232,12 +301,23 @@ struct EditRecipe: Codable, Equatable {
         get { highlightRecovery ?? 0 }
         set { highlightRecovery = newValue == 0 ? nil : newValue }
     }
+    var rawBlackPointValue: Double {
+        get { rawBlackPoint ?? 0 }
+        set { rawBlackPoint = newValue == 0 ? nil : newValue }
+    }
     /// The film's RAW develop keeps `recoveryHeadroom` stops for the highlights (applied
     /// after the develop instead), so nothing clips at its white: with Highlight Recovery, and
     /// with Sky Exposure, which darkens the sky before the film. Without it a bright sky is
     /// clipped to colourless white in the develop, and darkening it only gives flat grey (the
     /// owner: "sky just goes grey instead of getting its color back").
-    var recoversHighlights: Bool { film != nil && (highlightRecoveryValue > 0 || skyExposureValue != 0) }
+    /// A protected stack (`rawHeadroom`) always keeps it. People or Foreground below 0 keep it
+    /// too (darkening a bright shirt or deck brings back what the develop would have clipped);
+    /// lifting them never needs it: what's under the develop's white stays under it until the
+    /// film's own shoulder takes it, so a lift alone develops exactly as before.
+    var recoversHighlights: Bool {
+        film != nil && (highlightRecoveryValue > 0 || skyExposureValue != 0 || rawHeadroom == true
+                        || peopleExposureValue < 0 || foregroundExposureValue < 0)
+    }
 
     var localToneValue: Double {
         get { localTone ?? 0 }
@@ -247,10 +327,83 @@ struct EditRecipe: Codable, Equatable {
         get { appleTone ?? false }
         set { appleTone = newValue ? true : nil }
     }
-    /// The film look prints Apple's rendering of the RAW (Apple Tone on), not plain scene
-    /// light: the RAW develops with Apple's tone settings and goes in display-referred.
-    /// Needs engine 2's measured un-render (engine 1's guessed one never saw a RAW).
-    var printsAppleRender: Bool { appleTone == true && (film?.renderEngine ?? 0) >= 2 }
+    /// The classic Apple Tone: the film look prints Apple's rendering of the RAW, not plain
+    /// scene light: the RAW develops with Apple's tone settings and goes in display-referred.
+    /// Needs engine 2's measured un-render (engine 1's guessed one never saw a RAW). Only for
+    /// edits made with the switch (no strength set).
+    var printsAppleRender: Bool { appleTone == true && appleToneStrength == nil && (film?.renderEngine ?? 0) >= 2 }
+
+    var appleToneStrengthValue: Double {
+        get { appleToneStrength ?? 0 }
+        set { appleToneStrength = newValue <= 0 ? nil : min(newValue, 100) }
+    }
+    /// The film look's develop gets Apple's local tone mapping as a gain map
+    /// (`AppleToneMap`), at `appleToneStrength`.
+    var usesAppleToneMap: Bool { film != nil && !printsAppleRender && appleToneStrengthValue > 0 }
+    /// The Apple Tone slider under a film look. A classic Apple Tone edit shows 100 (Apple's
+    /// full local tone mapping, the nearest the new model has); moving the slider moves it to
+    /// the new model: the strength is set and the classic switch cleared.
+    var appleToneSlider: Double {
+        get { printsAppleRender ? 100 : appleToneStrengthValue }
+        set {
+            appleTone = nil
+            appleToneStrengthValue = newValue
+        }
+    }
+
+    /// Apple Tone's switch under the looks strip (the owner, 2026-12: "it should be Apple tone
+    /// on off and then a slider for it ... like the old control. The old control used to
+    /// work, the new control does not"). Film looks: on prints Apple's own rendering of the
+    /// RAW (`printsAppleRender`, the classic switch); an edit made with the gain-map strength
+    /// reads as on. Original: Apple's local tone mapping in the develop (`rawLocalTone` > 0;
+    /// turning it on again restores the camera's amount, `EditSession.setAppleTone`).
+    var appleToneOn: Bool {
+        get { film != nil ? (appleTone == true || appleToneStrengthValue > 0) : rawLocalTone > 0 }
+        set {
+            if film != nil {
+                appleTone = newValue ? true : nil
+                appleToneStrength = nil
+                appleToneMix = nil
+            } else if !newValue {
+                rawLocalTone = 0
+            }
+        }
+    }
+
+    /// Apple Tone's Amount, shown while it's on. Film looks: from the plain photo (0) to Apple's
+    /// rendering through the film (100), `appleToneMix`. It used to be Apple's local tone
+    /// mapping inside that render (`rawLocalTone`), so 0 was still Apple's render, never the
+    /// photo with Apple Tone off, and on a Bayer RAW (no local tone mapping in Core Image) it
+    /// did nothing at all. A gain-map edit shows its strength until this moves, which puts it
+    /// on the switch's render. Original: Apple's local tone mapping in the develop, whose 0
+    /// is already the photo with it off.
+    var appleToneAmount: Double {
+        get {
+            guard film != nil else { return rawLocalTone }
+            return appleTone != true && appleToneStrengthValue > 0 ? appleToneStrengthValue : appleToneMixValue
+        }
+        set {
+            let v = min(max(newValue, 0), 100)
+            if film != nil {
+                appleTone = true
+                appleToneStrength = nil
+                appleToneMix = v >= 100 ? nil : v
+            } else {
+                rawLocalTone = v
+            }
+        }
+    }
+    var appleToneMixValue: Double { min(max(appleToneMix ?? 100, 0), 100) }
+    /// The film photo is a blend of Apple Tone off and on (Amount under 100).
+    var blendsAppleTone: Bool { printsAppleRender && appleToneMixValue < 100 }
+    /// The same edit with Apple Tone off: the plain develop the Amount blends from.
+    var withoutAppleTone: EditRecipe {
+        var r = self
+        r.appleTone = nil
+        r.appleToneStrength = nil
+        r.appleToneMix = nil
+        return r
+    }
 
     var dehazeValue: Double {
         get { dehaze ?? 0 }
@@ -264,6 +417,16 @@ struct EditRecipe: Codable, Equatable {
         get { skySaturation ?? 0 }
         set { skySaturation = newValue == 0 ? nil : newValue }
     }
+    var peopleExposureValue: Double {
+        get { peopleExposure ?? 0 }
+        set { peopleExposure = newValue == 0 ? nil : newValue }
+    }
+    var foregroundExposureValue: Double {
+        get { foregroundExposure ?? 0 }
+        set { foregroundExposure = newValue == 0 ? nil : newValue }
+    }
+    /// People or Foreground is on: the shot's people masks are needed (`PeopleMask.masks`).
+    var usesPeopleMasks: Bool { peopleExposureValue != 0 || foregroundExposureValue != 0 }
     var subjectExposureValue: Double {
         get { subjectExposure ?? 0 }
         set { subjectExposure = newValue == 0 ? nil : newValue }
@@ -309,6 +472,15 @@ struct EditRecipe: Codable, Equatable {
         get { grainSize ?? 100 }
         set { grainSize = newValue == 100 ? nil : newValue }
     }
+
+    /// The grade without grain: what the viewfinder and the LOOK strip's thumbnails show.
+    /// Grain is for the photo; live, it only crawls over the picture and hides focus and
+    /// detail (the owner: "def don't show grain in the viewer").
+    var withoutGrain: EditRecipe {
+        var r = self
+        r.grain = 0
+        return r
+    }
     var contrastPivotValue: Double {
         get { contrastPivot ?? FilmControls.defaultPivot }
         set { contrastPivot = newValue == FilmControls.defaultPivot ? nil : newValue }
@@ -327,12 +499,56 @@ struct EditRecipe: Codable, Equatable {
             .withFilmTool(film)
     }
 
-    /// The colour grade and tone curve for `ExtraGrades.applyGrade`.
+    /// The colour grade and tone curve (parametric + Lightroom-style point curves) for
+    /// `ExtraGrades.applyGrade`.
     var gradeParams: ExtraGrades.GradeParams {
         ExtraGrades.GradeParams(
             curve: [curveHighlightsValue, curveLightsValue, curveDarksValue, curveShadowsValue].map { $0 / 100 },
             tints: [gradeShadowHueValue, gradeShadowAmountValue / 100, gradeMidHueValue, gradeMidAmountValue / 100,
-                    gradeHighlightHueValue, gradeHighlightAmountValue / 100])
+                    gradeHighlightHueValue, gradeHighlightAmountValue / 100],
+            pointRGB: ToneCurveMath.isIdentity(pointCurveRGB) ? nil : pointCurveRGB,
+            pointR: ToneCurveMath.isIdentity(pointCurveR) ? nil : pointCurveR,
+            pointG: ToneCurveMath.isIdentity(pointCurveG) ? nil : pointCurveG,
+            pointB: ToneCurveMath.isIdentity(pointCurveB) ? nil : pointCurveB)
+    }
+
+    func pointCurve(for channel: ToneCurveChannel) -> [CurvePoint] {
+        let raw: [CurvePoint]?
+        switch channel {
+        case .rgb: raw = pointCurveRGB
+        case .red: raw = pointCurveR
+        case .green: raw = pointCurveG
+        case .blue: raw = pointCurveB
+        }
+        guard let raw, raw.count >= 2 else { return ToneCurveMath.defaultPoints }
+        return ToneCurveMath.normalized(raw)
+    }
+
+    mutating func setPointCurve(_ points: [CurvePoint]?, for channel: ToneCurveChannel) {
+        let cleaned = points.flatMap { ToneCurveMath.isIdentity($0) ? nil : ToneCurveMath.normalized($0) }
+        switch channel {
+        case .rgb: pointCurveRGB = cleaned
+        case .red: pointCurveR = cleaned
+        case .green: pointCurveG = cleaned
+        case .blue: pointCurveB = cleaned
+        }
+    }
+
+    func hasPointCurve(for channel: ToneCurveChannel) -> Bool {
+        switch channel {
+        case .rgb: !ToneCurveMath.isIdentity(pointCurveRGB)
+        case .red: !ToneCurveMath.isIdentity(pointCurveR)
+        case .green: !ToneCurveMath.isIdentity(pointCurveG)
+        case .blue: !ToneCurveMath.isIdentity(pointCurveB)
+        }
+    }
+
+    var hasAnyPointCurve: Bool {
+        ToneCurveChannel.allCases.contains { hasPointCurve(for: $0) }
+    }
+
+    var hasParametricCurve: Bool {
+        curveHighlightsValue != 0 || curveLightsValue != 0 || curveDarksValue != 0 || curveShadowsValue != 0
     }
 
     /// Always-24-values view of the mixer, for key-path based sliders.
@@ -449,9 +665,38 @@ struct EditRecipe: Codable, Equatable {
         rawFilmExposure = keep.rawFilmExposure
         // How the RAW is developed, like the settings above: it stays as the look changes.
         appleTone = keep.appleTone
-        // Local Tone sits under the looks strip: it's the light the look prints, so trying
+        // Apple Tone sits under the looks strip: it's the light the look prints, so trying
         // another look keeps it.
-        localTone = keep.localTone
+        appleToneStrength = keep.appleToneStrength
+        appleToneMix = keep.appleToneMix
+        // Black Point is part of the RAW develop too: it stays as the look changes.
+        rawBlackPoint = keep.rawBlackPoint
+        // Keep the experimental edit order while comparing looks.
+        editOrder = keep.editOrder
+        // Local Tone has no slider any more (like Subject): a look change or a reset clears it.
+    }
+}
+
+/// Experimental pipeline order under a film look: edits before the film filter, or after it.
+/// `nil` on `EditRecipe.editOrder` keeps the default hybrid pipeline.
+enum EditOrder: String, Codable, Equatable, CaseIterable {
+    case beforeFilter
+    case afterFilter
+
+    var shortLabel: String {
+        switch self {
+        case .beforeFilter: "Edit → Look"
+        case .afterFilter: "Look → Edit"
+        }
+    }
+
+    /// Next step in the editor's quick cycle: Default → Edit → Look → Look → Edit → Default.
+    static func next(after current: EditOrder?) -> EditOrder? {
+        switch current {
+        case nil: .beforeFilter
+        case .beforeFilter: .afterFilter
+        case .afterFilter: nil
+        }
     }
 }
 
@@ -637,7 +882,8 @@ struct Adjustment: Identifiable {
         .init(id: "halationColor", name: "Halation Colour", range: -100...100, keyPath: \.filmHalationColor),
     ]
 
-    /// Colour grading, tone curve, dehaze, Local Tone, Highlight Recovery and the sky mask.
+    /// Colour grading, tone curve, dehaze, Apple Tone (film looks), Highlight Recovery, the
+    /// people and foreground masks (Tone → Light) and the sky mask.
     static let extras: [Adjustment] = [
         .init(id: "gradeShadowHue", name: "Shadows Hue", range: 0...360, keyPath: \.gradeShadowHueValue, format: Adjustment.degrees),
         .init(id: "gradeShadowAmount", name: "Shadows Tint", range: 0...100, keyPath: \.gradeShadowAmountValue),
@@ -650,16 +896,29 @@ struct Adjustment: Identifiable {
         .init(id: "curveDarks", name: "Curve Darks", range: -100...100, keyPath: \.curveDarksValue),
         .init(id: "curveShadows", name: "Curve Shadows", range: -100...100, keyPath: \.curveShadowsValue),
         .init(id: "dehaze", name: "Dehaze", range: -100...100, keyPath: \.dehazeValue),
-        .init(id: "localTone", name: "Local Tone", range: 0...100, keyPath: \.localToneValue),
+        .init(id: "appleTone", name: "Apple Tone", range: 0...100, keyPath: \.appleToneSlider),
         .init(id: "highlightRecovery", name: "Highlight Recovery", range: 0...100, keyPath: \.highlightRecoveryValue),
+        .init(id: "rawBlack", name: "Black Point", range: 0...100, keyPath: \.rawBlackPointValue),
+        .init(id: "peopleExposure", name: "People", range: -100...100, keyPath: \.peopleExposureValue, format: Adjustment.stops),
+        .init(id: "foregroundExposure", name: "Foreground", range: -100...100, keyPath: \.foregroundExposureValue,
+              format: Adjustment.stops),
         .init(id: "skyExposure", name: "Sky Exposure", range: -100...100, keyPath: \.skyExposureValue, format: Adjustment.stops),
         .init(id: "skySaturation", name: "Sky Saturation", range: -100...100, keyPath: \.skySaturationValue),
     ]
 
+    /// Apple Tone on Original: Apple's own local tone mapping in the RAW develop
+    /// (`rawLocalTone`; its default is the camera's). Same id as the film one (one ⓘ entry).
+    static let appleToneOriginal = Adjustment(id: "appleTone", name: "Apple Tone", range: 0...100, keyPath: \.rawLocalTone)
+    /// Apple Tone's Amount (under its switch, every look): Apple's local tone mapping.
+    static let appleToneAmount = Adjustment(id: "appleToneAmount", name: "Amount", range: 0...100, keyPath: \.appleToneAmount)
+    /// A classic Apple Tone edit (`printsAppleRender`): the film slider, labelled so.
+    static let appleToneClassic = Adjustment(id: "appleTone", name: "Apple Tone · Classic", range: 0...100, keyPath: \.appleToneSlider)
+
+    /// The RAW develop's own settings. Tone → RAW (Apple Local Tone, Film Contrast) left the
+    /// editor in 2026-12: `rawLocalTone` is Original's Apple Tone, `rawBoost` stays at the
+    /// camera's default; older edits keep their values and render as before.
     static let raw: [Adjustment] = [
         .init(id: "rawNR", name: "Noise Reduction", range: 0...100, keyPath: \.rawNoiseReduction),
-        .init(id: "rawLTM", name: "Apple Local Tone", range: 0...100, keyPath: \.rawLocalTone),
-        .init(id: "rawBoost", name: "Film Contrast", range: 0...100, keyPath: \.rawBoost),
         .init(id: "exposure", name: "Exposure", range: -300...300, keyPath: \.exposure, format: Adjustment.stops),
         .init(id: "warmth", name: "Temperature", range: -100...100, keyPath: \.warmth),
         .init(id: "tint", name: "Tint", range: -100...100, keyPath: \.tint),
@@ -670,13 +929,14 @@ struct Adjustment: Identifiable {
 /// picker and the editor's Looks tool show one set (or all), and the guide groups by set.
 /// Stored by id (`CameraSettings.lookSet`), so an unknown id just means "all".
 enum LookSet: String, CaseIterable, Identifiable {
-    case essentials, stocks, movie, grades
+    case essentials, stocks, golden, movie, grades
     var id: String { rawValue }
 
     var name: String {
         switch self {
         case .essentials: "Essentials"
         case .stocks: "Film Stocks"
+        case .golden: "Golden 200"
         case .movie: "Movie"
         case .grades: "Grades"
         }
@@ -687,6 +947,7 @@ enum LookSet: String, CaseIterable, Identifiable {
         switch self {
         case .essentials: "Phromagraph, Punch and Noir."
         case .stocks: "Real film stocks: each renders skin, foliage and skies its own way, with dense blacks and dye-dense color."
+        case .golden: "Golden 200, matched to a real roll, and its variations: the same film on a neutral scanner, two stops over, pushed, and its 400-speed sibling."
         case .movie: "Movie grades built like film: Technicolor, teal and orange, tungsten night, bleach bypass."
         case .grades: "An earlier pass at movie grades, kept to compare: neon night, seventies slide and a gritty bleach bypass."
         }
@@ -762,12 +1023,42 @@ struct Look: Identifiable {
         // pinned tuning or `FilmStock.Legacy` (see `Look.retired`).
         Look(id: "portrait400", name: "Portrait 400", detail: "Portrait negative: soft contrast into real blacks, warm luminous skin, olive-leaning greens, pale cyan skies and a long, forgiving highlight roll-off.",
              set: .stocks, apply: film("portrait400") { $0.structure = -6 }),
+        // The owner liked Portrait 400 at Exposure −1 for its highlights, but not how dark it
+        // made the rest (2026-12-09). Measured: −1 cut the share near white from 14% to 5%
+        // and brought back highlight colour; Highlight Recovery 60 at 0 EV does the same
+        // (4.6%) and leaves shadows and mid-tones where they were. Same stock.
+        Look(id: "portrait400plus", name: "Portrait 400+", detail: "Portrait 400 with its highlights held back: skies, clouds and bright skin keep their colour and detail, and shadows and mid-tones stay just as bright.",
+             set: .stocks, apply: film("portrait400") { $0.structure = -6; $0.highlightRecovery = 60 }),
         Look(id: "evergreen", name: "Evergreen", detail: "Fuji-style negative: cool and crisp, emerald greens, pink-leaning skin, magenta highlights over green shadows.",
              set: .stocks, apply: film("evergreen") { $0.vignette = 8 }),
         Look(id: "classicslide", name: "Slide", detail: "Classic slide film: dense blacks, hard contrast, intense reds and golden yellows against muted olive greens and deep blue skies.",
              set: .stocks, apply: film("classicslide") { $0.vignette = 12 }),
         Look(id: "lush", name: "Lush", detail: "Vivid landscape slide: lush greens, deep violet-leaning skies, warm colors pushed toward red and a hard white clip.",
              set: .stocks, apply: film("lush") { $0.vignette = 14; $0.structure = 8 }),
+        // Designed from the stocks' datasheet curves (gamma per layer, latitude, spectral
+        // sensitivities) and how each is known to render, on Golden 200's lab rendering
+        // (docs/film-looks.md §1⅞). Names avoid the films' trademarks, like the rest.
+        Look(id: "vivid100", name: "Vivid 100", detail: "Fine-grain vivid negative: punchy, saturated reds and deep blue skies, neutral greys and dense blacks.",
+             set: .stocks, apply: film("vivid100") { $0.vignette = 8 }),
+        Look(id: "metro400", name: "Metro 400", detail: "Consumer 400 negative, Fuji-style: lime-to-emerald greens, cool cyan-blue highlights over warmer shadows, soft blacks.",
+             set: .stocks, apply: film("metro400") { $0.vignette = 10 }),
+        Look(id: "mint400", name: "Mint 400", detail: "Pastel pro negative: airy and soft, mint greens, pink skin, pale cool skies.",
+             set: .stocks, apply: film("mint400") { $0.vignette = 6 }),
+        Look(id: "glow800", name: "Glow 800T", detail: "Tungsten movie film without its anti-halation layer: cool and teal by day, warm lights glowing red, soft contrast into deep blacks.",
+             set: .stocks, apply: film("glow800") { $0.vignette = 15 }),
+        // Matched to the owner's roll of consumer 200 film, lab-scanned (2026-12-08): no RAWs,
+        // so it was fitted to the scans' own statistics (scripts/roll-match.py). The rest of
+        // its set are variations designed over it (2026-12-09).
+        Look(id: "golden200", name: "Golden 200", detail: "Consumer daylight negative, lab-scanned: golden skin and hot yellows, colour that lives in the mid-tones and fades to cream in the highlights, pale cyan skies, open olive shadows and a top end that never clips.",
+             set: .golden, apply: film("golden200") { $0.vignette = 10 }),
+        Look(id: "goldenneutral", name: "Golden Neutral", detail: "Golden 200 on a neutral lab scanner: flatter, more highlight detail, less olive in the shadows, truer reds and greens.",
+             set: .golden, apply: film("goldenneutral") { $0.vignette = 10 }),
+        Look(id: "goldenover", name: "Golden +2", detail: "Golden 200 shot two stops over: airy and pastel, open shadows, soft cream highlights, finer grain.",
+             set: .golden, apply: film("goldenover") { $0.vignette = 8 }),
+        Look(id: "goldenpush", name: "Golden Pushed", detail: "Golden 200 a stop under, pushed a stop: more contrast, thin green-cyan shadows, punchy mid-tones, more grain.",
+             set: .golden, apply: film("goldenpush") { $0.vignette = 14 }),
+        Look(id: "golden400", name: "Golden 400", detail: "Golden 200's 400-speed sibling: a longer top end, less gold, bluer skies, strong reds and more grain.",
+             set: .golden, apply: film("golden400") { $0.vignette = 10 }),
         Look(id: "threestrip", name: "Three-Strip", detail: "Dye-transfer Technicolor: high key, pure dense primaries, rosy skin, warm light and solid blacks.",
              set: .movie, apply: film("threestrip") { $0.vignette = 10 }),
         Look(id: "blockbuster", name: "Blockbuster", detail: "Teal and orange done like a colorist: skin locked and warmed, greens and skies turned teal, purples muted, blacks kept clean.",
@@ -838,34 +1129,44 @@ struct Look: Identifiable {
     }
 }
 
+/// The crop tool's aspect presets, as Photos offers them (plus 2.39 scope for
+/// cinematographers). Only the editor holds the choice; nothing stores it.
 enum CropAspect: String, CaseIterable, Identifiable {
-    case free, original, square, fourFive, threeTwo, sixteenNine, scope
+    case free, original, square, sixteenNine, tenEight, sevenFive, fourThree, fiveThree, threeTwo, scope
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .free: "Free"
+        case .free: "Freeform"
         case .original: "Original"
-        case .square: "1:1"
-        case .fourFive: "4:5"
-        case .threeTwo: "3:2"
+        case .square: "Square"
         case .sixteenNine: "16:9"
+        case .tenEight: "10:8"
+        case .sevenFive: "7:5"
+        case .fourThree: "4:3"
+        case .fiveThree: "5:3"
+        case .threeTwo: "3:2"
         case .scope: "2.39"
         }
     }
-    /// width / height, oriented to match the image (landscape image → landscape crop).
-    func ratio(imageAspect: CGFloat) -> CGFloat? {
-        let base: CGFloat?
+    /// Has a portrait and a landscape way round.
+    var hasOrientation: Bool { self != .free && self != .square }
+    /// width / height of the box, nil for Freeform. `imageAspect` is the photo's own
+    /// (Original); `portrait` turns the ratio upright.
+    func ratio(imageAspect: CGFloat, portrait: Bool) -> CGFloat? {
+        let landscape: CGFloat
         switch self {
         case .free: return nil
-        case .original: return imageAspect
-        case .square: base = 1
-        case .fourFive: base = 5.0 / 4.0
-        case .threeTwo: base = 3.0 / 2.0
-        case .sixteenNine: base = 16.0 / 9.0
-        case .scope: base = 2.39
+        case .original: landscape = max(imageAspect, 1 / max(imageAspect, 0.0001))
+        case .square: return 1
+        case .sixteenNine: landscape = 16.0 / 9.0
+        case .tenEight: landscape = 10.0 / 8.0
+        case .sevenFive: landscape = 7.0 / 5.0
+        case .fourThree: landscape = 4.0 / 3.0
+        case .fiveThree: landscape = 5.0 / 3.0
+        case .threeTwo: landscape = 3.0 / 2.0
+        case .scope: landscape = 2.39
         }
-        guard let base else { return nil }
-        return imageAspect >= 1 ? base : 1 / base
+        return portrait ? 1 / landscape : landscape
     }
 }
 

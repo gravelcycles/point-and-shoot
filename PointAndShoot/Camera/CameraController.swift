@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreImage
 import Observation
 import SwiftUI
 import UIKit
@@ -19,10 +20,99 @@ struct Lens: Identifiable, Equatable {
 }
 
 struct Histogram: Equatable {
+    /// Per-channel clipping state (follows Lightroom's additive indicator colours: single
+    /// channel = R/G/B, two channels = Y/C/M, all three = white).
+    struct ClipFlags: Equatable {
+        var red = false
+        var green = false
+        var blue = false
+        var any: Bool { red || green || blue }
+    }
+
     var red: [Float] = []
     var green: [Float] = []
     var blue: [Float] = []
     var luma: [Float] = []
+    /// Channels clipping in the deepest shadows (≤ 2/255).
+    var shadowClip = ClipFlags()
+    /// Channels clipping in the brightest highlights (≥ 253/255).
+    var highlightClip = ClipFlags()
+    /// Share of pixels crushed in shadows (all channels ≤ 2/255) or blown in highlights (any channel ≥ 253/255).
+    var shadowClippedFraction: Float = 0
+    var highlightClippedFraction: Float = 0
+
+    var isEmpty: Bool { luma.count <= 1 }
+
+    /// Renders a small copy in `colorSpace` (Display P3 by default) and computes true
+    /// per-pixel R, G, B and luminance histograms plus per-channel clipping flags.
+    static func compute(from image: CIImage, context: CIContext,
+                        colorSpace: CGColorSpace = EditPipeline.displayColorSpace,
+                        bins: Int = 64, maxSide: CGFloat = 144) -> Histogram {
+        let e = image.extent
+        guard e.width > 0, e.height > 0, !e.isInfinite else { return Histogram() }
+        let scale = min(1, maxSide / max(e.width, e.height))
+        let w = max(1, Int((e.width * scale).rounded()))
+        let h = max(1, Int((e.height * scale).rounded()))
+        let small = image
+            .transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY))
+            .transformed(by: CGAffineTransform(scaleX: CGFloat(w) / e.width, y: CGFloat(h) / e.height))
+        var bytes = [UInt8](repeating: 0, count: w * h * 4)
+        context.render(small, toBitmap: &bytes, rowBytes: w * 4,
+                       bounds: CGRect(x: 0, y: 0, width: w, height: h),
+                       format: .RGBA8, colorSpace: colorSpace)
+        return bytes.withUnsafeBufferPointer { compute(rgba: $0, pixels: w * h, bins: bins) }
+    }
+
+    /// Pure CPU binning over an RGBA8 bitmap (Display P3 or sRGB) — unit-testable.
+    static func compute(rgba: UnsafeBufferPointer<UInt8>, pixels: Int, bins: Int = 64) -> Histogram {
+        guard pixels > 0, bins > 1, rgba.count >= pixels * 4 else { return Histogram() }
+        var rBins = [Int](repeating: 0, count: bins)
+        var gBins = [Int](repeating: 0, count: bins)
+        var bBins = [Int](repeating: 0, count: bins)
+        var yBins = [Int](repeating: 0, count: bins)
+
+        var loR = 0, loG = 0, loB = 0, loAll = 0
+        var hiR = 0, hiG = 0, hiB = 0, hiAny = 0
+        let loCut: UInt8 = 2
+        let hiCut: UInt8 = 253
+
+        let scale = Float(bins - 1) / 255.0
+        var i = 0
+        for _ in 0..<pixels {
+            let r = rgba[i]
+            let g = rgba[i + 1]
+            let b = rgba[i + 2]
+            i += 4
+
+            rBins[Int((Float(r) * scale).rounded())] += 1
+            gBins[Int((Float(g) * scale).rounded())] += 1
+            bBins[Int((Float(b) * scale).rounded())] += 1
+            let y = 0.2126 * Float(r) + 0.7152 * Float(g) + 0.0722 * Float(b)
+            yBins[min(bins - 1, max(0, Int((y * scale).rounded())))] += 1
+
+            let rLo = r <= loCut, gLo = g <= loCut, bLo = b <= loCut
+            if rLo { loR += 1 }; if gLo { loG += 1 }; if bLo { loB += 1 }
+            if rLo && gLo && bLo { loAll += 1 }
+
+            let rHi = r >= hiCut, gHi = g >= hiCut, bHi = b >= hiCut
+            if rHi { hiR += 1 }; if gHi { hiG += 1 }; if bHi { hiB += 1 }
+            if rHi || gHi || bHi { hiAny += 1 }
+        }
+
+        let inv = 1.0 / Float(pixels)
+        // Flag clipping when ≥ 0.2% of pixels hit the floor/ceiling (avoids isolated sensor noise).
+        let clipThreshold = max(2, Int((Float(pixels) * 0.002).rounded(.up)))
+        var out = Histogram()
+        out.red = rBins.map { Float($0) * inv }
+        out.green = gBins.map { Float($0) * inv }
+        out.blue = bBins.map { Float($0) * inv }
+        out.luma = yBins.map { Float($0) * inv }
+        out.shadowClip = ClipFlags(red: loR >= clipThreshold, green: loG >= clipThreshold, blue: loB >= clipThreshold)
+        out.highlightClip = ClipFlags(red: hiR >= clipThreshold, green: hiG >= clipThreshold, blue: hiB >= clipThreshold)
+        out.shadowClippedFraction = Float(loAll) * inv
+        out.highlightClippedFraction = Float(hiAny) * inv
+        return out
+    }
 }
 
 /// Owns the AVCaptureSession and everything that touches the hardware.
@@ -38,6 +128,8 @@ final class CameraController: NSObject {
     private(set) var authorization: AVAuthorizationStatus = AVCaptureDevice.authorizationStatus(for: .video)
     private(set) var isSessionRunning = false
     private(set) var lenses: [Lens] = []
+    /// The back cameras can run together (a virtual multi-camera device exists).
+    private(set) var allLensesAvailable = false
     private(set) var currentLens: Lens?
     private(set) var zoomFactor: CGFloat = 1
     private(set) var isSwitchingLens = false
@@ -65,6 +157,8 @@ final class CameraController: NSObject {
     private(set) var lensPosition: Float = 1
     private(set) var whiteBalance: WhiteBalanceMode = .auto
     private(set) var measuredKelvin: Float = 5500
+    /// The WB dial's eyedropper is armed: the next viewfinder tap picks white balance.
+    var pickingWhiteBalance = false
     private(set) var aeafLocked = false
 
     // Capabilities of the current lens / format
@@ -78,6 +172,12 @@ final class CameraController: NSObject {
     private(set) var canSilenceShutter = false
     private(set) var supportsMaxResolution = false
     private(set) var histogram = Histogram()
+    /// The EV readout's over/under badge; changes only when a warning starts or stops.
+    private(set) var exposureWarning = ExposureWarning()
+    /// The EV readout is held: the viewfinder flashes what's blown and crushed.
+    var blinkHeld = false {
+        didSet { if blinkHeld != oldValue { pushRendererConfig() } }
+    }
 
     // MARK: - Hardware
 
@@ -99,6 +199,15 @@ final class CameraController: NSObject {
     /// Custom destination for captured photos (the Lock Screen extension parks them in its
     /// session folder; nil in the main app stores directly into `ShotStore.shared`).
     @ObservationIgnored var onSavePhoto: (@Sendable (CapturedPhoto) async throws -> UUID)?
+    /// Stacked RAW captures until merged and saved (session queue).
+    @ObservationIgnored private var stacksInFlight: [ObjectIdentifier: StackCaptureProcessor] = [:]
+    @ObservationIgnored private var inFlightAllLenses: [Int64: AllLensesCaptureProcessor] = [:]
+    /// A stack is capturing or merging (main): the next shutter press waits for it.
+    @ObservationIgnored private var stackBusy = false
+    /// All lenses at once: the back camera as the virtual multi-camera device (session queue).
+    @ObservationIgnored private var virtualLens: Lens?
+    /// Formats that came back empty with constituent delivery since the last reconfigure.
+    @ObservationIgnored private var allLensesFailed: Set<AllLenses.Format> = []
     @ObservationIgnored private var meterTimer: Timer?
     /// The viewfinder's exposure correction under a film look (`ViewfinderMatch`), stops.
     @ObservationIgnored private var viewfinderExposure: Double = 0
@@ -114,11 +223,23 @@ final class CameraController: NSObject {
     @ObservationIgnored private var suspendWhenIdle = false
     @ObservationIgnored private var burstTimer: Timer?
     @ObservationIgnored private var meterSampling = false
+    /// The latest live reading, logged at the shutter next to the RAW's own check.
+    @ObservationIgnored private var liveExposure = LiveExposureStats()
 
     override init() {
         super.init()
         renderer.onHistogram = { [weak self] h in
             DispatchQueue.main.async { self?.histogram = h }
+        }
+        renderer.onExposure = { [weak self] stats in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.liveExposure = stats
+                // Also measured for Protect highlights' Auto: the badge only with warnings on.
+                guard self.settings.exposureWarnings else { return }
+                let next = self.exposureWarning.next(stats)
+                if next != self.exposureWarning { self.exposureWarning = next }
+            }
         }
         observers.append(NotificationCenter.default.addObserver(
             forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main
@@ -149,6 +270,9 @@ final class CameraController: NSObject {
         #if !APP_EXTENSION
         if TestHooks.isUITest {
             authorization = .authorized
+            // No camera: pretend the lens takes custom white balance, so the WB dial (and
+            // its eyedropper) can be tested.
+            supportsCustomWB = true
             return
         }
         #endif
@@ -271,6 +395,7 @@ final class CameraController: NSObject {
 
     private func apply(old: CameraSettings, new s: CameraSettings) {
         pushRendererConfig()
+        if !s.exposureWarnings { exposureWarning = ExposureWarning() }
         if s.zoomLocked != old.zoomLocked {
             if s.zoomLocked { enforceZoomLock() }
             let zoomAllowed = !s.zoomLocked
@@ -280,13 +405,15 @@ final class CameraController: NSObject {
             }
         }
         if s.wantsPlainLiveView != old.wantsPlainLiveView {
-            sessionQueue.async { self.applyPlainLiveView(s) }
+            sessionQueue.async { self.applyPlainLiveView(s, announce: true) }
         }
         if old.saveLocation != s.saveLocation {
             if s.saveLocation { location.start() } else { location.stop(disabled: true) }
         }
-        // ProRAW on or off in the photo output needs a reconfigure; looks don't.
-        if old.shootsProRAW != s.shootsProRAW || Self.proRAWActive(old) != Self.proRAWActive(s) {
+        // ProRAW on or off in the photo output needs a reconfigure; looks don't. So does
+        // switching between the single lenses and all of them.
+        if old.shootsProRAW != s.shootsProRAW || Self.proRAWActive(old) != Self.proRAWActive(s)
+            || old.allLenses != s.allLenses {
             reconfigure(s, lens: currentLens)
         }
     }
@@ -303,6 +430,8 @@ final class CameraController: NSObject {
             c.zebraThreshold = s.zebraThreshold
             c.mirrored = front
             c.computeHistogram = !hot && s.showHistogram
+            c.exposureWarnings = s.exposureWarnings || s.measuresLiveForStack
+            c.blink = s.exposureWarnings && blinkHeld
             c.look = viewfinderLook(s)
         }
     }
@@ -370,6 +499,46 @@ final class CameraController: NSObject {
         result = Self.withRelativeZoom(result)
         DispatchQueue.main.async { self.lenses = result }
         lensesCache = result
+
+        // The back cameras as one device, for All lenses at once: the one with most lenses.
+        let virtual = AVCaptureDevice.DiscoverySession(
+            deviceTypes: [.builtInTripleCamera, .builtInDualWideCamera, .builtInDualCamera],
+            mediaType: .video, position: .back).devices.max { $0.constituentDevices.count < $1.constituentDevices.count }
+        if let virtual {
+            let switchOvers = virtual.virtualDeviceSwitchOverVideoZoomFactors.map { CGFloat(truncating: $0) }
+            let hasUltraWide = virtual.constituentDevices.contains { $0.deviceType == .builtInUltraWideCamera }
+            let main = result.first { $0.position == .back && $0.zoom == 1 && $0.device.deviceType == .builtInWideAngleCamera }
+            // Run at the widest view, so the wider lenses' photos aren't cropped to the main
+            // camera's frame (`AllLenses.viewZoom`).
+            let widest = result.filter { $0.position == .back && $0.zoom == 1 }.map(\.relativeZoom).min() ?? 1
+            virtualLens = Lens(device: virtual, zoom: hasUltraWide ? AllLenses.viewZoom : AllLenses.mainZoom(hasUltraWide: false, switchOvers: switchOvers),
+                               focalLength: main?.focalLength ?? 26, relativeZoom: hasUltraWide ? widest : 1)
+            Diag.log(.session, "all lenses: \(virtual.localizedName) = \(virtual.constituentDevices.map(\.localizedName).joined(separator: " + ")), "
+                     + "switch-overs \(switchOvers.map { LensZoom.label($0) }.joined(separator: ", "))")
+        } else {
+            virtualLens = nil
+            Diag.log(.session, "all lenses: no multi-camera device")
+        }
+        let available = virtual != nil
+        DispatchQueue.main.async { self.allLensesAvailable = available }
+    }
+
+    /// The lens a reconfigure should open: the virtual device for the back camera while All
+    /// lenses at once is on, never the virtual device once it's off.
+    private func resolvedLens(_ lens: Lens?, for s: CameraSettings) -> Lens? {
+        var target = lens ?? initialLens(for: s)
+        if target?.device.isVirtualDevice == true && !s.allLenses { target = initialLens(for: s) }
+        if s.allLenses, target?.position == .back, let virtualLens { target = virtualLens }
+        return target
+    }
+
+    /// Each back camera's zoom relative to the main lens, by device type (for labelling).
+    private func constituentZooms() -> [AVCaptureDevice.DeviceType: CGFloat] {
+        var out: [AVCaptureDevice.DeviceType: CGFloat] = [:]
+        for lens in lensesCache where lens.position == .back && lens.zoom == 1 {
+            out[lens.device.deviceType] = lens.relativeZoom
+        }
+        return out
     }
 
     @ObservationIgnored private var lensesCache: [Lens] = []
@@ -429,10 +598,11 @@ final class CameraController: NSObject {
         let focus = (focusMode, lensPosition)
 
         sessionQueue.async {
-            guard let lens = lens ?? self.initialLens(for: s) else {
+            guard let lens = self.resolvedLens(lens, for: s) else {
                 self.endTransition()
                 return
             }
+            self.allLensesFailed = []
             self.session.beginConfiguration()
             self.session.automaticallyConfiguresCaptureDeviceForWideColor = false
 
@@ -490,14 +660,15 @@ final class CameraController: NSObject {
             self.applyExposure(mode: exposureState.0, iso: exposureState.1, shutter: exposureState.2, bias: exposureState.3)
             self.applyWhiteBalance(wb)
             self.applyFocus(mode: focus.0, lensPosition: focus.1)
-            self.installCameraControls(device: device, zoom: !s.zoomLocked)
+            self.installCameraControls(device: device, zoom: !s.zoomLocked && !device.isVirtualDevice)
 
             let caps = self.readCapabilities(device: device)
             // The main camera says whether this phone has ProRAW at all (an iPhone Pro).
             let isMainCamera = lens.position == .back && lens.device.deviceType == .builtInWideAngleCamera
             DispatchQueue.main.async {
                 self.currentLens = lens
-                if self.settings.lastLensID != lens.id {
+                // The virtual device is a mode, not a lens to come back to.
+                if !lens.device.isVirtualDevice, self.settings.lastLensID != lens.id {
                     self.settings.lastLensID = lens.id
                     self.settings.save()
                 }
@@ -542,6 +713,27 @@ final class CameraController: NSObject {
         if photoOutput.isAppleProRAWSupported {
             photoOutput.isAppleProRAWEnabled = Self.proRAWActive(s)
         }
+        // All lenses at once: one photo per constituent camera from a single request.
+        if device.isVirtualDevice {
+            // ProRAW can rule constituent delivery out (on the owner's 12 Pro the first try
+            // shot one 1× ProRAW: "i only see 1 photo and it's 1x proraw"). All lenses wins:
+            // ProRAW goes off for this mode, and each lens comes back as HEIF/JPEG instead.
+            if s.allLenses, !photoOutput.isVirtualDeviceConstituentPhotoDeliverySupported, photoOutput.isAppleProRAWEnabled {
+                photoOutput.isAppleProRAWEnabled = false
+                Diag.log(.session, "all lenses: constituent delivery needs ProRAW off: "
+                         + (photoOutput.isVirtualDeviceConstituentPhotoDeliverySupported ? "now supported" : "still not supported"))
+            }
+            if photoOutput.isVirtualDeviceConstituentPhotoDeliverySupported {
+                photoOutput.isVirtualDeviceConstituentPhotoDeliveryEnabled = s.allLenses
+            }
+            let raws = photoOutput.availableRawPhotoPixelFormatTypes
+            Diag.log(.session, "all lenses: constituent delivery \(photoOutput.isVirtualDeviceConstituentPhotoDeliverySupported ? "supported" : "NOT supported"), "
+                     + "RAW formats \(raws.map(RawExposureCheck.fourCC).joined(separator: ", ")) "
+                     + "(ProRAW \(photoOutput.isAppleProRAWSupported ? "yes" : "no"), Bayer \(raws.contains { AVCapturePhotoOutput.isBayerRAWPixelFormat($0) } ? "yes" : "no")), "
+                     + "max \(photoOutput.maxPhotoDimensions.width)×\(photoOutput.maxPhotoDimensions.height)")
+        } else if photoOutput.isVirtualDeviceConstituentPhotoDeliverySupported {
+            photoOutput.isVirtualDeviceConstituentPhotoDeliveryEnabled = false
+        }
         if photoOutput.isZeroShutterLagSupported { photoOutput.isZeroShutterLagEnabled = true }
         if photoOutput.isResponsiveCaptureSupported { photoOutput.isResponsiveCaptureEnabled = true }
         if photoOutput.isFastCapturePrioritizationSupported { photoOutput.isFastCapturePrioritizationEnabled = true }
@@ -582,6 +774,14 @@ final class CameraController: NSObject {
         let f = device.activeFormat
         c.isoRange = f.minISO...f.maxISO
         c.shutterRange = f.minExposureDuration.seconds...min(f.maxExposureDuration.seconds, 1.0)
+        // What multi-frame capture this lens offers (Stacked RAW uses brackets).
+        // With ProRAW on in the output (ProRAW mode, or Stacked RAW's comparison) the bracket
+        // limit and the RAW formats may differ: log both, so the device tells us.
+        let rawFormats = photoOutput.availableRawPhotoPixelFormatTypes.map(RawExposureCheck.fourCC).joined(separator: ", ")
+        Diag.log(.session, "brackets on \(device.localizedName): up to \(photoOutput.maxBracketedCapturePhotoCount) frames, "
+                 + "lens stabilization \(photoOutput.isLensStabilizationDuringBracketedCaptureSupported ? "yes" : "no"), "
+                 + "Bayer RAW \(c.bayer ? "yes" : "no"), ProRAW on output \(photoOutput.isAppleProRAWEnabled ? "yes" : "no"), "
+                 + "RAW formats [\(rawFormats)]")
         return c
     }
 
@@ -610,8 +810,10 @@ final class CameraController: NSObject {
     /// The live view is Apple's processed video, never the RAW. Where the photo comes from
     /// the RAW alone, a plainer feed (video HDR off, global instead of local tone mapping)
     /// lets the film's un-render track it more closely. Elsewhere Apple's defaults return.
+    /// `announce`: the switch was just flipped, so say on screen when this lens's format
+    /// can't do the main part (global tone mapping) and the view barely changes.
     /// sessionQueue only.
-    private func applyPlainLiveView(_ s: CameraSettings) {
+    private func applyPlainLiveView(_ s: CameraSettings, announce: Bool = false) {
         let plain = s.wantsPlainLiveView
         withLockedDevice { d in
             let format = d.activeFormat
@@ -619,9 +821,15 @@ final class CameraController: NSObject {
             if plain, format.isVideoHDRSupported, d.isVideoHDREnabled { d.isVideoHDREnabled = false }
             let global = plain && format.isGlobalToneMappingSupported
             if d.isGlobalToneMappingEnabled != global { d.isGlobalToneMappingEnabled = global }
-            if plain {
-                Diag.log(.session, "plain live view: video HDR \(format.isVideoHDRSupported ? "off" : "unsupported"), "
-                         + "global tone mapping \(format.isGlobalToneMappingSupported ? "on" : "unsupported")")
+            if plain || announce {
+                Diag.log(.session, "plain live view \(plain ? "on" : "off"): video HDR "
+                         + "\(format.isVideoHDRSupported ? (d.isVideoHDREnabled ? "on" : "off") : "unsupported"), "
+                         + "global tone mapping \(format.isGlobalToneMappingSupported ? (d.isGlobalToneMappingEnabled ? "on" : "off") : "unsupported")")
+            }
+            if plain && announce && !format.isGlobalToneMappingSupported {
+                DispatchQueue.main.async {
+                    self.toast = "This lens can't do a plain live view in photo mode: little will change"
+                }
             }
         }
     }
@@ -674,9 +882,11 @@ final class CameraController: NSObject {
 
     // MARK: - Capture look
 
-    /// ProRAW is switched on in the photo output only while it's what we'll capture.
+    /// ProRAW is switched on in the photo output while it's what we'll capture, and while
+    /// Stacked RAW also takes a ProRAW to compare (`CameraSettings.proRAWOnOutput`: why
+    /// the second is safe). It's never off while `shootsProRAW`.
     static func proRAWActive(_ s: CameraSettings) -> Bool {
-        s.shootsProRAW
+        s.proRAWOnOutput
     }
 
     /// The look new shots start with. Every shot keeps its RAW, so the look stays editable.
@@ -716,7 +926,7 @@ final class CameraController: NSObject {
 
     /// Continuous pinch zoom on the current physical lens.
     func setZoom(_ factor: CGFloat) {
-        guard !settings.zoomLocked else { return }
+        guard !settings.zoomLocked, !allLensesActive else { return }
         zoomFactor = factor
         sessionQueue.async {
             self.withLockedDevice { d in
@@ -727,8 +937,13 @@ final class CameraController: NSObject {
 
     var zoomRange: ClosedRange<CGFloat> { 1...10 }
 
+    /// The back camera is running as all lenses at once.
+    var allLensesActive: Bool { currentLens?.device.isVirtualDevice == true }
+
     /// Back to 1× when Bayer RAW turns on.
     private func enforceZoomLock() {
+        // The virtual device's 1.0 is the ultra wide: its zoom stays on the main camera.
+        guard !allLensesActive else { return }
         if let lens = currentLens, lens.zoom != 1, let base = baseLens(of: lens) {
             select(lens: base)   // same glass: ramps the crop back to 1×
             return
@@ -894,15 +1109,79 @@ final class CameraController: NSObject {
             switch mode {
             case .auto:
                 if d.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) { d.whiteBalanceMode = .continuousAutoWhiteBalance }
-            case .kelvin(let k):
+            case .kelvin, .picked:
                 guard d.isLockingWhiteBalanceWithCustomDeviceGainsSupported else { return }
-                let tt = AVCaptureDevice.WhiteBalanceTemperatureAndTintValues(temperature: k, tint: 0)
+                var tint: Float = 0
+                if case .picked(_, let t) = mode { tint = t }
+                let tt = AVCaptureDevice.WhiteBalanceTemperatureAndTintValues(temperature: mode.kelvin ?? 5500, tint: tint)
                 var g = d.deviceWhiteBalanceGains(for: tt)
                 let maxGain = d.maxWhiteBalanceGain
                 g.redGain = max(1, min(g.redGain, maxGain))
                 g.greenGain = max(1, min(g.greenGain, maxGain))
                 g.blueGain = max(1, min(g.blueGain, maxGain))
                 d.setWhiteBalanceModeLocked(with: g, completionHandler: nil)
+            }
+        }
+    }
+
+    /// The eyedropper: makes what's under `point` (a share of the viewfinder, 0…1 from the
+    /// top left) neutral by correcting today's gains (`WhiteBalancePick`), then checks the
+    /// live frame once it has settled and refines up to twice.
+    func pickWhiteBalance(at point: CGPoint) {
+        pickingWhiteBalance = false
+        guard settings.wbEyedropper else { return }
+        guard supportsCustomWB else { toast = "This lens can't set white balance"; return }
+        refineWhiteBalance(at: point, pass: 0)
+    }
+
+    private func refineWhiteBalance(at point: CGPoint, pass: Int) {
+        renderer.sampleClean(at: point) { [weak self] rgb in
+            guard let self else { return }
+            guard let rgb else {
+                DispatchQueue.main.async { self.toast = "No picture to pick from" }
+                return
+            }
+            let (r, g, b) = (rgb.x, rgb.y, rgb.z)
+            if pass == 0, let problem = WhiteBalancePick.problem(r: r, g: g, b: b) {
+                DispatchQueue.main.async {
+                    self.toast = problem == .blown ? "That's too bright — pick a lit grey or white, not a highlight"
+                                                   : "That's too dark — pick a lit grey or white"
+                    self.haptic(.rigid)
+                }
+                return
+            }
+            let residual = WhiteBalancePick.residual(r: r, g: g, b: b)
+            Diag.log(.capture, String(format: "white balance pick pass %d: sample r %.4f g %.4f b %.4f, off neutral %.1f%%",
+                                      pass, r, g, b, residual * 100))
+            if pass > 0 && residual < WhiteBalancePick.tolerance { return }
+            self.sessionQueue.async {
+                self.withLockedDevice { d in
+                    guard d.isLockingWhiteBalanceWithCustomDeviceGainsSupported else { return }
+                    let now = d.deviceWhiteBalanceGains
+                    let c = WhiteBalancePick.corrected(.init(red: now.redGain, green: now.greenGain, blue: now.blueGain),
+                                                       r: r, g: g, b: b, maxGain: d.maxWhiteBalanceGain)
+                    let gains = AVCaptureDevice.WhiteBalanceGains(redGain: c.red, greenGain: c.green, blueGain: c.blue)
+                    let tt = d.temperatureAndTintValues(for: gains)
+                    d.setWhiteBalanceModeLocked(with: gains, completionHandler: nil)
+                    let kelvin = (min(max(tt.temperature, 2000), 12000) / 50).rounded() * 50
+                    Diag.log(.capture, String(format: "white balance picked: %.0f K, tint %+.1f (gains R %.3f G %.3f B %.3f)",
+                                              tt.temperature, tt.tint, c.red, c.green, c.blue))
+                    DispatchQueue.main.async {
+                        self.whiteBalance = .picked(kelvin: kelvin, tint: tt.tint)
+                        self.measuredKelvin = kelvin
+                        if pass == 0 {
+                            self.haptic(.medium)
+                            self.toast = String(format: "White balance %.0f K, tint %+.0f", kelvin, tt.tint)
+                        }
+                    }
+                }
+                // Let the gains reach the video, then check the same spot again.
+                if pass < 2 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                        guard case .picked = self.whiteBalance else { return }
+                        self.refineWhiteBalance(at: point, pass: pass + 1)
+                    }
+                }
             }
         }
     }
@@ -1069,6 +1348,15 @@ final class CameraController: NSObject {
 
     private func capturePhoto(burst: Bool = false) {
         let s = settings
+        // One stack at a time: each holds a few hundred MB until it's merged.
+        let stacking = s.rawStack && !burst
+        if stacking {
+            guard !stackBusy else {
+                toast = "Still merging the last stack"
+                return
+            }
+            stackBusy = true
+        }
         capturesInFlight += 1
         haptic(burst ? .soft : .medium)
         let coordinator = rotationCoordinator?.videoRotationAngleForHorizonLevelCapture
@@ -1077,36 +1365,68 @@ final class CameraController: NSObject {
         Diag.log(.capture, "orientation at the shutter: capture rotation \(Int(rotation))° (90 = portrait, 0/180 = landscape); "
                  + "coordinator \(coordinator.map { "\(Int($0))°" } ?? "none"), held \(MotionManager.name(heldOrientation))")
         let place = s.saveLocation ? location.snapshot() : nil
+        if s.exposureWarnings {
+            Diag.log(.capture, String(format: "live exposure at the shutter: %.1f%% blown, %.0f%% crushed (video)",
+                                      liveExposure.clipped * 100, liveExposure.crushed * 100))
+        }
         let look = s.startingGrade
         let lookID = s.activeLook
-        let saveHandler: @Sendable (CapturedPhoto) async throws -> UUID
-        if let custom = onSavePhoto {
-            saveHandler = custom
-        } else {
-            #if !APP_EXTENSION
-            saveHandler = { photo in
-                let shot = try await ShotStore.shared.add(
-                    original: photo.original, fileExtension: photo.fileExtension, kind: photo.kind,
-                    capturePreview: photo.capturePreview, recipe: photo.recipe, captured: photo.captured)
-                return shot.id
-            }
-            #else
-            saveHandler = { _ in throw NSError(domain: "PointAndShoot", code: 1, userInfo: [NSLocalizedDescriptionKey: "No save destination configured"]) }
-            #endif
+        let saveHandler = resolvedSaveHandler()
+        // Protect highlights: the stops this stack goes under (Auto reads the live view).
+        let protect = stacking ? HighlightProtect.stops(setting: s.rawStackProtect, blown: liveExposure.clipped) : 0
+        if stacking {
+            Diag.log(.capture, String(format: "protect highlights: %@ → %d stops (live view %.2f%% blown)",
+                                      HighlightProtect.label(s.rawStackProtect), protect, liveExposure.clipped * 100))
         }
         sessionQueue.async {
             guard let device = self.device, self.session.outputs.contains(self.photoOutput) else {
-                DispatchQueue.main.async { self.captureFinished() }
+                DispatchQueue.main.async {
+                    if stacking { self.stackBusy = false }
+                    self.captureFinished()
+                }
                 return
             }
             if let connection = self.photoOutput.connection(with: .video), connection.isVideoRotationAngleSupported(rotation) {
                 connection.videoRotationAngle = rotation
             }
-            let (avSettings, basePlan) = self.makePhotoSettings(s, device: device, burst: burst)
-            var plan = basePlan
+            if !burst, s.allLenses, device.isVirtualDevice, self.photoOutput.isVirtualDeviceConstituentPhotoDeliveryEnabled {
+                var plan = PhotoPlan()
+                plan.location = place
+                plan.look = look
+                if self.captureAllLenses(plan: plan, settings: s, device: device, stacking: stacking) { return }
+            } else if !burst, s.allLenses, device.isVirtualDevice {
+                // Say so instead of quietly taking one photo.
+                Diag.error(.capture, "all lenses: constituent delivery is off (supported "
+                           + "\(self.photoOutput.isVirtualDeviceConstituentPhotoDeliverySupported), ProRAW "
+                           + "\(self.photoOutput.isAppleProRAWEnabled)); one ordinary photo")
+                DispatchQueue.main.async { self.toast = "This iPhone can't shoot all lenses at once here: one photo" }
+            }
+            var (avSettings, plan) = self.makePhotoSettings(s, device: device, burst: burst, protect: protect)
             plan.location = place
             plan.look = look
             plan.captureLookID = lookID
+            if plan.stackFrames > 0 {
+                // The ProRAW to compare, built first so a refused stack can still save it.
+                let comparison = plan.compareProRAW ? self.makeComparisonSettings(s, device: device) : nil
+                if plan.compareProRAW && comparison == nil {
+                    Diag.error(.capture, "stack compare: no ProRAW format on the output; stacking without it")
+                }
+                if self.captureStack(plan: plan, settings: s, device: device, template: avSettings,
+                                     comparison: comparison) { return }
+                plan.stackFrames = 0
+                plan.compareProRAW = false
+                if let comparison {
+                    // The brackets were refused with ProRAW on in the output: the ProRAW is
+                    // still the moment, so it's the shot.
+                    Diag.error(.capture, "stack: couldn't run with ProRAW on in the output; saving the ProRAW only")
+                    avSettings = comparison
+                    plan.rawKind = .proRAW
+                    plan.fallbackNote = "Stacking couldn't run with ProRAW on: saved the ProRAW only"
+                } else {
+                    // The brackets were refused: one ordinary frame instead (already planned).
+                    plan.fallbackNote = "Couldn't stack on this lens: one frame"
+                }
+            }
             let id = avSettings.uniqueID
             let processor = PhotoCaptureProcessor(
                 plan: plan,
@@ -1140,6 +1460,7 @@ final class CameraController: NSObject {
                             self.lastThumbnail = nil
                             self.lastSavedShotID = nil
                         }
+                        if stacking { self.stackBusy = false }
                         self.captureFinished()
                         if let message { self.toast = message }
                     }
@@ -1147,6 +1468,300 @@ final class CameraController: NSObject {
             self.inFlight[id] = processor
             self.photoOutput.capturePhoto(with: avSettings, delegate: processor)
         }
+    }
+
+    // MARK: - All lenses at once
+
+    /// One request, one photo from each back camera (constituent photo delivery), in the
+    /// best format that hasn't failed since the last reconfigure: ProRAW, then HEIF/JPEG.
+    /// Returns false, having fired nothing, if every format is refused, so the caller takes
+    /// an ordinary shot on the virtual device. Session queue.
+    private func captureAllLenses(plan: PhotoPlan, settings s: CameraSettings, device: AVCaptureDevice,
+                                  stacking: Bool) -> Bool {
+        let proRAWType = photoOutput.availableRawPhotoPixelFormatTypes.first { AVCapturePhotoOutput.isAppleProRAWPixelFormat($0) }
+        let hevc = photoOutput.availablePhotoCodecTypes.contains(.hevc)
+        let formats = AllLenses.formats(proRAW: proRAWType != nil && photoOutput.isAppleProRAWEnabled, hevc: hevc,
+                                        failed: allLensesFailed)
+        let constituents = device.constituentDevices
+        let zooms = constituentZooms()
+        Diag.log(.capture, Self.exposureReport(device))
+        for format in formats {
+            let photoSettings: AVCapturePhotoSettings
+            switch format {
+            case .proRAW:
+                guard let proRAWType else { continue }
+                photoSettings = AVCapturePhotoSettings(rawPixelFormatType: proRAWType)
+            case .heif:
+                photoSettings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.hevc])
+            case .jpeg:
+                photoSettings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
+            }
+            let processor = AllLensesCaptureProcessor(
+                plan: plan, format: format, zooms: zooms,
+                willCapture: { [weak self] in self?.shutterBlink += 1 },
+                thumbnail: { [weak self] image in
+                    self?.lastThumbnail = image
+                    self?.lastThumbnailDate = Date()
+                },
+                completion: { [weak self] message, ids, mainID, formatFailed in
+                    guard let self else { return }
+                    let id = photoSettings.uniqueID
+                    self.sessionQueue.async {
+                        self.inFlightAllLenses[id] = nil
+                        if formatFailed { self.allLensesFailed.insert(format) }
+                    }
+                    Diag.log(.save, "all lenses: saved \(ids.count)\(message.map { " · " + $0 } ?? "")")
+                    DispatchQueue.main.async {
+                        if let mainID {
+                            // The main lens's shot is the one the thumbnail opens.
+                            self.lastSavedShotID = mainID
+                            #if !APP_EXTENSION
+                            if s.autoExport {
+                                Task { @MainActor in
+                                    for id in ids { await ShotExporter.autoExport(id, store: ShotStore.shared, options: .init(s)) }
+                                }
+                            }
+                            #endif
+                        } else {
+                            self.lastThumbnail = nil
+                            self.lastSavedShotID = nil
+                        }
+                        if stacking { self.stackBusy = false }
+                        self.captureFinished()
+                        if let message { self.toast = formatFailed ? message + "; next shot tries another format" : message }
+                    }
+                })
+            let refused = PSCatchException {
+                photoSettings.virtualDeviceConstituentPhotoDeliveryEnabledDevices = constituents
+                let wanted = AVCapturePhotoOutput.QualityPrioritization.balanced
+                let most = self.photoOutput.maxPhotoQualityPrioritization
+                photoSettings.photoQualityPrioritization = wanted.rawValue <= most.rawValue ? wanted : most
+                if #available(iOS 18.0, *), self.photoOutput.isShutterSoundSuppressionSupported {
+                    photoSettings.isShutterSoundSuppressionEnabled = !s.shutterSound
+                }
+                if let preview = photoSettings.availablePreviewPhotoPixelFormatTypes.first {
+                    photoSettings.previewPhotoFormat = [
+                        kCVPixelBufferPixelFormatTypeKey as String: preview,
+                        kCVPixelBufferWidthKey as String: 1440,
+                        kCVPixelBufferHeightKey as String: 1440,
+                    ]
+                }
+                self.inFlightAllLenses[photoSettings.uniqueID] = processor
+                self.photoOutput.capturePhoto(with: photoSettings, delegate: processor)
+            }
+            if let refused {
+                inFlightAllLenses[photoSettings.uniqueID] = nil
+                allLensesFailed.insert(format)
+                Diag.error(.capture, "all lenses: \(format.label) refused (\(refused.name.rawValue): \(refused.reason ?? "no reason"))")
+                continue
+            }
+            Diag.log(.capture, "all lenses: \(constituents.count) lenses as \(format.label)")
+            return true
+        }
+        Diag.error(.capture, "all lenses: every format refused; one ordinary photo")
+        return false
+    }
+
+    // MARK: - Stacked RAW
+
+    /// Fires a stacked capture: `plan.stackFrames` Bayer RAW frames at the exposure the
+    /// camera has right now, in manual-exposure brackets fired back to back, merged into one
+    /// DNG (`StackCaptureProcessor`). Returns false, having fired nothing, if AVFoundation
+    /// refuses the brackets (an Objective-C exception, caught), so the caller can take an
+    /// ordinary shot. Session queue.
+    ///
+    /// With `comparison` (Stacked RAW's "Also shoot ProRAW to compare"), one ordinary ProRAW
+    /// is queued right behind the last bracket, so the stack's frames stay back to back and
+    /// the ProRAW follows as closely as the camera allows. If AVFoundation refuses it there,
+    /// or the stack ends early, it's fired once the stack's frames are in. It's saved as its
+    /// own shot (`Shot.compareOf` = the stack's id), never the thumbnail's.
+    private func captureStack(plan: PhotoPlan, settings s: CameraSettings, device: AVCaptureDevice,
+                              template: AVCapturePhotoSettings, comparison: AVCapturePhotoSettings? = nil) -> Bool {
+        let limit = photoOutput.maxBracketedCapturePhotoCount
+        let sizes = RawStackFrames.brackets(frames: plan.stackFrames, max: limit)
+        guard let rawType = photoOutput.availableRawPhotoPixelFormatTypes.first(where: { AVCapturePhotoOutput.isBayerRAWPixelFormat($0) }),
+              !sizes.isEmpty else { return false }
+        // Every frame at the same exposure: what the camera (auto or manual) has now, less
+        // Protect highlights' stops (shutter first, then ISO; the DNG's baseline pays it back).
+        var plan = plan
+        let meteredSeconds = device.exposureDuration.seconds
+        let meteredISO = Double(device.iso)
+        let format = device.activeFormat
+        let shot = HighlightProtect.split(duration: meteredSeconds, iso: meteredISO, stops: Double(plan.protectStops),
+                                          minDuration: format.minExposureDuration.seconds, minISO: Double(format.minISO))
+        plan.underexposure = shot.achieved
+        let duration = plan.protectStops > 0
+            ? CMTime(seconds: shot.duration, preferredTimescale: 1_000_000_000) : device.exposureDuration
+        let iso = plan.protectStops > 0 ? Float(shot.iso) : device.iso
+        if plan.protectStops > 0 {
+            Diag.log(.capture, String(format: "stack: protect highlights %d stops: metered 1/%.0f s ISO %.0f → shot 1/%.0f s ISO %.0f (−%.2f EV)",
+                                      plan.protectStops, meteredSeconds > 0 ? 1 / meteredSeconds : 0, meteredISO,
+                                      shot.duration > 0 ? 1 / shot.duration : 0, shot.iso, shot.achieved))
+        }
+        Diag.log(.capture, String(format: "stack: %d frames in brackets %@ (limit %d) at 1/%.0f s, ISO %.0f; ProRAW on output %@, compare %@",
+                                  plan.stackFrames, sizes.map(String.init).joined(separator: "+"), limit,
+                                  duration.seconds > 0 ? 1 / duration.seconds : 0, iso,
+                                  photoOutput.isAppleProRAWEnabled ? "yes" : "no", comparison == nil ? "no" : "yes"))
+        var requests: [AVCapturePhotoSettings] = []
+        let built = PSCatchException {
+            for (k, n) in sizes.enumerated() {
+                let frames = (0..<n).map { _ in
+                    AVCaptureManualExposureBracketedStillImageSettings.manualExposureSettings(exposureDuration: duration, iso: iso)
+                }
+                let b = AVCapturePhotoBracketSettings(rawPixelFormatType: rawType, processedFormat: nil, bracketedSettings: frames)
+                b.photoQualityPrioritization = .speed
+                b.maxPhotoDimensions = template.maxPhotoDimensions
+                if self.photoOutput.isLensStabilizationDuringBracketedCaptureSupported { b.isLensStabilizationEnabled = true }
+                if #available(iOS 18.0, *), self.photoOutput.isShutterSoundSuppressionSupported {
+                    b.isShutterSoundSuppressionEnabled = template.isShutterSoundSuppressionEnabled
+                }
+                // The first bracket's first frame carries the quick preview (thumbnail).
+                if k == 0, let preview = template.previewPhotoFormat { b.previewPhotoFormat = preview }
+                requests.append(b)
+            }
+        }
+        if let built {
+            Diag.error(.capture, "stack: brackets refused (\(built.name.rawValue): \(built.reason ?? "no reason"))")
+            return false
+        }
+
+        var firstFired = false
+        var refusedFirst = false
+        // The comparison ProRAW (session queue): fired once, at most two tries.
+        var comparisonFired = false
+        var comparisonTries = 0
+        let clock = StackCompareClock()
+        let fireComparison: (_ when: String) -> Bool = { [weak self] when in
+            guard let self, let comparison else { return true }
+            if comparisonFired { return true }
+            // A settings object is used once: a retry gets a fresh copy.
+            comparisonTries += 1
+            let request = comparisonTries == 1 ? comparison : AVCapturePhotoSettings(from: comparison)
+            var cplan = plan
+            cplan.rawKind = .proRAW
+            cplan.stackFrames = 0
+            cplan.compareProRAW = false
+            cplan.fallbackNote = nil
+            cplan.shotID = UUID()
+            cplan.compareOf = plan.shotID
+            // Older than the stack (stored once merged), so the stack is the newest shot and
+            // the comparison sits right before it in the viewer.
+            cplan.captured = Date()
+            let id = request.uniqueID
+            let stackID = plan.shotID
+            let processor = PhotoCaptureProcessor(
+                plan: cplan,
+                savePhoto: self.resolvedSaveHandler(),
+                willCapture: {},
+                thumbnail: { _ in },
+                completion: { [weak self] message, shotID in
+                    if let shotID {
+                        Diag.log(.save, "saved ProRAW \(shotID.uuidString.prefix(8)) to compare with stack \(stackID.uuidString.prefix(8))")
+                    } else {
+                        Diag.error(.save, "ProRAW to compare not saved: \(message ?? "no reason")")
+                    }
+                    guard let self else { return }
+                    self.sessionQueue.async { self.inFlight[id] = nil }
+                    DispatchQueue.main.async {
+                        #if !APP_EXTENSION
+                        if let shotID, s.autoExport {
+                            Task { @MainActor in
+                                await ShotExporter.autoExport(shotID, store: ShotStore.shared, options: .init(s))
+                            }
+                        }
+                        #endif
+                        self.captureFinished()
+                        if shotID == nil, let message { self.toast = "ProRAW to compare: \(message)" }
+                    }
+                })
+            processor.onPhoto = { photo in Diag.log(.capture, clock.comparison(photo.timestamp)) }
+            self.inFlight[id] = processor
+            if let e = PSCatchException({ self.photoOutput.capturePhoto(with: request, delegate: processor) }) {
+                self.inFlight[id] = nil
+                Diag.error(.capture, "stack compare: ProRAW refused \(when) (\(e.name.rawValue): \(e.reason ?? "no reason"))")
+                return false
+            }
+            comparisonFired = true
+            Diag.log(.capture, "stack compare: ProRAW queued \(when)")
+            return true
+        }
+        let processor = StackCaptureProcessor(
+            plan: plan, frames: plan.stackFrames, requests: requests,
+            fire: { [weak self] request, last, processor in
+                guard let self else { return }
+                // On the session queue already for the first; the rest come from the delegate.
+                let shoot = {
+                    if let e = PSCatchException({ self.photoOutput.capturePhoto(with: request, delegate: processor) }) {
+                        Diag.error(.capture, "stack: bracket refused (\(e.name.rawValue): \(e.reason ?? "no reason"))")
+                        if !firstFired { refusedFirst = true } else { processor.bracketRefused() }
+                    } else if last {
+                        // Right behind the last bracket; if refused, retried once the frames are in.
+                        _ = fireComparison("behind the last bracket")
+                    }
+                    firstFired = true
+                }
+                if firstFired { self.sessionQueue.async(execute: shoot) } else { shoot() }
+            },
+            willCapture: { [weak self] in self?.shutterBlink += 1 },
+            thumbnail: { [weak self] image in
+                self?.lastThumbnail = image
+                self?.lastThumbnailDate = Date()
+            },
+            framesDone: { [weak self] received in
+                Diag.log(.capture, "stack: camera free after \(received) frames; merging")
+                guard let self, comparison != nil else { return }
+                self.sessionQueue.async {
+                    // Not queued yet (refused behind the brackets, or the stack ended early).
+                    if fireComparison("after the stack's frames") { return }
+                    DispatchQueue.main.async {
+                        self.captureFinished()
+                        self.toast = "Couldn't take the ProRAW to compare"
+                    }
+                }
+            },
+            completion: { [weak self] message, shotID in
+                guard let self else { return }
+                if let shotID {
+                    Diag.log(.save, "saved stack \(shotID.uuidString.prefix(8))\(message.map { " · " + $0 } ?? "")")
+                } else {
+                    Diag.error(.save, "stack not saved: \(message ?? "no reason")")
+                }
+                DispatchQueue.main.async {
+                    self.stackBusy = false
+                    if let shotID {
+                        self.lastSavedShotID = shotID
+                        #if !APP_EXTENSION
+                        if s.autoExport {
+                            Task { @MainActor in
+                                await ShotExporter.autoExport(shotID, store: ShotStore.shared, options: .init(s))
+                            }
+                        }
+                        #endif
+                    } else {
+                        self.lastThumbnail = nil
+                        self.lastSavedShotID = nil
+                    }
+                    self.captureFinished()
+                    if let message { self.toast = message }
+                }
+            })
+        processor.onRelease = { [weak self] p in
+            self?.sessionQueue.async { self?.stacksInFlight[ObjectIdentifier(p)] = nil }
+        }
+        processor.onFrame = { photo in clock.frame(photo.timestamp) }
+        stacksInFlight[ObjectIdentifier(processor)] = processor
+        processor.start()
+        if refusedFirst {
+            stacksInFlight[ObjectIdentifier(processor)] = nil
+            return false
+        }
+        // The comparison is part of this press: the session waits for it too.
+        if comparison != nil { DispatchQueue.main.async { self.capturesInFlight += 1 } }
+        DispatchQueue.main.async {
+            let protect = plan.underexposure > 0 ? ", " + HighlightProtect.badge(plan.underexposure) : ""
+            self.toast = "Hold still: \(plan.stackFrames) frames\(protect)\(comparison != nil ? " + ProRAW" : "")"
+        }
+        return true
     }
 
     /// The camera's exposure at the shutter, for brightness reports: what it was set to,
@@ -1167,7 +1782,7 @@ final class CameraController: NSObject {
     }
 
     private func makePhotoSettings(_ s: CameraSettings, device: AVCaptureDevice,
-                                   burst: Bool = false) -> (AVCapturePhotoSettings, PhotoPlan) {
+                                   burst: Bool = false, protect: Int = 0) -> (AVCapturePhotoSettings, PhotoPlan) {
         // The decisions live in PhotoPlanner (pure, unit-tested); this applies them.
         let rawTypes = photoOutput.availableRawPhotoPixelFormatTypes
         let bayerType = rawTypes.first { AVCapturePhotoOutput.isBayerRAWPixelFormat($0) }
@@ -1177,10 +1792,11 @@ final class CameraController: NSObject {
             proRAW: proRAWType != nil,
             hevc: photoOutput.availablePhotoCodecTypes.contains(.hevc),
             flash: device.hasFlash && photoOutput.supportedFlashModes.contains(s.flash.avMode),
-            zoomed: device.videoZoomFactor > 1.001)
-        let d = PhotoPlanner.decide(s, burst: burst, caps: caps)
+            zoomed: device.videoZoomFactor > 1.001,
+            bracketMax: photoOutput.maxBracketedCapturePhotoCount)
+        let d = PhotoPlanner.decide(s, burst: burst, caps: caps, protect: protect)
         Diag.log(.capture, Self.exposureReport(device))
-        Diag.log(.capture, "shot: look \(s.activeLook ?? "-") raw \(d.raw) burst \(burst) zoomed \(caps.zoomed) lens \(device.localizedName)\(d.fallbackNote.map { " · " + $0 } ?? "")")
+        Diag.log(.capture, "shot: look \(s.activeLook ?? "-") raw \(d.raw)\(d.stackFrames > 0 ? " stack \(d.stackFrames)" : "") burst \(burst) zoomed \(caps.zoomed) lens \(device.localizedName)\(d.fallbackNote.map { " · " + $0 } ?? "")")
 
         let processedFormat: [String: Any] = [AVVideoCodecKey: d.heif ? AVVideoCodecType.hevc : .jpeg]
         let rawType: OSType? = switch d.raw {
@@ -1191,6 +1807,9 @@ final class CameraController: NSObject {
 
         var plan = PhotoPlan()
         plan.fallbackNote = d.fallbackNote
+        plan.stackFrames = d.stackFrames
+        plan.compareProRAW = d.compareProRAW
+        plan.protectStops = d.protectStops
         plan.heif = d.heif
         let photoSettings: AVCapturePhotoSettings
         if let rawType {
@@ -1201,7 +1820,27 @@ final class CameraController: NSObject {
             plan.rawKind = nil
             photoSettings = AVCapturePhotoSettings(format: processedFormat)
         }
+        apply(d, to: photoSettings, settings: s, device: device)
+        return (photoSettings, plan)
+    }
 
+    /// Stacked RAW's comparison: an ordinary ProRAW request (`PhotoPlanner.comparison`), or
+    /// nil if the output offers no ProRAW format right now. Session queue.
+    private func makeComparisonSettings(_ s: CameraSettings, device: AVCaptureDevice) -> AVCapturePhotoSettings? {
+        guard let proRAWType = photoOutput.availableRawPhotoPixelFormatTypes.first(where: { AVCapturePhotoOutput.isAppleProRAWPixelFormat($0) })
+        else { return nil }
+        var caps = PhotoPlanner.Capabilities()
+        caps.hevc = photoOutput.availablePhotoCodecTypes.contains(.hevc)
+        let d = PhotoPlanner.comparison(s, caps: caps)
+        let photoSettings = AVCapturePhotoSettings(rawPixelFormatType: proRAWType)
+        apply(d, to: photoSettings, settings: s, device: device)
+        return photoSettings
+    }
+
+    /// The planner's decision on one request: prioritization, shutter sound, flash,
+    /// dimensions and the quick preview.
+    private func apply(_ d: PhotoDecision, to photoSettings: AVCapturePhotoSettings,
+                       settings s: CameraSettings, device: AVCaptureDevice) {
         let wanted = d.prioritization
         photoSettings.photoQualityPrioritization =
             wanted.rawValue <= photoOutput.maxPhotoQualityPrioritization.rawValue ? wanted : photoOutput.maxPhotoQualityPrioritization
@@ -1232,7 +1871,6 @@ final class CameraController: NSObject {
                 kCVPixelBufferHeightKey as String: 1440,
             ]
         }
-        return (photoSettings, plan)
     }
 
     // MARK: - Tap conversion
@@ -1249,6 +1887,23 @@ final class CameraController: NSObject {
         let u = min(max((p.x - origin.x) / shown.width, 0), 1)
         let v = min(max((p.y - origin.y) / shown.height, 0), 1)
         return currentLens?.position == .front ? CGPoint(x: v, y: u) : CGPoint(x: v, y: 1 - u)
+    }
+
+    private func resolvedSaveHandler() -> @Sendable (CapturedPhoto) async throws -> UUID {
+        if let custom = onSavePhoto { return custom }
+        #if !APP_EXTENSION
+        return { photo in
+            let shot = try await ShotStore.shared.add(
+                original: photo.original, fileExtension: photo.fileExtension, kind: photo.kind,
+                capturePreview: photo.capturePreview, recipe: photo.recipe,
+                captured: photo.captured, id: photo.id,
+                exposureCheck: photo.exposureCheck, compareOf: photo.compareOf)
+            return shot.id
+        }
+        #else
+        return { _ in throw NSError(domain: "PointAndShoot", code: 1,
+                                    userInfo: [NSLocalizedDescriptionKey: "No save destination configured"]) }
+        #endif
     }
 
     // MARK: - Haptics

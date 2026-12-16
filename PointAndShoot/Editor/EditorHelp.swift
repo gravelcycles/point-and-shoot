@@ -41,18 +41,29 @@ enum EditorHelp {
         "curveLights": Entry(text: "Tone curve, the upper midtones (around 60%): skin, bright walls, daylight foliage."),
         "curveDarks": Entry(text: "Tone curve, the lower midtones (around 40%): shaded faces, interiors."),
         "curveShadows": Entry(text: "Tone curve, the darkest quarter (around 15%), just above black."),
+        "toneCurve": Entry(text: "Lightroom-style point curve for RGB and Red, Green and Blue channels over a live clipping histogram. Tap the curve to add a point, drag any point to adjust, and tap an existing point to remove it (or reset a moved endpoint). Switch to the slider icon for the four parametric regions."),
+        "peopleExposure": Entry(
+            text: "Brightens or darkens the people in the photo, in stops (±2): the whole person, clothes and hair too, faces a touch more, with a little extra colour as they lift. It keeps the darkest parts deep and the brightest from clipping; the background and sky stay put.",
+            film: "Gives the people more or less light before the film sees it, in stops (±2): the whole person, faces a touch more, with a little extra colour as they lift. It keeps the darkest parts deep, and the film prints the rest with its own curve and colour, so they look as if they caught more light; the background and sky stay put."),
+        "foregroundExposure": Entry(
+            text: "Brightens or darkens everything that isn't sky, in stops (±2), with a soft edge along the horizon and a little extra colour as it lifts. It keeps the darkest parts deep. People count as foreground even where they stand against the sky.",
+            film: "Gives everything that isn't sky more or less light before the film sees it, in stops (±2), with a little extra colour as it lifts, like a graduated filter on the ground instead of the sky. It keeps the darkest parts deep; people count as foreground even against the sky."),
         "skyExposure": Entry(
             text: "Darkens or brightens only the sky, in stops (±2). The sky is found by colour (bright, blue or grey, not skin or leaves) and position (the top of the frame), with soft edges.",
             film: "Gives just the sky more or less light before the film sees it, like a graduated ND filter (±2 stops). Going down brings back the colour and clouds of a sky that prints white, because the RAW is developed with extra headroom. The sky is found by colour and position, with soft edges."),
         "skySaturation": Entry(text: "More or less colour in the sky only: deepen a blue sky, or take the colour out of a hazy one."),
         "highlightRecovery": Entry(text: "Brings back skies and other bright areas that print as plain white. The RAW is developed with extra headroom, then everything brighter than about a stop over mid-grey is compressed: at 100 a sky 4 stops over prints about where a 2-stop one did, clouds and all. Shadows and midtones stay put."),
-        "rawLTM": Entry(text: "How much of Apple's local tone mapping the RAW develop uses: the iPhone camera's trick of lifting shade and holding skies. 0 is a flat, honest develop; more looks more like the Camera app."),
-        "rawBoost": Entry(text: "How much of Apple's base tone curve the RAW develop applies: more is contrastier and brighter in the midtones, less is flatter and more neutral."),
+        "rawBlack": Entry(text: "Sets where black sits in the RAW itself, before colour: higher sends the darkest tones to black, which deepens and warms the shadows and makes colours richer. Around 50 gives the look of the first Protect-highlights stacks. A darker scene is affected more."),
         // Looks (under the looks strip)
-        "localTone": Entry(
-            text: "Dodges and burns: shaded areas come up and bright ones come down, region by region, while fine detail and texture stay. Like the iPhone's own processing (faces out of shade, skies holding their clouds), but you set how much. Stays as you try other looks.",
-            film: "Dodges and burns the light before the film sees it, like a printer holding back the shade and burning in the sky, so it still prints like film. At 100 an area 3 stops darker than the average comes up about 1.8 stops; high values can leave a soft glow along hard edges. Stays as you try other looks."),
-        "appleTone": Entry(text: "Prints Apple's own rendering of the RAW instead of its plain light, the way the viewfinder shows the film look: shade lifted, skies held, the viewfinder's brightness. Tone → RAW then sets how much of Apple's rendering is used. Stays as you try other looks."),
+        "appleTone": Entry(
+            text: "How much of the iPhone's own local tone mapping the RAW is developed with: shade lifted, skies and windows held, like the Camera app. 0 is the RAW's plain, even develop; the mark is the camera's own amount. Stays as you try other looks.",
+            film: "Borrows just the iPhone's local tone mapping, region by region, before the film sees the light: faces come up out of shade and skies hold, as the viewfinder shows them, while the film keeps its own curve and colour. 0 is the plain develop, 100 Apple's full amount. Stays as you try other looks."),
+        "appleToneOn": Entry(
+            text: "Develops the RAW with the iPhone's own local tone mapping, as the Camera app does: shade lifted, skies and windows held. Off is the RAW's plain, even develop. Stays as you try other looks.",
+            film: "Prints the iPhone's own rendering of the RAW through the film, as the viewfinder shows it: faces lifted out of shade, skies held. Off is the plain develop. Stays as you try other looks."),
+        "appleToneAmount": Entry(
+            text: "How much of the iPhone's local tone mapping, while Apple Tone is on. The mark is the camera's own amount; 0 is the same as Apple Tone off.",
+            film: "How much of Apple Tone: 0 is the photo with Apple Tone off, 100 (the mark) Apple's rendering through the film, and anything between a mix of the two."),
         // Color
         "warmth": Entry(
             text: "White balance, blue (−) to amber (+). On a RAW it changes the develop's colour temperature (about 40 K a step), the same as setting white balance in camera.",
@@ -112,22 +123,22 @@ enum EditorHelp {
                 : "Highlights − and Shadows + together tame a contrasty scene; set the end points afterwards with Whites and Blacks."
         case "whitesBlacks":
             return "Whites and Blacks set where the tone scale ends, after everything else. Set them last."
-        case "curveLights", "curveDarks":
-            return "The curve's four points each bend one quarter of the tone scale, after the look; black and white never move. Lights + with Darks − is a classic S-curve. Use the main tone controls first."
+        case "curveLights", "curveDarks", "toneCurve":
+            return "Add a point in the shadows and pull down, and another in the highlights and pull up, for a classic S-curve. Lift the bottom-left endpoint for matte blacks, or edit Red, Green and Blue channels separately for colour toning. Watch the top corner triangles for shadow and highlight clipping."
         case "local":
             return isFilm
-                ? "Two ways to get what the iPhone's own processing does to a scene. Apple Tone prints Apple's rendering, as the viewfinder shows it (Tone → RAW tunes it); Local Tone is your own dodge and burn on the plain develop. Try one first; together they add up."
-                : "Local Tone evens out light and shade region by region. On a RAW, Tone → RAW → Apple Local Tone does something similar the Camera app's way; the two add up."
+                ? "Apple Tone on prints the photo as the viewfinder showed it, the iPhone's lift of shade and hold on skies included; Amount sets how much of that lift. Shadows and Highlights (Tone) work on top of it; for a sky that still prints white, add Highlight Recovery or Sky Exposure."
+                : "Apple Tone is the Camera app's own way of evening out light and shade, in the RAW develop. Shadows and Highlights (Tone) then work on top of it, so with more Apple Tone you need less of them."
         case "recovery":
             return "Highlight Recovery compresses every bright area evenly. For just the sky, Sky Exposure (Tone → Sky) darkens it before the film. Together: some Recovery for the whole picture, then Sky Exposure − for a dramatic sky. Highlights − darkens nearly the whole picture instead."
+        case "light":
+            return isFilm
+                ? "People lifts the people, Foreground everything below the sky, both before the film, so the sky keeps its colour and clouds. For a backlit scene try a little Foreground and a little more People; Sky (the next tab) then changes the sky on its own."
+                : "People lifts the people, Foreground everything that isn't sky, both before Shadows, Highlights and the curve. For a backlit scene try a little Foreground and a little more People; Sky (the next tab) then changes the sky on its own."
         case "sky":
             return isFilm
                 ? "Sky Exposure changes the sky's light before the film, like a graduated ND filter, so darkening a bright sky brings its clouds back instead of turning white into grey. Sky Saturation applies after the film. Highlight Recovery (Tone) does the same for every bright area at once."
                 : "Both apply only where the sky is, on top of the rest of the edit: a darker, deeper sky, or a lighter, softer one."
-        case "raw":
-            return isFilm
-                ? "With Apple Tone on, these set how much of Apple's rendering the film prints: Apple Local Tone is the shade-lifting, sky-holding part, Film Contrast Apple's base curve. Lower both and it comes close to the plain develop."
-                : "These set how the RAW is developed before anything else. Apple Local Tone and Film Contrast together make up Apple's own rendering; at 0 you get the RAW's plain, flat data."
         case "balance":
             return "Warmth and Tint together set white balance: Warmth for daylight vs. tungsten, Tint for green vs. magenta casts. Set them before colour grading."
         case "saturation":

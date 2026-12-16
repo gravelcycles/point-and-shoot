@@ -40,9 +40,17 @@ Responsive capture and zero shutter lag are turned on wherever the hardware supp
       - **Essentials:** **Phromagraph** (film from the sensor, below),
         **Punch** (a vivid negative pushed hard) and **Noir** (pushed black and white).
       - **Film Stocks:** **Portrait 400** (soft into real blacks, luminous skin, olive
-        greens), **Evergreen** (Fuji-style emerald greens, pink-leaning skin), **Slide**
-        (dense crimson and gold against muted greens and deep skies) and **Lush** (lush
-        greens, deep violet-leaning skies).
+        greens), **Portrait 400+** (the same with its highlights held back), **Evergreen** (Fuji-style emerald greens, pink-leaning skin), **Slide**
+        (dense crimson and gold against muted greens and deep skies), **Lush** (lush
+        greens, deep violet-leaning skies), **Vivid 100** (fine-grain, punchy reds, deep blue
+        skies), **Metro 400** (Fuji-style consumer: lime-to-emerald greens, cool
+        highlights), **Mint 400** (airy pastel, mint greens, pink skin) and **Glow 800T**
+        (tungsten movie film without its anti-halation layer: teal, warm lights glowing red).
+      - **Golden 200:** **Golden 200** (a consumer daylight negative matched to a
+        lab-scanned roll: golden skin, hot yellows, pale cyan skies, olive shadows) and its
+        variations: **Golden Neutral** (the same film on a neutral scanner), **Golden +2**
+        (shot two stops over: airy, pastel), **Golden Pushed** (a stop under, pushed:
+        contrast, green-cyan shadows) and **Golden 400** (its 400-speed sibling).
       - **Movie:** **Three-Strip** (dye-transfer Technicolor: pure dense primaries, rosy
         skin), **Blockbuster** (teal and orange with skin locked, clean blacks), **Night
         800** (tungsten after dark: cyan shadows, amber light, red glow) and **Bleach
@@ -109,6 +117,30 @@ Responsive capture and zero shutter lag are turned on wherever the hardware supp
 - **Command-dial scrubbers** for ISO (⅓ stops), shutter (⅓ stops), EV, white balance in
   Kelvin, and manual focus. Each detent clicks with a haptic, you can fling to coast, and
   **A** returns that control to auto.
+- **White balance eyedropper** (experimental): on the WB dial, tap the eyedropper, then tap
+  something white or grey in the frame. The camera's white balance is set so it turns
+  neutral, and the RAW carries it as its As Shot white balance.
+- **Stacked RAW** (experimental, off by default): each photo is a quick burst of 4, 8 or
+  16 Bayer RAW frames at one exposure, aligned and merged into one cleaner RAW (8 frames ≈
+  1½ stops less noise) that edits like any other. Hold still for a moment; it needs 1× and
+  no flash, and says so when it takes a single frame instead. The viewer shows "RAW ×8".
+  On an iPhone Pro, **Also shoot ProRAW to compare** (on by default while it's
+  experimental) saves an ordinary ProRAW of the same moment right after the frames, as its
+  own photo just before the stack, marked "ProRAW (compare)": swipe between the two to set
+  the stack against Apple's own multi-frame merge. If the phone won't bracket with ProRAW
+  on, the press keeps the ProRAW and says so.
+  **Protect highlights** (Auto by default; Off, or a fixed 1, 2 or 3 stops) is for scenes
+  with very bright and very dark parts at once, like a room with a window: every frame is
+  shot darker so the window doesn't blow out (pick 16 frames to pay back the noise), and the RAW is marked to develop at normal brightness. Auto
+  picks the stops from how much of the live view is blown out. Film looks keep the
+  highlights' headroom and start with some Highlight Recovery. The viewer shows
+  "RAW ×16 · −2 EV". The shadows develop like a normal exposure's (the RAW converter's
+  own black offset is scaled down with the frames; stacks from before keep their deeper,
+  more saturated shadows).
+- **All lenses at once** (experimental, off by default): every press saves one photo from
+  each back lens (0.5, 1×, 2…) taken at the same instant. The lens picker shows ALL and
+  there's no zoom. Apple offers Bayer RAW only on single lenses, so these come as ProRAW if
+  the phone allows it, otherwise HEIF; the viewer says which lens each one is.
 - **Tap** to focus and meter. **Hold** to lock AE/AF. **Pinch** to zoom.
 - **Drag up/down on the viewfinder** for exposure compensation in ⅓-stop clicks, with a
   sun slider.
@@ -125,6 +157,12 @@ when you're within about 12° of level and turns yellow when you're dead on, a r
 2.39) that follow how you're holding the phone. All of them are drawn on the GPU on the
 live picture. If the phone gets hot, peaking, zebras and the histogram pause until it
 cools down.
+
+**Exposure warnings** (on by default; Preferences → Camera → Experimental) stay out of the way: a small
+red ▲ by EV when highlights are blowing out, a blue ▼ when most of the picture is near
+black. Hold EV to flash exactly those areas until you let go. After each shot the app
+counts what the RAW itself clipped at the sensor: the viewer's info line says "3% clipped"
+(or "dark"), and the camera's thumbnail gets a red dot.
 
 **Geotagging works in airplane mode.** Photos are tagged with GPS position,
 altitude, and which way the camera was facing (compass). All of it uses the phone's GPS
@@ -148,6 +186,9 @@ Chromagraph. Nothing reaches your camera roll until you tap Export, or turn on A
   filmstrip of every shot underneath. Swipe down to get back to shooting.
   - **Zoom like Photos**: pinch (zoom and move at the same time), double-tap to zoom in on
     a spot or back out. Zoomed in, it re-renders from the RAW at full resolution.
+  - **Crop to what you've zoomed in on** (like iOS 17 Photos): zoomed in, a **Crop** button
+    appears at the top right; tap it and the photo becomes exactly what's on screen. It's
+    an ordinary edit: Edit → Crop → Reset brings the whole photo back.
   - **Keep** (bookmark) saves a photo from the 30-day clean-up. **Trash** asks first, then
     offers Undo. **⋯** has Copy/Paste Grade and Archive RAW. **Export** (tan) saves the
     finished photo to Photos; **Share** sends it anywhere.
@@ -164,26 +205,46 @@ Chromagraph. Nothing reaches your camera roll until you tap Export, or turn on A
   sliders (double-tap one to reset it; every drag is one Undo step).
   - **Looks**: Phromagraph (Chromagraph, measured), Punch and Noir; Film Stocks;
     Movie; and Grades, with live thumbnails and a set menu. Every look develops from the
-    RAW. Under the looks:
-    - a **Local Tone** slider that dodges and burns: shade comes up, skies come down, and
-      detail stays;
-    - for film looks on a RAW, an **Apple Tone** switch: the film prints Apple's own
-      rendering of the RAW, its local tone mapping included, so the photo comes out the
-      way the viewfinder showed it.
-    Both stay as you try other looks.
+    RAW. Under the looks, on a RAW, an **Apple Tone** switch, and while it's on an
+    **Amount** slider: the iPhone's own local tone mapping (faces lifted out of shade,
+    skies held, as the viewfinder shows them). Under a film look, on prints Apple's own
+    rendering of the RAW through the film; on Original it's Apple's local tone mapping in
+    the develop. Under a film look Amount goes from the photo with Apple Tone off (0) to
+    fully on (100); on Original it starts at the camera's own amount. It stays as you try
+    other looks.
   - **Optional controls** (each can be switched off in Preferences → Processing → Editor
     Controls): a **Film** tool for film looks (Printer Lights, Push/Pull, Flashing, Silver
     Retention, Grain Colour, Halation Size and Colour), plus **Colour Grading**, a **Tone
-    Curve**, **Dehaze**, a **Sky** mask with its own exposure and saturation, and Local
-    Tone & Apple Tone (Looks tool).
+    Curve**, **Dehaze**, **People** and **Foreground** (Tone → Light), a **Sky** mask with
+    its own exposure and saturation, and Apple Tone (Looks tool).
+  - **People** (Tone → Light) brightens or darkens the people in the photo, found
+    automatically (clothes and hair too, faces a touch more), with a little extra colour
+    as they lift, while the darkest parts stay deep, and fading softly into what's around
+    them; **Foreground** does the same for
+    everything that isn't sky. The sky stays put. On a ProRAW both use the iPhone's own
+    people, skin and sky mattes saved in the file; other photos find the people
+    automatically. Under a film look both act on the light before the film, so the film prints them
+    with its own curve and colour.
   - **Highlight Recovery** (Tone, film looks) brings back skies that print white: the RAW
     keeps its highlight headroom and the brightest parts of the scene are compressed before
     the film. Under a film look, **Sky Exposure** works like a graduated ND filter on the
     light, so darkening the sky brings back its clouds.
+  - **Black Point** (Tone, RAW photos, any look) sets where black sits in the RAW itself:
+    the darkest tones go to black, blue first, so shadows come out deep, warm and rich.
+    Around 50 is the look of the first Protect-highlights stacks, on any ProRAW or Bayer
+    RAW; put it in a Default Grade to shoot with it. Switch it off in Preferences →
+    Processing → Editor Controls.
   - Ranges like Chromagraph's: **Exposure ±6 stops**; under a film look **Highlights** and
     **Shadows** re-expose whole regions of the scene (up to ±3 stops) and **Contrast** goes
     to ×2 around a **Pivot**; **Grain** up to 4× with its own **Grain Size**.
   - **ⓘ** on every tab says what each control does and how they work together.
+  - **Crop** works like Photos: the crop box always fills the screen, with the rest of
+    the photo dimmed around it. Drag any corner or edge to crop (or outward to take more
+    back); drag inside the box to move the photo under it, pinch to zoom it. Let go and
+    the box springs back to fill the screen, the photo zooming with it. Aspect presets
+    (Freeform, Original, Square, 16:9, 10:8, 7:5, 4:3, 5:3, 3:2, 2.39, either way round),
+    rotate, flip, a straighten dial (it clicks at 0°), **Auto** when it finds a tilted
+    horizon, and **Reset** once anything has changed. Crops never throw anything away.
   - **Pinch to zoom** while you edit; hold ◧ to compare with the original.
   - **✓** saves the grade (the RAW is never touched; Reset to Original is always there).
     **⋯** has Copy/Paste Grade, Set as Default Grade (new shots start from it), Reset and
@@ -191,6 +252,9 @@ Chromagraph. Nothing reaches your camera roll until you tap Export, or turn on A
 - **Preferences** (⚙︎, or double-tap the viewfinder): General (storage, Auto Export,
   location, Import RAW Photos, Import Archive, Diagnostics), Camera (RAW format, shooting,
   viewfinder, controls) and Processing (Default Grade, export format, size and quality).
+  The Default Grade is for the look the camera is on. Without a film look, new photos start
+  without grain; the editor's **Grain** adds fine, neutral grain to any photo, the same
+  size and strength as the film looks' at the same setting.
 - **Import & archive**: bring RAW files in from Photos, archive RAWs to Photos or to a zip
   (with each photo's grade), and import that zip back later.
 
@@ -252,7 +316,8 @@ PointAndShoot/
                   PhotoCaptureProcessor, PhotoPlanner, LensZoom, ZeroDeveloper, CaptureSettings
   UI/             CameraView, ControlStrip + DialPanel, ScrubDial, Overlays, SettingsView
   Editor/         EditorView, EditSession, EditPipeline (Core Image graph), EditRecipe,
-                  CropOverlay, MetalImageView, FilmModel + FilmPipeline (the Print look)
+                  CropGeometry + CropController + CropOverlay (the crop tool),
+                  MetalImageView, FilmModel + FilmPipeline (the Print look)
 scripts/          deploy-iphone.sh; print-look.py (preview, fit and export the Print look)
   Library/        ShotStore (the in-app library: shots, trash, develop queue, retention),
                   ShotRenderer, ShotExporter, ShotArchive (import/zip), PhotoViewer,

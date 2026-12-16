@@ -14,10 +14,27 @@ struct PhotoPlan {
     var look: EditRecipe?
     /// Active look ID at capture time (carried in the Lock Screen sidecar).
     var captureLookID: String?
+    /// Count the RAW's clipped and dark share from its sensor buffer (`RawExposureCheck`).
+    var checkExposure = true
+    /// Stacked RAW: frames to capture and merge (0 = one frame).
+    var stackFrames = 0
+    /// Stacked RAW's comparison ProRAW: one ordinary ProRAW after the stack's frames.
+    var compareProRAW = false
+    /// The shot's id, chosen up front (a stack's, so its comparison can name it).
+    var shotID = UUID()
+    /// This shot is the ProRAW taken to compare with that stacked shot (`Shot.compareOf`).
+    var compareOf: UUID?
+    /// When the shutter was pressed (nil: when the shot is stored).
+    var captured: Date?
+    /// Protect highlights: the stops a stack's frames were asked to go under, and what the
+    /// device's limits let them (the DNG's baseline gets the second back).
+    var protectStops = 0
+    var underexposure: Double = 0
 }
 
 /// Captured payload handed to either `ShotStore` (main app) or the Lock Screen session folder.
 struct CapturedPhoto: Sendable {
+    let id: UUID
     let original: Data
     let fileExtension: String
     let kind: Shot.Kind
@@ -25,10 +42,12 @@ struct CapturedPhoto: Sendable {
     let recipe: EditRecipe
     let captureLookID: String?
     let captured: Date
+    let exposureCheck: RawExposureCheck?
+    let compareOf: UUID?
 }
 
 /// Writes GPS (and compass heading) into the photo file's own EXIF.
-private final class GPSCustomizer: NSObject, AVCapturePhotoFileDataRepresentationCustomizer {
+final class GPSCustomizer: NSObject, AVCapturePhotoFileDataRepresentationCustomizer {
     let location: TaggedLocation
     init(_ location: TaggedLocation) { self.location = location }
 
@@ -51,8 +70,11 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
     private var rawData: Data?
     private var processedData: Data?
     private var previewJPEG: Data?
+    private var exposureCheck: RawExposureCheck?
     private var sentThumbnail = false
     private var captureError: Error?
+    /// Each photo as it arrives (Stacked RAW's comparison logs its capture time).
+    var onPhoto: ((AVCapturePhoto) -> Void)?
 
     init(plan: PhotoPlan,
          savePhoto: @escaping @Sendable (CapturedPhoto) async throws -> UUID,
@@ -75,10 +97,15 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
             captureError = error
             return
         }
+        onPhoto?(photo)
         let data = plan.location.map { photo.fileDataRepresentation(with: GPSCustomizer($0)) }
             ?? photo.fileDataRepresentation()
         if photo.isRawPhoto {
             rawData = data
+            if plan.checkExposure, exposureCheck == nil {
+                exposureCheck = RawExposureCheck.measure(photo, fileData: data)
+                if let exposureCheck { Diag.log(.capture, exposureCheck.logLine) }
+            }
         } else {
             processedData = data
         }
@@ -111,14 +138,18 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
             completion("Nothing was captured", nil)
             return
         }
+        let check = rawData != nil ? exposureCheck : nil
         let captured = CapturedPhoto(
+            id: plan.shotID,
             original: original,
             fileExtension: ext,
             kind: kind,
             capturePreview: previewJPEG,
             recipe: plan.look ?? EditRecipe(),
             captureLookID: plan.captureLookID,
-            captured: Date()
+            captured: plan.captured ?? Date(),
+            exposureCheck: check,
+            compareOf: plan.compareOf
         )
         let note = plan.fallbackNote
         let savePhoto = self.savePhoto

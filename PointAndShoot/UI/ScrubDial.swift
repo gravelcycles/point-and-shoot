@@ -9,6 +9,8 @@ struct ScrubDial: View {
     let label: (Int) -> String?
     let onChange: (Int) -> Void
     var accent: Color = .yellow
+    /// A drag started (true) or ended (false), after its last `onChange`.
+    var onEditingChanged: (Bool) -> Void = { _ in }
 
     @State private var position: CGFloat?
     @State private var startIndex = 0
@@ -41,7 +43,7 @@ struct ScrubDial: View {
         .gesture(
             DragGesture(minimumDistance: 0)
                 .onChanged { value in
-                    if position == nil { startIndex = index }
+                    if position == nil { startIndex = index; onEditingChanged(true) }
                     let p = clamp(CGFloat(startIndex) - value.translation.width / spacing)
                     position = p
                     let i = Int(p.rounded())
@@ -51,6 +53,7 @@ struct ScrubDial: View {
                     let coast = CGFloat(startIndex) - value.predictedEndTranslation.width / spacing
                     let i = Int(clamp(coast).rounded())
                     if i != index { onChange(i) }
+                    onEditingChanged(false)
                     withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) { position = nil }
                 }
         )

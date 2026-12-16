@@ -2,6 +2,7 @@ import CoreImage
 import ImageIO
 import Observation
 import UIKit
+import Vision
 
 enum EditError: LocalizedError {
     case couldNotLoad, couldNotRender
@@ -30,11 +31,21 @@ final class EditSession {
             // nil; rendered as nil, the preview came out ~2 stops darker than the save.)
             let settled = recipe.withFilmDevelopExposure(for: shot)
             if settled != recipe { recipe = settled }
-            if recipe != oldValue { recipeRevision &+= 1 }
+            if recipe.usesAppleToneMap { loadAppleToneMap() }
+            if recipe.usesPeopleMasks { loadPeopleMasks() }
+            if recipe != oldValue {
+                recipeRevision &+= 1
+                // The crop tool draws the photo before crop and straighten and places it
+                // itself, so its bitmap survives every crop gesture.
+                if Self.cropBase(recipe) != Self.cropBase(oldValue) { cropBaseRevision &+= 1 }
+                if wantsHistogram { scheduleHistogram() }
+            }
         }
     }
     /// Bumped on every change to the grade: the canvas re-renders its zoom bitmap then.
     @ObservationIgnored private(set) var recipeRevision = 0
+    /// Bumped when what the crop tool draws changes (anything but crop and straighten).
+    @ObservationIgnored private(set) var cropBaseRevision = 0
     /// The recipe as it was when opened (or last saved) — for "discard changes?".
     private(set) var savedRecipe = EditRecipe()
     /// Quick screen-size image shown instantly while the real source decodes.
@@ -43,6 +54,29 @@ final class EditSession {
     private(set) var hasRAW = false
     private(set) var isSaving = false
     private(set) var lookThumbnails: [String: UIImage] = [:]
+    /// Live histogram of the edited photo (for the Tone Curve backdrop and optional overlay).
+    private(set) var histogram = Histogram()
+    /// True while either the Tone Curve tab or the editor's histogram overlay is visible.
+    @ObservationIgnored var wantsHistogram = false {
+        didSet {
+            if wantsHistogram && !oldValue && !isLoading { scheduleHistogram(immediate: true) }
+        }
+    }
+    @ObservationIgnored private var histogramTask: Task<Void, Never>?
+    @ObservationIgnored private var histogramGeneration = 0
+    nonisolated private static let histogramContext = CIContext(mtlDevice: EditPipeline.device, options: [
+        .workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!,
+        .cacheIntermediates: false,
+        .name: "editor.histogram",
+    ])
+    /// Dedicated GPU context for look strip thumbnails so they never contend with the live editor canvas.
+    nonisolated private static let thumbnailContext = CIContext(
+        mtlCommandQueue: EditPipeline.device.makeCommandQueue() ?? EditPipeline.queue,
+        options: [
+            .workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!,
+            .cacheIntermediates: false,
+            .name: "editor.thumbnails",
+        ])
     var errorMessage: String?
     /// The shot was moved to the trash while it was open.
     var assetDeleted = false
@@ -62,6 +96,15 @@ final class EditSession {
     private(set) var detailReady = false
     /// The canvas is zoomed in: render from the detail source once it's loaded.
     var zoomedIn = false
+    /// Apple Tone's gain map for this RAW (`AppleToneMap`), loaded off the main thread the
+    /// first time the slider is above 0. Until it arrives the preview renders without it.
+    private(set) var appleToneMap: CIImage?
+    @ObservationIgnored private var appleToneMapRequested = false
+    /// People and Foreground's masks (`PeopleMask`), found by Vision off the main thread the
+    /// first time either slider moves. Until they arrive People renders nothing and Foreground
+    /// uses the sky alone.
+    private(set) var peopleMasks: PeopleMask.Images?
+    @ObservationIgnored private var peopleMasksRequested = false
     private var useDetail: Bool { zoomedIn && detailReady }
 
     init(shot: Shot, store: ShotStore) {
@@ -102,19 +145,19 @@ final class EditSession {
         let dir = self.dir
         var loaded = store.recipe(for: shot.id)
 
-        let base = await Task.detached(priority: .userInitiated) {
+        // Decode fallback preview and open the 25–75 MB DNG in parallel off the main thread.
+        async let baseTask: CIImage? = Task.detached(priority: .userInitiated) {
             Self.decodeSource(dir.appendingPathComponent(shot.isRAW ? "capture.jpg" : shot.original), maxPixels: maxPixels)
         }.value
-        previewBase = base
-
-        // Parsing a 25–75 MB DNG is too slow for the main thread.
-        let opened = await Task.detached(priority: .userInitiated) { () -> RAWBox? in
+        async let rawTask: RAWBox? = Task.detached(priority: .userInitiated) { () -> RAWBox? in
             guard let raw = ShotRenderer.rawFilter(shot, in: dir) else { return nil }
             let native = raw.nativeSize
             raw.scaleFactor = Float(min(1, maxPixels / max(native.width, native.height, 1)))
-            return RAWBox(raw: raw, defaults: EditPipeline.readDefaults(raw),
+            return RAWBox(raw: raw, defaults: EditPipeline.readDefaults(raw, shadowBiasStops: shot.shadowBiasStops ?? 0),
                           size: raw.outputImage?.extent.size ?? .zero)
         }.value
+        let (base, opened) = await (baseTask, rawTask)
+        previewBase = base
         if let opened {
             let raw = opened.raw
             rawDefaults = opened.defaults
@@ -137,16 +180,40 @@ final class EditSession {
             return
         }
 
-        recipe = loaded
         savedRecipe = loaded
         // A film photo from before film looks had a develop exposure (shot before
         // 2026-11-14) developed its RAW ~1.9 EV dark. Develop it like every film photo now,
         // from the RAW at the fixed exposure; it opens as an unsaved change, so Save keeps it.
         recipe = loaded.withFilmDevelopExposure(for: shot)
+        if recipe.usesAppleToneMap { loadAppleToneMap() }
+        if recipe.usesPeopleMasks { loadPeopleMasks() }
         Diag.log(.editor, "editor open \(shot.id.uuidString.prefix(8)) (\(shot.kind.rawValue)\(hasRAW ? "" : ", no RAW")): "
                  + recipe.developSummary + (recipe != loaded ? " (settled from: \(loaded.developSummary))" : ""))
         isLoading = false
+        if wantsHistogram { scheduleHistogram(immediate: true) }
         Task { await renderLookThumbnails() }
+    }
+
+    /// Computes the edited photo's histogram off the main thread on a dedicated CIContext
+    /// (debounced during rapid drags so slider/curve responsiveness stays at 60 fps).
+    func scheduleHistogram(immediate: Bool = false) {
+        histogramTask?.cancel()
+        guard !isLoading, let edited = editedPreview() else { return }
+        histogramGeneration &+= 1
+        let gen = histogramGeneration
+        let box = CIImageBox(image: edited)
+        histogramTask = Task {
+            if !immediate {
+                try? await Task.sleep(for: .milliseconds(90))
+                guard !Task.isCancelled else { return }
+            }
+            let h = await Task.detached(priority: .utility) { () -> Histogram in
+                Histogram.compute(from: box.image, context: Self.histogramContext,
+                                  colorSpace: EditPipeline.displayColorSpace, bins: 64, maxSide: 144)
+            }.value
+            guard !Task.isCancelled, self.histogramGeneration == gen else { return }
+            self.histogram = h
+        }
     }
 
     /// The photo, downsampled to `maxPixels` on its long side and baked into memory once so
@@ -202,12 +269,50 @@ final class EditSession {
 
     // MARK: Rendering
 
-    /// Source with geometry but no crop — what the crop tool draws on.
-    func uncroppedPreview() -> CIImage? {
-        guard let base = sourcePreview() else { return nil }
-        var r = recipe
-        r.crop = CGRect(x: 0, y: 0, width: 1, height: 1)
-        return EditPipeline.apply(r, to: base, developedFromRAW: developsFromRAW, applyCrop: false)
+    /// The grade without its crop and straighten, so neither changes the image.
+    private static func cropBase(_ r: EditRecipe) -> EditRecipe {
+        var b = r
+        b.crop = CropGeometry.full
+        b.straighten = 0
+        return b
+    }
+
+    /// What the crop tool draws: the graded photo turned and flipped, before straighten and
+    /// crop (the canvas rotates, scales and moves it itself, so gestures never re-render).
+    func cropBasePreview() -> CIImage? {
+        // Not the placeholder: it's the saved preview, already cropped.
+        guard let source = sourcePreview() else { return nil }
+        return EditPipeline.apply(Self.cropBase(recipe), to: source.image, developedFromRAW: developsFromRAW, applyCrop: false,
+                                  appleTone: appleToneMap, people: peopleMasks, appleToneOff: source.appleToneOff)
+    }
+
+    /// The angle (degrees, clockwise, like `straighten`) that levels the horizon Vision finds
+    /// in the photo as turned and flipped now, or nil when there's none to find.
+    func detectHorizon() async -> Double? {
+        guard let base = previewBase else { return nil }
+        var r = EditRecipe()
+        r.quarterTurns = recipe.quarterTurns
+        r.flipped = recipe.flipped
+        let oriented = EditPipeline.orient(base, recipe: r)
+        return await Task.detached(priority: .utility) { () -> Double? in
+            let e = oriented.extent
+            let s = min(1, 768 / max(e.width, e.height, 1))
+            let small = oriented.transformed(by: CGAffineTransform(scaleX: s, y: s))
+            guard let cg = EditPipeline.context.createCGImage(small, from: small.extent) else { return nil }
+            let request = VNDetectHorizonRequest()
+            do {
+                try VNImageRequestHandler(cgImage: cg, orientation: .up).perform([request])
+            } catch {
+                Diag.error(.editor, "horizon detection failed", error)
+                return nil
+            }
+            guard let horizon = request.results?.first else { return nil }
+            // Vision's angle is counter-clockwise in its y-up space: a horizon rising to the
+            // right. Leveling it turns the photo clockwise by as much.
+            let degrees = Double(horizon.angle) * 180 / .pi
+            guard degrees.isFinite, abs(degrees) <= 45 else { return nil }
+            return degrees
+        }.value
     }
 
     /// The photo with nothing done to it, for press-and-hold compare: no look, every slider
@@ -231,16 +336,55 @@ final class EditSession {
     }
 
     func editedPreview() -> CIImage? {
-        guard let base = sourcePreview() else { return placeholder }
-        return EditPipeline.apply(recipe, to: base, developedFromRAW: developsFromRAW)
+        guard let source = sourcePreview() else { return placeholder }
+        return EditPipeline.apply(recipe, to: source.image, developedFromRAW: developsFromRAW, appleTone: appleToneMap,
+                                  people: peopleMasks, appleToneOff: source.appleToneOff)
     }
 
-    private func sourcePreview() -> CIImage? {
+    /// The image the grade applies to, and (while Apple Tone's Amount blends) the RAW
+    /// developed with Apple Tone off.
+    private func sourcePreview() -> (image: CIImage, appleToneOff: CIImage?)? {
         if developsFromRAW, let raw = (useDetail ? detailRAW : nil) ?? previewRAW {
-            EditPipeline.configure(raw, recipe: recipe, defaults: rawDefaults)
-            return raw.outputImage
+            let developed = EditPipeline.develop(raw, recipe: recipe, defaults: rawDefaults)
+            return developed.image.map { ($0, developed.appleToneOff) }
         }
-        return (useDetail ? detailBase : nil) ?? previewBase
+        return ((useDetail ? detailBase : nil) ?? previewBase).map { ($0, nil) }
+    }
+
+    /// Loads Apple Tone's gain map once (from the shot's folder, or measured from the RAW:
+    /// two small develops, a few hundred ms), then re-renders the canvas.
+    private func loadAppleToneMap() {
+        guard hasRAW, !appleToneMapRequested else { return }
+        appleToneMapRequested = true
+        let shot = self.shot
+        let dir = self.dir
+        Task {
+            let map = await Task.detached(priority: .userInitiated) { () -> GainBox in
+                GainBox(image: AppleToneMap.gain(for: shot, in: dir))
+            }.value.image
+            guard let map else { return }
+            appleToneMap = map
+            recipeRevision &+= 1
+            cropBaseRevision &+= 1
+        }
+    }
+
+    /// Loads People and Foreground's masks once (from the shot's folder, or Vision on the photo:
+    /// a few hundred ms), then re-renders the canvas.
+    private func loadPeopleMasks() {
+        guard !peopleMasksRequested else { return }
+        peopleMasksRequested = true
+        let shot = self.shot
+        let dir = self.dir
+        Task {
+            let masks = await Task.detached(priority: .userInitiated) { () -> PeopleBox in
+                PeopleBox(images: PeopleMask.masks(for: shot, in: dir))
+            }.value.images
+            guard let masks else { return }
+            peopleMasks = masks
+            recipeRevision &+= 1
+            cropBaseRevision &+= 1
+        }
     }
 
     /// Aspect (w/h) of the oriented, straightened frame — for crop aspect presets.
@@ -265,8 +409,8 @@ final class EditSession {
                 r.crop = CGRect(x: 0, y: 0, width: 1, height: 1)
                 look.apply(&r)
                 let img = EditPipeline.apply(r, to: small, developedFromRAW: false)
-                if let cg = EditPipeline.context.createCGImage(img, from: img.extent, format: .RGBA8,
-                                                               colorSpace: EditPipeline.displayColorSpace) {
+                if let cg = Self.thumbnailContext.createCGImage(img, from: img.extent, format: .RGBA8,
+                                                                colorSpace: EditPipeline.displayColorSpace) {
                     result[look.id] = UIImage(cgImage: cg)
                 }
             }
@@ -284,6 +428,24 @@ final class EditSession {
     func paste(_ copied: EditRecipe) {
         recipe = copied.look(appliedTo: recipe)
         Diag.log(.editor, "grade pasted on \(shot.id.uuidString.prefix(8)) (\(shot.kind.rawValue)): \(recipe.developSummary)")
+    }
+
+    /// Apple Tone's switch. On starts from the camera's own local tone mapping (if it was at
+    /// 0) and, under a film look, the camera's own tone curve, so the render is Apple's as the
+    /// Camera app makes it; off is the plain develop.
+    func setAppleTone(_ on: Bool) {
+        var r = recipe
+        r.appleToneOn = on
+        if on {
+            if r.rawLocalTone <= 0 {
+                let camera = rawDefault("rawLTM") ?? 0
+                r.rawLocalTone = camera > 0 ? camera : 100
+            }
+            if r.film != nil, let boost = rawDefault("rawBoost") { r.rawBoost = boost }
+        }
+        recipe = r
+        Diag.log(.editor, "Apple Tone \(on ? "on" : "off") on \(shot.id.uuidString.prefix(8)) (\(shot.kind.rawValue))"
+                 + (on ? String(format: ", amount %.0f", r.rawLocalTone) : ""))
     }
 
     /// The camera's own value for a RAW develop slider (what its reset goes back to).
@@ -375,9 +537,24 @@ final class EditSession {
     }
 }
 
+/// A gain map built off the main thread, handed back once.
+private struct GainBox: @unchecked Sendable {
+    let image: CIImage?
+}
+
+/// People and Foreground's masks built off the main thread, handed back once.
+private struct PeopleBox: @unchecked Sendable {
+    let images: PeopleMask.Images?
+}
+
 /// A RAW filter opened off the main thread, handed back once (never shared after).
 private struct RAWBox: @unchecked Sendable {
     let raw: CIRAWFilter
     let defaults: RAWDefaults
     let size: CGSize
+}
+
+/// Passes an immutable CIImage graph to a detached histogram task.
+private struct CIImageBox: @unchecked Sendable {
+    let image: CIImage
 }

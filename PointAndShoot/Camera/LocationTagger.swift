@@ -26,11 +26,14 @@ final class LocationTagger: NSObject, CLLocationManagerDelegate {
         authorization = manager.authorizationStatus
         super.init()
         manager.delegate = self
-        manager.desiredAccuracy = kCLLocationAccuracyBest
-        manager.distanceFilter = 3
+        // Ten metres is plenty for a photo's place, and far cheaper than "best" with a 3 m
+        // filter, which kept the GPS at full power the whole time the camera was open
+        // (battery, 2026-12-09). A fix still counts as good at ≤ 50 m.
+        manager.desiredAccuracy = kCLLocationAccuracyNearestTenMeters
+        manager.distanceFilter = 10
         manager.activityType = .other
         manager.pausesLocationUpdatesAutomatically = false
-        manager.headingFilter = 2
+        manager.headingFilter = 5
     }
 
     func start() {

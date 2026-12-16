@@ -18,6 +18,8 @@ enum ShotRenderer {
         var fromRAW: Bool
         var raw: CIRAWFilter?
         var defaults = RAWDefaults()
+        /// The RAW developed with Apple Tone off, while its Amount blends (`EditPipeline.develop`).
+        var appleToneOff: CIImage?
     }
 
     static func originalData(_ shot: Shot, in dir: URL) -> Data? {
@@ -40,12 +42,13 @@ enum ShotRenderer {
         // A RAW shot always develops from its RAW when it decodes: the only processed image
         // it has is the camera's 1440 px preview.
         if let raw = rawFilter(shot, in: dir) {
-            let defaults = EditPipeline.readDefaults(raw)
+            let defaults = EditPipeline.readDefaults(raw, shadowBiasStops: shot.shadowBiasStops ?? 0)
             let native = raw.nativeSize
             if let maxSide { raw.scaleFactor = Float(min(1, maxSide / max(native.width, native.height))) }
-            EditPipeline.configure(raw, recipe: recipe, defaults: defaults)
-            if let image = raw.outputImage, image.extent.width > 1 {
-                return Source(image: image, fromRAW: true, raw: raw, defaults: defaults)
+            let developed = EditPipeline.develop(raw, recipe: recipe, defaults: defaults)
+            if let image = developed.image, image.extent.width > 1 {
+                return Source(image: image, fromRAW: true, raw: raw, defaults: defaults,
+                              appleToneOff: developed.appleToneOff)
             }
         }
         // A processed original, or the camera's quick preview where the RAW can't be decoded.
@@ -67,7 +70,13 @@ enum ShotRenderer {
     /// The graded image.
     static func render(_ shot: Shot, in dir: URL, recipe: EditRecipe, maxSide: CGFloat?) -> CIImage? {
         guard let source = source(shot, in: dir, recipe: recipe, maxSide: maxSide) else { return nil }
-        return EditPipeline.apply(recipe, to: source.image, developedFromRAW: source.fromRAW)
+        // Apple Tone's gain map, measured from the RAW (cached per shot; built here the first
+        // time, off the main thread like every render).
+        let appleTone = source.fromRAW && recipe.usesAppleToneMap ? AppleToneMap.gain(for: shot, in: dir) : nil
+        // People and Foreground: the people Vision finds (cached per shot, built here the first time).
+        let people = recipe.usesPeopleMasks ? PeopleMask.masks(for: shot, in: dir) : nil
+        return EditPipeline.apply(recipe, to: source.image, developedFromRAW: source.fromRAW, appleTone: appleTone,
+                                  people: people, appleToneOff: source.appleToneOff)
     }
 
     /// Settles the RAW develop a fresh shot starts from, as the editor would: the camera's
@@ -87,12 +96,21 @@ enum ShotRenderer {
             // Brightness reports: how this RAW was exposed and is developed (first develop only).
             Diag.log(.bake, "RAW develop \(shot.id.uuidString.prefix(8)) (\(shot.kind.rawValue)): "
                      + EditPipeline.developReport(raw, recipe: r,
-                                                  properties: originalData(shot, in: dir).flatMap { CIImage(data: $0)?.properties }))
-            let defaults = EditPipeline.readDefaults(raw)
+                                                  properties: originalData(shot, in: dir).flatMap { CIImage(data: $0)?.properties },
+                                                  shadowBiasStops: shot.shadowBiasStops ?? 0))
+            let defaults = EditPipeline.readDefaults(raw, shadowBiasStops: shot.shadowBiasStops ?? 0)
             let nr = Double(defaults.noiseReduction * 100)
             r.rawNoiseReduction = r.film != nil ? max(nr, EditRecipe.filmMinimumNoiseReduction) : nr
             r.rawLocalTone = Double(defaults.localTone * 100)
             r.rawBoost = Double(defaults.boost * 100)
+            // A Protect-highlights stack under a film look starts with some Highlight Recovery
+            // (where the grade has none), so its protected sky prints with clouds.
+            if r.film != nil, r.highlightRecovery == nil,
+               let start = HighlightProtect.startingRecovery(stops: shot.stackUnderexposure ?? 0) {
+                r.highlightRecovery = start
+                Diag.log(.bake, String(format: "protected stack %@ (−%.2f EV): Highlight Recovery starts at %.0f",
+                                       String(shot.id.uuidString.prefix(8)), shot.stackUnderexposure ?? 0, start))
+            }
             r.rawInitialized = true
         }
         return r

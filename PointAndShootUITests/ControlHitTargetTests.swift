@@ -27,6 +27,38 @@ final class ControlHitTargetTests: XCTestCase {
                       "Tapping the edge of EV didn't open its dial")
     }
 
+    /// Holding EV flashes what's blown and crushed (exposure warnings); it never also opens
+    /// the dial, and a tap afterwards still does.
+    func testHoldingEVDoesNotOpenTheDial() {
+        let ev = app.buttons["strip.ev"]
+        XCTAssertTrue(ev.waitForExistence(timeout: 3))
+        ev.press(forDuration: 1.0)
+        XCTAssertFalse(app.buttons["dial.auto"].waitForExistence(timeout: 1),
+                       "Holding EV opened its dial")
+        ev.tap()
+        XCTAssertTrue(app.buttons["dial.auto"].waitForExistence(timeout: 3),
+                      "Tapping EV after a hold didn't open its dial")
+    }
+
+    /// The WB dial has an eyedropper; arming it turns it yellow (selected) and closing the
+    /// dial disarms it.
+    func testWBDialHasAnEyedropper() {
+        tapOffLabel(app.buttons["strip.wb"])
+        let dropper = app.buttons["dial.eyedropper"]
+        XCTAssertTrue(dropper.waitForExistence(timeout: 3), "The WB dial has no eyedropper")
+        dropper.tap()
+        let armed = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Tap something white or grey'")).firstMatch
+        XCTAssertTrue(armed.waitForExistence(timeout: 2), "Tapping the eyedropper didn't arm it")
+        XCTAssertEqual(dropper.value as? String, "armed")
+        // A viewfinder tap while armed picks white balance (and disarms); a focus tap would
+        // have closed the dial instead.
+        let viewfinder = app.otherElements["viewfinder"]
+        viewfinder.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
+        let disarmed = expectation(for: NSPredicate(format: "value == 'off'"), evaluatedWith: dropper)
+        wait(for: [disarmed], timeout: 3)
+        XCTAssertTrue(app.buttons["dial.auto"].exists, "The armed tap focused (and closed the dial) instead of picking")
+    }
+
     func testLookCellOpensLookPickerFromTheEdge() {
         tapOffLabel(app.buttons["strip.look"], dx: 0.1)
         XCTAssertTrue(app.buttons["Portrait 400"].waitForExistence(timeout: 3),
@@ -186,6 +218,85 @@ final class ControlHitTargetTests: XCTestCase {
         XCTAssertTrue(toast.waitForExistence(timeout: 3), "Pinching with Bayer RAW showed no zoom-lock message")
     }
 
+    /// Stacked RAW lives in Photo format (top bar pill) alongside ProRAW / Bayer RAW: on/off,
+    /// 4/8/16 frames, Protect highlights exposure options, and normal ProRAW to compare, all
+    /// fitting on screen without spillover.
+    func testPhotoFormatPanelHasStackedRAWControls() {
+        let pill = app.buttons["topbar.format"]
+        XCTAssertTrue(pill.waitForExistence(timeout: 3))
+        pill.tap()
+
+        let stack = app.switches["format.rawStack"]
+        XCTAssertTrue(stack.waitForExistence(timeout: 3), "No Stacked RAW switch in Photo format")
+        XCTAssertEqual(stack.value as? String, "0", "Stacked RAW is off by default")
+        XCTAssertFalse(app.segmentedControls["format.rawStackFrames"].exists)
+
+        // Turn Stacked RAW on and check every sub-control appears and fits on screen.
+        let toggleTarget = stack.switches.firstMatch.exists ? stack.switches.firstMatch : stack
+        toggleTarget.tap()
+
+        let frames = app.segmentedControls["format.rawStackFrames"]
+        XCTAssertTrue(frames.waitForExistence(timeout: 3), "No 4/8/16 frame picker once Stacked RAW is on")
+        for count in ["4", "8", "16"] {
+            XCTAssertTrue(frames.buttons[count].exists, "Missing frame option \(count)")
+        }
+        let protect = app.segmentedControls["format.rawStackProtect"]
+        XCTAssertTrue(protect.exists, "No Protect highlights exposure picker")
+        for label in ["Auto", "Off", "−1", "−2", "−3"] {
+            XCTAssertTrue(protect.buttons[label].exists, "Missing Protect highlights option \(label)")
+        }
+        let compare = app.switches["format.rawStackCompare"]
+        XCTAssertTrue(compare.waitForExistence(timeout: 3), "No normal ProRAW toggle")
+        XCTAssertEqual(compare.value as? String, "1", "Also shoot normal ProRAW is on by default")
+
+        // Every Stacked RAW control sits inside the screen (no clipping / spillover).
+        let screen = app.windows.firstMatch.frame
+        for (name, el) in [("stack", stack), ("frames", frames), ("protect", protect), ("compare", compare)] {
+            XCTAssertTrue(screen.contains(el.frame), "\(name) spilled outside screen: \(el.frame) vs \(screen)")
+        }
+
+        // Changing frames and exposure works and updates the top bar pill.
+        frames.buttons["16"].tap()
+        protect.buttons["−2"].tap()
+        app.buttons["format.done"].tap()
+
+        expectation(for: NSPredicate(format: "label BEGINSWITH 'RAW ×16'"), evaluatedWith: pill)
+        waitForExpectations(timeout: 3)
+
+        // Turning Stacked RAW back off returns the pill to ProRAW.
+        pill.tap()
+        XCTAssertTrue(stack.waitForExistence(timeout: 3))
+        (stack.switches.firstMatch.exists ? stack.switches.firstMatch : stack).tap()
+        XCTAssertFalse(frames.waitForExistence(timeout: 1))
+        app.buttons["format.done"].tap()
+        expectation(for: NSPredicate(format: "label BEGINSWITH 'ProRAW'"), evaluatedWith: pill)
+        waitForExpectations(timeout: 3)
+    }
+
+    /// New features each have a switch in Preferences → Camera → Experimental.
+    /// Stacked RAW graduated to Photo format and is no longer in Experimental.
+    func testExperimentalFeaturesHaveSwitches() {
+        tapOffLabel(app.buttons["topbar.settings"], dx: 0.5, dy: 0.5)
+        XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 4))
+        app.buttons["Camera"].firstMatch.tap()
+        let warnings = app.switches["settings.exposureWarnings"]
+        var swipes = 0
+        while !warnings.isHittable && swipes < 12 { app.swipeUp(); swipes += 1 }
+        XCTAssertTrue(warnings.exists, "No Exposure warnings switch")
+        XCTAssertEqual(warnings.value as? String, "1", "Exposure warnings are on by default")
+        XCTAssertTrue(app.staticTexts["EXPERIMENTAL"].exists || app.staticTexts["Experimental"].exists,
+                      "No Experimental section")
+        XCTAssertTrue(app.switches["settings.plainLiveView"].exists)
+        XCTAssertTrue(app.switches["settings.wbEyedropper"].exists)
+        XCTAssertFalse(app.switches["settings.rawStack"].exists, "Stacked RAW moved to Photo format")
+
+        let allLenses = app.switches["settings.allLenses"]
+        swipes = 0
+        while !allLenses.isHittable && swipes < 6 { app.swipeUp(); swipes += 1 }
+        XCTAssertTrue(allLenses.exists, "No All lenses at once switch")
+        XCTAssertEqual(allLenses.value as? String, "0", "All lenses at once is off by default")
+    }
+
     /// The silent-shutter option exists and can be turned on.
     func testShutterSoundToggleIsInSettings() {
         tapOffLabel(app.buttons["topbar.settings"], dx: 0.5, dy: 0.5)
@@ -227,11 +338,13 @@ final class ControlHitTargetTests: XCTestCase {
         while !link.isHittable && swipes < 12 { app.swipeUp(); swipes += 1 }
         XCTAssertTrue(link.exists, "Settings has no Diagnostics entry")
         link.tap()
-        let text = app.staticTexts["diagnostics.text"]
+        let text = app.textViews["diagnostics.text"]
         XCTAssertTrue(text.waitForExistence(timeout: 4), "Diagnostics didn't open")
-        let launched = NSPredicate(format: "label CONTAINS 'launch'")
+        let launched = NSPredicate(format: "value CONTAINS 'launch'")
         expectation(for: launched, evaluatedWith: text)
         waitForExpectations(timeout: 4)
+        // Copy works straight from the log, whatever the view is doing.
+        XCTAssertTrue(app.buttons["diagnostics.copy"].exists)
     }
 
     /// The empty strip above the controls overlaps the bottom of the viewfinder. Taps there

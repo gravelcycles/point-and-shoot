@@ -91,6 +91,69 @@ final class PhotoPlannerTests: XCTestCase {
         XCTAssertGreaterThan(checked, 1000)
     }
 
+    // MARK: Stacked RAW
+
+    func testStackedRAWOnlyWhereBracketsCanTakeBayer() {
+        var checked = 0
+        for base in allSettings() {
+            var s = base
+            s.rawStack = true
+            for caps0 in allCaps() {
+                for bracketMax in [0, 2, 3] {
+                    for flashAvailable in [false, true] {
+                        var caps = caps0
+                        caps.bracketMax = bracketMax
+                        caps.flash = flashAvailable
+                        for burst in [false, true] {
+                            let d = PhotoPlanner.decide(s, burst: burst, caps: caps)
+                            let ctx = "flash=\(s.flash) burst=\(burst) caps=\(caps)"
+                            checked += 1
+                            let canStack = !burst && caps.bayerRAW && !caps.zoomed && bracketMax >= 2
+                                && !(flashAvailable && s.flash != .off)
+                            if canStack {
+                                XCTAssertEqual(d.raw, .bayer, ctx)
+                                XCTAssertEqual(d.stackFrames, RawStackFrames.clamp(s.rawStackFrames), ctx)
+                                XCTAssertFalse(d.flash, "Brackets never flash: \(ctx)")
+                                XCTAssertEqual(d.prioritization, .speed, ctx)
+                                XCTAssertTrue(d.standardDimensions, ctx)
+                                XCTAssertNil(d.fallbackNote, ctx)
+                            } else {
+                                XCTAssertEqual(d.stackFrames, 0, ctx)
+                                if !burst { XCTAssertNotNil(d.fallbackNote, "Not stacking must say why: \(ctx)") }
+                            }
+                            if caps.zoomed { XCTAssertNotEqual(d.raw, .bayer, "Bayer while zoomed crashes: \(ctx)") }
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertGreaterThan(checked, 1000)
+    }
+
+    func testStackOffChangesNothing() {
+        var caps = PhotoPlanner.Capabilities()
+        caps.bracketMax = 3
+        let d = PhotoPlanner.decide(CameraSettings(), burst: false, caps: caps)
+        XCTAssertEqual(d.stackFrames, 0)
+        XCTAssertEqual(d.raw, .proRAW)
+    }
+
+    func testBracketSplits() {
+        XCTAssertEqual(RawStackFrames.brackets(frames: 8, max: 3), [3, 3, 2])
+        XCTAssertEqual(RawStackFrames.brackets(frames: 4, max: 3), [2, 2])
+        XCTAssertEqual(RawStackFrames.brackets(frames: 16, max: 3), [3, 3, 3, 3, 2, 2])
+        XCTAssertEqual(RawStackFrames.brackets(frames: 8, max: 2), [2, 2, 2, 2])
+        XCTAssertEqual(RawStackFrames.brackets(frames: 8, max: 0), [])
+        for frames in 2...16 {
+            for limit in 2...5 {
+                let b = RawStackFrames.brackets(frames: frames, max: limit)
+                XCTAssertEqual(b.reduce(0, +), frames)
+                XCTAssertTrue(b.allSatisfy { $0 >= 1 && $0 <= limit })
+                XCTAssertLessThanOrEqual((b.max() ?? 0) - (b.min() ?? 0), 1)
+            }
+        }
+    }
+
     func testDefaultShootsProRAW() {
         let s = CameraSettings()
         XCTAssertTrue(s.shootsProRAW)
