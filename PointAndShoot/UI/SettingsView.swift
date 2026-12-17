@@ -17,7 +17,8 @@ struct SettingsView: View {
     @State private var importMessage: String?
     @State private var confirmReset: ResetKind?
     /// Turning Store Forever off would move this many photos to the Trash right away.
-    @State private var confirmStopStoring = 0
+    /// Turning Store New Photos Forever on: how many photos aren't tagged Keep yet.
+    @State private var confirmKeepExisting = 0
     @State private var showDiagnostics = false
 
     enum Tab: String, CaseIterable, Identifiable {
@@ -119,32 +120,44 @@ struct SettingsView: View {
 
     // MARK: General
 
+    private func setStoreForever(_ on: Bool) {
+        camera.update { $0.storeForever = on }
+        ShotStore.shared.keepsNewPhotos = on
+    }
+
     @ViewBuilder
     private func general(_ s: CameraSettings) -> some View {
         Section {
             Toggle("Store New Photos Forever", isOn: Binding(
                 get: { camera.settings.storeForever },
                 set: { on in
-                    let due = on ? 0 : ShotRetention.dueForTrash(ShotStore.shared.shots, now: Date(), storeForever: false).count
-                    if due > 0 { confirmStopStoring = due } else { camera.update { $0.storeForever = on } }
+                    // Turning it on asks about the photos already here; off changes nothing
+                    // already taken (photos saved while it was on stay kept).
+                    let unkept = on ? ShotStore.shared.shots.filter { !$0.keep }.count : 0
+                    if unkept > 0 { confirmKeepExisting = unkept } else { setStoreForever(on) }
                 }))
                 .accessibilityIdentifier("settings.storeForever")
                 // Its own anchor (one presentation per view).
                 .confirmationDialog(
-                    confirmStopStoring == 1 ? "1 photo is older than 30 days" : "\(confirmStopStoring) photos are older than 30 days",
-                    isPresented: Binding(get: { confirmStopStoring > 0 }, set: { if !$0 { confirmStopStoring = 0 } }),
+                    "Keep the photos you already have too?",
+                    isPresented: Binding(get: { confirmKeepExisting > 0 }, set: { if !$0 { confirmKeepExisting = 0 } }),
                     titleVisibility: .visible) {
-                    Button("Move to Trash", role: .destructive) {
-                        camera.update { $0.storeForever = false }
-                        ShotStore.shared.applyRetention(storeForever: false)
+                    Button("Keep All Existing Photos") {
+                        let store = ShotStore.shared
+                        store.setKeep(true, for: store.shots.filter { !$0.keep }.map(\.id))
+                        setStoreForever(true)
                     }
+                    Button("Only New Photos") { setStoreForever(true) }
+                    Button("Cancel", role: .cancel) {}
                 } message: {
-                    Text("Without Store Forever, photos not tagged Keep move to the Trash after 30 days. These are already past that. Tag the ones you want with Keep first, or cancel.")
+                    Text(confirmKeepExisting == 1
+                         ? "1 photo isn't tagged Keep. Keep it too, or let it keep its countdown and store only new photos forever."
+                         : "\(confirmKeepExisting) photos aren't tagged Keep. Keep them all too, or let them keep their countdown and store only new photos forever.")
                 }
         } header: {
             Text("RAW File Storage")
         } footer: {
-            Text("When off, photos move to the Trash 30 days after they're taken unless tagged Keep (the bookmark in the viewer). The Trash empties itself after another 30 days. Exported photos stay in Photos.")
+            Text("Photos move to the Trash 30 days after they're taken unless tagged Keep (the bookmark in the viewer). When on, every new photo is tagged Keep as it's saved; photos you already have keep their countdown unless you keep them. Turning it off doesn't change photos already taken. The Trash empties itself after another 30 days. Exported photos stay in Photos.")
         }
         Section {
             Toggle("Auto Export", isOn: camera.binding(\.autoExport))

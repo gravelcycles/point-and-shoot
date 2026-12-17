@@ -198,9 +198,12 @@ Chromagraph. Nothing reaches your camera roll until you tap Export, or turn on A
     archive or trash several at once. The **Trash** keeps photos 30 days.
     - **Selecting works like Photos:** hold a photo to start selecting with it; in Select
       mode tap (or hold) photos to pick them; keep holding and drag, or sweep sideways
-      across a row in Select mode, to pick a run of photos at once.
+      across a row in Select mode, to pick a run of photos at once. Drag to the top or
+      bottom edge and the grid scrolls, selecting as it goes.
 - **30 days by default**: photos you haven't tagged Keep move to the Trash 30 days after
-  you took them (Preferences → General → Store New Photos Forever turns that off).
+  you took them. Preferences → General → **Store New Photos Forever** tags every new
+  photo Keep; turning it on asks whether to keep the photos you already have too, or let
+  them keep their countdown. Turning it off doesn't change photos already taken.
 - **Edit** opens the editor: **Looks · Tone · Color · Texture · Crop**, each with labelled
   sliders (double-tap one to reset it; every drag is one Undo step).
   - **Looks**: Phromagraph (Chromagraph, measured), Punch and Noir; Film Stocks;

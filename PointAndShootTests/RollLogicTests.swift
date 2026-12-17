@@ -115,4 +115,26 @@ final class RollLogicTests: XCTestCase {
         XCTAssertEqual(run.selection(in: ids), [ids[2]])
         XCTAssertEqual(run.selection(in: []), [])
     }
+
+    /// Selecting near the grid's edges scrolls it, like Photos: nothing in the middle,
+    /// faster deeper into the edge zone, full speed at or past the edge, up at the top and
+    /// down at the bottom.
+    func testGridAutoScrollSpeed() {
+        let top: CGFloat = 100, bottom: CGFloat = 800
+        let z = GridAutoScroll.zone, full = GridAutoScroll.maxSpeed
+        XCTAssertEqual(GridAutoScroll.speed(y: 450, top: top, bottom: bottom), 0, "the middle doesn't scroll")
+        XCTAssertEqual(GridAutoScroll.speed(y: top + z + 1, top: top, bottom: bottom), 0)
+        XCTAssertEqual(GridAutoScroll.speed(y: bottom - z - 1, top: top, bottom: bottom), 0)
+        let gentle = GridAutoScroll.speed(y: top + z * 0.75, top: top, bottom: bottom)
+        let hard = GridAutoScroll.speed(y: top + z * 0.1, top: top, bottom: bottom)
+        XCTAssertLessThan(gentle, 0, "near the top: up")
+        XCTAssertLessThan(hard, gentle, "deeper is faster")
+        XCTAssertEqual(GridAutoScroll.speed(y: top, top: top, bottom: bottom), -full)
+        XCTAssertEqual(GridAutoScroll.speed(y: top - 300, top: top, bottom: bottom), -full, "past the edge: full speed")
+        XCTAssertGreaterThan(GridAutoScroll.speed(y: bottom - z * 0.5, top: top, bottom: bottom), 0, "near the bottom: down")
+        XCTAssertEqual(GridAutoScroll.speed(y: bottom + 50, top: top, bottom: bottom), full)
+        // A short grid still has a middle.
+        XCTAssertEqual(GridAutoScroll.speed(y: 150, top: 100, bottom: 200), 0)
+        XCTAssertEqual(GridAutoScroll.speed(y: 100, top: 100, bottom: 100), 0)
+    }
 }
