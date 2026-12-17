@@ -10,15 +10,21 @@ import XCTest
 final class ShotStoreTests: XCTestCase {
     private var root: URL!
     private var store: ShotStore!
+    /// Each test's own defaults (the Store Forever grace is once per install).
+    private var defaults: UserDefaults!
+    private var defaultsSuite = ""
 
     override func setUp() async throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("shots-\(UUID().uuidString)")
         store = ShotStore(root: root)
         await store.load()
+        defaultsSuite = "shotstore-tests-\(UUID().uuidString)"
+        defaults = UserDefaults(suiteName: defaultsSuite)
     }
 
     override func tearDown() async throws {
         try? FileManager.default.removeItem(at: root)
+        defaults?.removePersistentDomain(forName: defaultsSuite)
     }
 
     private func jpeg(_ color: UIColor = .orange, size: CGSize = CGSize(width: 600, height: 400)) -> Data {
@@ -160,22 +166,19 @@ final class ShotStoreTests: XCTestCase {
         let fresh = shot(daysOld: 29, now: now)
         let old = shot(daysOld: 31, now: now)
         let kept = shot(daysOld: 90, keep: true, now: now)
-        XCTAssertEqual(ShotRetention.dueForTrash([fresh, old, kept], now: now, storeForever: false), [old.id])
-        XCTAssertEqual(ShotRetention.dueForTrash([fresh, old, kept], now: now, storeForever: true), [],
-                       "Store Forever never trashes anything")
+        XCTAssertEqual(ShotRetention.dueForTrash([fresh, old, kept], now: now), [old.id])
 
         let recentlyTrashed = shot(daysOld: 40, trashedDaysAgo: 5, now: now)
         let longTrashed = shot(daysOld: 80, trashedDaysAgo: 31, now: now)
         XCTAssertEqual(ShotRetention.dueForPurge([recentlyTrashed, longTrashed], now: now), [longTrashed.id])
 
-        XCTAssertEqual(ShotRetention.daysLeft(fresh, now: now, storeForever: false), 1)
+        XCTAssertEqual(ShotRetention.daysLeft(fresh, now: now), 1)
         var imported = shot(daysOld: 365, now: now)
         imported.added = now.addingTimeInterval(-2 * 86_400)
-        XCTAssertEqual(ShotRetention.dueForTrash([imported], now: now, storeForever: false), [],
+        XCTAssertEqual(ShotRetention.dueForTrash([imported], now: now), [],
                        "the 30 days start when it entered the library")
-        XCTAssertEqual(ShotRetention.daysLeft(imported, now: now, storeForever: false), 28)
-        XCTAssertNil(ShotRetention.daysLeft(kept, now: now, storeForever: false))
-        XCTAssertNil(ShotRetention.daysLeft(fresh, now: now, storeForever: true))
+        XCTAssertEqual(ShotRetention.daysLeft(imported, now: now), 28)
+        XCTAssertNil(ShotRetention.daysLeft(kept, now: now))
     }
 
     func testApplyRetentionMovesOldShotsAndPurgesOldTrash() async throws {
@@ -185,15 +188,15 @@ final class ShotStoreTests: XCTestCase {
         let kept = try await addShot(captured: now.addingTimeInterval(-90 * 86_400))
         store.setKeep(true, for: [kept.id])
 
-        store.applyRetention(storeForever: false, now: now)
+        store.applyRetention(storeNewForever: false, now: now, defaults: defaults)
         XCTAssertEqual(Set(store.shots.map(\.id)), [old.id, kept.id], "an import of an older RAW isn't trashed on arrival")
 
-        store.applyRetention(storeForever: false, now: now.addingTimeInterval(31 * 86_400))
+        store.applyRetention(storeNewForever: false, now: now.addingTimeInterval(31 * 86_400), defaults: defaults)
         XCTAssertEqual(store.shots.map(\.id), [kept.id])
         XCTAssertEqual(store.trash.map(\.id), [old.id])
 
         // 30 more days in the Trash: gone for good.
-        store.applyRetention(storeForever: false, now: now.addingTimeInterval(62 * 86_400))
+        store.applyRetention(storeNewForever: false, now: now.addingTimeInterval(62 * 86_400), defaults: defaults)
         XCTAssertNil(store.shot(old.id))
         XCTAssertFalse(FileManager.default.fileExists(atPath: store.dir(old.id).path))
         XCTAssertEqual(store.shots.map(\.id), [kept.id])
@@ -202,10 +205,10 @@ final class ShotStoreTests: XCTestCase {
     func testRestoringAShotPastIts30DaysStartsAFresh30() async throws {
         let shot = try await addShot()
         let later = Date().addingTimeInterval(31 * 86_400)
-        store.applyRetention(storeForever: false, now: later)
+        store.applyRetention(storeNewForever: false, now: later, defaults: defaults)
         XCTAssertEqual(store.trash.map(\.id), [shot.id])
         store.restore([shot.id], now: later)
-        store.applyRetention(storeForever: false, now: later.addingTimeInterval(10 * 86_400))
+        store.applyRetention(storeNewForever: false, now: later.addingTimeInterval(10 * 86_400), defaults: defaults)
         XCTAssertNotNil(store.shots.first { $0.id == shot.id }, "put back past its 30 days, it gets a fresh 30")
     }
 
@@ -214,14 +217,84 @@ final class ShotStoreTests: XCTestCase {
         store.moveToTrash([shot.id])
         store.restore([shot.id])
         XCTAssertNil(store.shot(shot.id)?.restoredAt, "an Undo doesn't reset its 30 days")
-        store.applyRetention(storeForever: false, now: Date().addingTimeInterval(31 * 86_400))
+        store.applyRetention(storeNewForever: false, now: Date().addingTimeInterval(31 * 86_400), defaults: defaults)
         XCTAssertTrue(store.shots.isEmpty)
     }
 
-    func testStoreForeverNeverTrashes() async throws {
+    /// Store New Photos Forever tags each new photo Keep; photos taken before it was on keep
+    /// their countdown (and their "N days left") and still go to the Trash when due. Turning
+    /// it off leaves the kept ones kept.
+    func testStoreNewPhotosForeverKeepsOnlyNewPhotos() async throws {
+        let now = Date()
+        let before = try await addShot()
+        store.applyRetention(storeNewForever: true, now: now, defaults: defaults)
+        XCTAssertTrue(store.keepsNewPhotos)
+        let after = try await addShot()
+        XCTAssertEqual(store.shot(after.id)?.keep, true, "a new photo is kept")
+        XCTAssertEqual(store.shot(before.id)?.keep, false, "a photo from before isn't")
+        XCTAssertNotNil(ShotRetention.daysLeft(store.shot(before.id)!, now: now), "and still shows its countdown")
+        XCTAssertNil(ShotRetention.daysLeft(store.shot(after.id)!, now: now))
+
+        store.applyRetention(storeNewForever: true, now: now.addingTimeInterval(31 * 86_400), defaults: defaults)
+        XCTAssertEqual(store.shots.map(\.id), [after.id], "the earlier photo still goes when due")
+        XCTAssertEqual(store.trash.map(\.id), [before.id])
+
+        // Off: nothing already taken changes, and new photos count down again.
+        store.applyRetention(storeNewForever: false, now: now.addingTimeInterval(400 * 86_400), defaults: defaults)
+        XCTAssertEqual(store.shot(after.id)?.keep, true)
+        XCTAssertNotNil(store.shots.first { $0.id == after.id })
+        let later = try await addShot()
+        XCTAssertEqual(store.shot(later.id)?.keep, false)
+    }
+
+    /// Kept photos (by hand, or "Keep All Existing Photos") survive any number of sweeps,
+    /// with the setting on or off; un-keeping one gives its countdown back.
+    func testKeptPhotosAreNeverTrashed() async throws {
+        let now = Date()
+        let a = try await addShot(), b = try await addShot()
+        store.setKeep(true, for: store.shots.filter { !$0.keep }.map(\.id))
+        for on in [false, true] {
+            store.applyRetention(storeNewForever: on, now: now.addingTimeInterval(400 * 86_400), defaults: defaults)
+        }
+        XCTAssertEqual(Set(store.shots.map(\.id)), [a.id, b.id])
+        store.setKeep(false, for: [a.id])
+        XCTAssertNotNil(ShotRetention.daysLeft(store.shot(a.id)!, now: now))
+        store.applyRetention(storeNewForever: false, now: now.addingTimeInterval(31 * 86_400), defaults: defaults)
+        XCTAssertEqual(store.trash.map(\.id), [a.id])
+        XCTAssertEqual(store.shots.map(\.id), [b.id])
+    }
+
+    /// The update: Store Forever used to pause the sweep for every photo, so photos taken
+    /// while it was on were never tagged Keep. With it on, the first sweep gives unkept
+    /// photos already past 30 days a fresh 30 instead of trashing them; once only, and
+    /// nothing at all with it off.
+    func testStoreForeverGraceOnTheUpdate() async throws {
+        let now = Date()
+        let old = try await addShot(captured: now)
+        let kept = try await addShot(captured: now)
+        store.setKeep(true, for: [kept.id])
+        let at = now.addingTimeInterval(40 * 86_400)
+        XCTAssertEqual(ShotRetention.dueForTrash(store.shots, now: at), [old.id])
+
+        store.applyRetention(storeNewForever: true, now: at, defaults: defaults)
+        XCTAssertEqual(Set(store.shots.map(\.id)), [old.id, kept.id], "nothing trashed on the update")
+        XCTAssertEqual(store.shot(old.id)?.restoredAt, at)
+        XCTAssertNil(store.shot(kept.id)?.restoredAt)
+        XCTAssertEqual(ShotRetention.daysLeft(store.shot(old.id)!, now: at), 30, "a fresh 30, shown")
+        XCTAssertTrue(defaults.bool(forKey: ShotStore.storeForeverGraceKey))
+
+        // Once: 31 days later it goes like any unkept photo.
+        store.applyRetention(storeNewForever: true, now: at.addingTimeInterval(31 * 86_400), defaults: defaults)
+        XCTAssertEqual(store.shots.map(\.id), [kept.id])
+        XCTAssertEqual(store.trash.map(\.id), [old.id])
+    }
+
+    func testNoGraceWithStoreForeverOff() async throws {
         let shot = try await addShot()
-        store.applyRetention(storeForever: true, now: Date().addingTimeInterval(400 * 86_400))
-        XCTAssertNotNil(store.shots.first { $0.id == shot.id })
+        let at = Date().addingTimeInterval(40 * 86_400)
+        store.applyRetention(storeNewForever: false, now: at, defaults: defaults)
+        XCTAssertEqual(store.trash.map(\.id), [shot.id])
+        XCTAssertTrue(defaults.bool(forKey: ShotStore.storeForeverGraceKey), "spent: turning it on later gives none")
     }
 
     func testAGradeSavedWhileDevelopingIsNotOverwritten() async throws {

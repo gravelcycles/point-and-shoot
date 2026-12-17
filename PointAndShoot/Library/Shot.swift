@@ -206,10 +206,11 @@ enum ShotRetention {
     static let keepDays = 30
     static let trashDays = 30
 
-    /// Shots to move to the trash now: older than 30 days, not tagged Keep, unless the
-    /// user stores everything forever.
-    static func dueForTrash(_ shots: [Shot], now: Date, storeForever: Bool) -> [UUID] {
-        guard !storeForever else { return [] }
+    /// Shots to move to the trash now: older than 30 days and not tagged Keep. Store New
+    /// Photos Forever works through Keep (`ShotStore.keepsNewPhotos` tags each new photo), so
+    /// photos taken before it was turned on keep their countdown (the owner: turning it on
+    /// made existing photos stop showing "this will be auto deleted in N days").
+    static func dueForTrash(_ shots: [Shot], now: Date) -> [UUID] {
         let cutoff = now.addingTimeInterval(-Double(keepDays) * 86_400)
         return shots.filter { $0.trashedAt == nil && !$0.keep && $0.retentionStart < cutoff }.map(\.id)
     }
@@ -221,8 +222,8 @@ enum ShotRetention {
     }
 
     /// Days left before an unkept shot goes to the trash (nil when it never will).
-    static func daysLeft(_ shot: Shot, now: Date, storeForever: Bool) -> Int? {
-        guard !storeForever, !shot.keep, shot.trashedAt == nil else { return nil }
+    static func daysLeft(_ shot: Shot, now: Date) -> Int? {
+        guard !shot.keep, shot.trashedAt == nil else { return nil }
         let due = shot.retentionStart.addingTimeInterval(Double(keepDays) * 86_400)
         return max(0, Int(ceil(due.timeIntervalSince(now) / 86_400)))
     }

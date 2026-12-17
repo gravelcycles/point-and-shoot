@@ -13,6 +13,11 @@ import UIKit
 /// on the iOS version. The scroll view's pan waits for the sweep to fail, and the sweep
 /// fails at once unless it's a sideways drag in Select mode, so scrolling is unchanged.
 /// Points are in window coordinates (the grid's cells report `.global` frames).
+///
+/// While either is selecting, a finger near the top or bottom edge scrolls the grid, faster
+/// the closer it gets (`GridAutoScroll`), and the run keeps following the finger over the
+/// photos scrolling under it, like Photos (the owner: "it doesn't scroll select like iphone
+/// does"). A finger over the pinned day header counts as the row just below it.
 struct GridSelectGestures: UIViewRepresentable {
     enum Phase { case began, changed, ended }
 
@@ -74,6 +79,11 @@ struct GridSelectGestures: UIViewRepresentable {
         private(set) weak var scrollView: UIScrollView?
         private var press: UILongPressGestureRecognizer!
         private var sweep: UIPanGestureRecognizer!
+        /// The gesture selecting right now and the finger's last point (window coordinates).
+        private var active: UIGestureRecognizer?
+        private var finger: CGPoint?
+        private var link: CADisplayLink?
+        private var lastTick: CFTimeInterval = 0
 
         init(_ parent: GridSelectGestures) {
             self.parent = parent
@@ -95,6 +105,7 @@ struct GridSelectGestures: UIViewRepresentable {
         }
 
         func detach() {
+            stopAutoScroll()
             press.view?.removeGestureRecognizer(press)
             sweep.view?.removeGestureRecognizer(sweep)
             scrollView = nil
@@ -111,19 +122,92 @@ struct GridSelectGestures: UIViewRepresentable {
 
         @objc private func pressed(_ g: UILongPressGestureRecognizer) {
             guard let phase = Self.phase(g.state) else { return }
-            parent.onPress(phase, g.location(in: nil))
+            let p = g.location(in: nil)
+            switch phase {
+            case .began:
+                parent.onPress(.began, p)
+                follow(g, at: p)
+            case .changed:
+                parent.onPress(.changed, clamped(p))
+                follow(g, at: p)
+            case .ended:
+                stopAutoScroll()
+                parent.onPress(.ended, p)
+            }
         }
 
         @objc private func swept(_ g: UIPanGestureRecognizer) {
             guard let phase = Self.phase(g.state) else { return }
             // Where the finger went down, not where the pan was recognized (~10 pt later),
             // so the first photo under the finger is part of the run.
+            let p = g.location(in: nil)
             if phase == .began {
                 let t = g.translation(in: nil)
-                let p = g.location(in: nil)
                 parent.onSweep(.began, CGPoint(x: p.x - t.x, y: p.y - t.y))
             }
-            parent.onSweep(phase == .began ? .changed : phase, g.location(in: nil))
+            if phase == .ended {
+                stopAutoScroll()
+                parent.onSweep(.ended, p)
+            } else {
+                parent.onSweep(.changed, clamped(p))
+                follow(g, at: p)
+            }
+        }
+
+        // MARK: Scrolling at the edges
+
+        /// The grid's visible content in window coordinates: inside the nav bar and the
+        /// bottom bars, below the pinned day header.
+        private var visibleBand: (top: CGFloat, bottom: CGFloat)? {
+            guard let scroll = scrollView, scroll.window != nil else { return nil }
+            let frame = scroll.convert(scroll.bounds, to: nil)
+            let inset = scroll.adjustedContentInset
+            let top = frame.minY + inset.top + GridAutoScroll.headerHeight
+            let bottom = frame.maxY - inset.bottom
+            return bottom > top ? (top, bottom) : nil
+        }
+
+        /// The finger's point for picking a photo: over the pinned header (or above it), the
+        /// row just below; under the grid, its last row.
+        private func clamped(_ p: CGPoint) -> CGPoint {
+            guard let band = visibleBand else { return p }
+            return CGPoint(x: p.x, y: min(max(p.y, band.top + 1), band.bottom - 1))
+        }
+
+        private func follow(_ g: UIGestureRecognizer, at p: CGPoint) {
+            active = g
+            finger = p
+            guard link == nil else { return }
+            lastTick = 0
+            let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
+            link.add(to: .main, forMode: .common)
+            self.link = link
+        }
+
+        private func stopAutoScroll() {
+            link?.invalidate()
+            link = nil
+            active = nil
+            finger = nil
+        }
+
+        @objc private func tick(_ link: CADisplayLink) {
+            guard let scroll = scrollView, let p = finger, let g = active, let band = visibleBand else {
+                stopAutoScroll()
+                return
+            }
+            let dt = lastTick == 0 ? 1.0 / 60 : min(link.timestamp - lastTick, 0.05)
+            lastTick = link.timestamp
+            let speed = GridAutoScroll.speed(y: p.y, top: band.top, bottom: band.bottom)
+            guard speed != 0 else { return }
+            let inset = scroll.adjustedContentInset
+            let minY = -inset.top
+            let maxY = max(minY, scroll.contentSize.height - scroll.bounds.height + inset.bottom)
+            let y = min(max(scroll.contentOffset.y + speed * CGFloat(dt), minY), maxY)
+            guard y != scroll.contentOffset.y else { return }
+            scroll.contentOffset.y = y
+            // The photos moved under a still finger: the run follows.
+            if g === press { parent.onPress(.changed, clamped(p)) } else { parent.onSweep(.changed, clamped(p)) }
         }
 
         func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
@@ -142,6 +226,33 @@ struct GridSelectGestures: UIViewRepresentable {
                                shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
             g === sweep && other === scrollView?.panGestureRecognizer
         }
+    }
+}
+
+/// How fast the grid scrolls while selecting with a finger near its top or bottom edge
+/// (pure, unit-tested): nothing in the middle, then faster the deeper into the edge zone,
+/// full speed at or past the edge.
+enum GridAutoScroll {
+    /// The pinned day header's height: a finger on it is already at the top edge.
+    static let headerHeight: CGFloat = 36
+    /// How far from each edge scrolling starts.
+    static let zone: CGFloat = 70
+    /// Points per second at (or past) the edge.
+    static let maxSpeed: CGFloat = 1500
+
+    /// Negative scrolls up (toward older photos), positive down.
+    static func speed(y: CGFloat, top: CGFloat, bottom: CGFloat) -> CGFloat {
+        let z = min(zone, (bottom - top) / 3)
+        guard z > 0 else { return 0 }
+        if y < top + z {
+            let d = min(1, (top + z - y) / z)
+            return -maxSpeed * d * d
+        }
+        if y > bottom - z {
+            let d = min(1, (y - (bottom - z)) / z)
+            return maxSpeed * d * d
+        }
+        return 0
     }
 }
 

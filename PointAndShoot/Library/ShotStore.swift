@@ -35,6 +35,10 @@ final class ShotStore {
     /// Shots whose graded preview is being rendered (fresh captures, edited grades).
     private(set) var developing: Set<UUID> = []
     private(set) var isLoaded = false
+    /// Store New Photos Forever (`CameraSettings.storeForever`): every photo added while it's
+    /// on is tagged Keep as it's saved. Photos already in the library keep their countdown.
+    /// Set from the setting at launch, on every return to the app and when it's switched.
+    var keepsNewPhotos = false
 
     @ObservationIgnored private(set) var orderedIDs: [UUID] = []
     @ObservationIgnored private var shotIndexByID: [UUID: Int] = [:]
@@ -374,6 +378,7 @@ final class ShotStore {
              shadowBiasStops: Double? = nil) async throws -> Shot {
         var shot = Shot(id: id, captured: captured, kind: kind, original: "original.\(fileExtension)")
         shot.added = Date()
+        shot.keep = keepsNewPhotos
         shot.rawClipped = exposureCheck?.clipped
         shot.rawStopsUnder = exposureCheck?.medianStopsUnder
         shot.stackFrames = stackFrames
@@ -648,7 +653,7 @@ final class ShotStore {
             back[i].trashedAt = nil
             // Only a shot already past its 30 days gets a fresh 30 from now (or the next
             // sweep would trash it again); an Undo keeps the days it had.
-            if !ShotRetention.dueForTrash([back[i]], now: now, storeForever: false).isEmpty {
+            if !ShotRetention.dueForTrash([back[i]], now: now).isEmpty {
                 back[i].restoredAt = now
             }
             writes.append((back[i], dir(back[i].id).appendingPathComponent("shot.json")))
@@ -704,14 +709,35 @@ final class ShotStore {
         deleteForeverAsync(trash.map(\.id), onComplete: onComplete)
     }
 
-    /// The 30-day sweep: unkept shots to the trash, old trash deleted.
-    func applyRetention(storeForever: Bool, now: Date = Date()) {
+    /// The 30-day sweep: unkept shots to the trash, old trash deleted. `storeNewForever` is
+    /// the Store New Photos Forever setting: it's kept in step (`keepsNewPhotos`), and the
+    /// first sweep with it on after the update gives its grace (`graceForStoreForever`).
+    func applyRetention(storeNewForever: Bool, now: Date = Date(), defaults: UserDefaults = .standard) {
+        keepsNewPhotos = storeNewForever
+        graceForStoreForever(settingOn: storeNewForever, now: now, defaults: defaults)
         Diag.measure("applyRetention(\(shots.count))", slowThresholdMs: 25) {
-            let toTrash = ShotRetention.dueForTrash(shots, now: now, storeForever: storeForever)
+            let toTrash = ShotRetention.dueForTrash(shots, now: now)
             if !toTrash.isEmpty { moveToTrash(toTrash, now: now) }
             let toPurge = ShotRetention.dueForPurge(trash, now: now)
             if !toPurge.isEmpty { deleteForever(toPurge) }
         }
+    }
+
+    /// Before 2026-12-17 Store Forever switched the 30-day sweep off for the whole library,
+    /// so photos taken while it was on were never tagged Keep. Once, on the first sweep after
+    /// the library loads in this version: with the setting on, unkept photos already past
+    /// their 30 days get a fresh 30 (`restoredAt`) instead of going to the Trash at once.
+    /// Every other photo keeps its countdown.
+    static let storeForeverGraceKey = "retention.storeForeverGrace.v1"
+
+    func graceForStoreForever(settingOn: Bool, now: Date = Date(), defaults: UserDefaults = .standard) {
+        guard isLoaded, !defaults.bool(forKey: Self.storeForeverGraceKey) else { return }
+        defaults.set(true, forKey: Self.storeForeverGraceKey)
+        guard settingOn else { return }
+        let due = ShotRetention.dueForTrash(shots, now: now)
+        guard !due.isEmpty else { return }
+        batchUpdate(due) { $0.restoredAt = now }
+        Diag.log(.roll, "store forever now covers new photos only: \(due.count) unkept photos past 30 days get a fresh 30")
     }
 
     // MARK: Images

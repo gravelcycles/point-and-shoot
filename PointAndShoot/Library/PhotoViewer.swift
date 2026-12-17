@@ -626,8 +626,7 @@ struct PhotoViewer: View {
                     .disabled(shot == nil)
             }
             if shot != nil {
-                LiveInfoLine(store: store, scrubState: scrubState, fallbackShot: shot,
-                             storeForever: camera.settings.storeForever)
+                LiveInfoLine(store: store, scrubState: scrubState, fallbackShot: shot)
             } else if selectedID == Self.pendingID {
                 Text("Saving…").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
             }
@@ -874,7 +873,6 @@ private struct LiveInfoLine: View {
     let store: ShotStore
     let scrubState: FilmstripScrubState
     let fallbackShot: Shot?
-    let storeForever: Bool
 
     var body: some View {
         if let shot = scrubState.shotID.flatMap({ store.shot($0) }) ?? fallbackShot {
@@ -923,7 +921,7 @@ private struct LiveInfoLine: View {
                 if shot.keep {
                     Label("Kept", systemImage: "bookmark.fill")
                         .font(.system(size: 10, weight: .semibold)).foregroundStyle(Color.tan)
-                } else if let days = ShotRetention.daysLeft(shot, now: Date(), storeForever: storeForever) {
+                } else if let days = ShotRetention.daysLeft(shot, now: Date()) {
                     Text(days == 1 ? "1 day left" : "\(days) days left")
                         .font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
                 }

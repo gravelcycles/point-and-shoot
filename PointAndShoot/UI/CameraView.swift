@@ -122,7 +122,7 @@ struct CameraView: View {
                 startEnergyLog()
                 Task { await camera.syncSettingsFromAppContext() }
                 #if !APP_EXTENSION
-                store.applyRetention(storeForever: camera.settings.storeForever)
+                store.applyRetention(storeNewForever: camera.settings.storeForever)
                 store.redevelopMissing()
                 Task { await LockedCaptureImporter.importPending() }
                 #endif

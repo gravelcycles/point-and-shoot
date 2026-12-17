@@ -35,6 +35,8 @@ struct PointAndShootApp: App {
                     }
                 }
                 .onAppear {
+                    // Before anything can be captured or imported.
+                    store.keepsNewPhotos = camera.settings.storeForever
                     FilmPipeline.prewarm()
                     LockedCaptureImporter.startObserving()
                     Task {
@@ -44,7 +46,7 @@ struct PointAndShootApp: App {
                             seeded = true
                         } else {
                             await store.load()
-                            store.applyRetention(storeForever: camera.settings.storeForever)
+                            store.applyRetention(storeNewForever: camera.settings.storeForever)
                         }
                     }
                 }
