@@ -90,7 +90,7 @@ extension AppleToneMap {
     /// folder, or built now. Blocking: call it off the main thread.
     static func gain(for shot: Shot, in dir: URL) -> CIImage? {
         guard shot.isRAW else { return nil }
-        let original = dir.appendingPathComponent(shot.original)
+        let original = ShotRenderer.originalURL(for: shot, in: dir)
         let stamp = fileStamp(original)
         let key = "\(shot.id.uuidString)|\(stamp.size)|\(stamp.date)" as NSString
         if let hit = memory.object(forKey: key) { return hit.image }

@@ -30,8 +30,13 @@ struct MetalImageView: UIViewRepresentable {
     var pixelSize: CGSize = .zero
     /// Reports the zoom scale as it changes (1 = fit).
     var onZoom: (CGFloat) -> Void = { _ in }
+    /// Reports the live zoom state (scale + offset in view points) so canvas overlays align.
+    var onZoomState: (ZoomState) -> Void = { _ in }
     /// A two-finger gesture started or ended (the editor ignores its own drag meanwhile).
     var onPinch: (Bool) -> Void = { _ in }
+    /// Optional single-finger brush drawing hook (Mask Refine mode): receives phase, point
+    /// in view coordinates, and view bounds size. Cancels cleanly if a two-finger pinch begins.
+    var onBrush: ((MaskBrushPhase, CGPoint, CGSize) -> Void)? = nil
     /// Press and hold on the photo (true while held, false on lift): the editor shows the
     /// untouched original meanwhile. nil = off (Crop).
     var onHold: ((Bool) -> Void)? = nil
@@ -78,7 +83,9 @@ struct MetalImageView: UIViewRepresentable {
         c.oneFingerPan = oneFingerPan
         c.pixelSize = pixelSize
         c.onZoom = onZoom
+        c.onZoomState = onZoomState
         c.onPinch = onPinch
+        c.onBrush = onBrush
         c.onHold = onHold
         // Zoom off (Crop, still loading): back to fit, so the crop handles line up.
         if !zoomable { c.reset() }
@@ -107,7 +114,9 @@ struct MetalImageView: UIViewRepresentable {
         private static let rasterMaxSide: CGFloat = 4600
         var pixelSize: CGSize = .zero
         var onZoom: (CGFloat) -> Void = { _ in }
+        var onZoomState: (ZoomState) -> Void = { _ in }
         var onPinch: (Bool) -> Void = { _ in }
+        var onBrush: ((MaskBrushPhase, CGPoint, CGSize) -> Void)? = nil
         var onHold: ((Bool) -> Void)?
 
         private(set) var zoom = ZoomState.identity
@@ -115,8 +124,11 @@ struct MetalImageView: UIViewRepresentable {
         private let pinch = UIPinchGestureRecognizer()
         private let twoFingerPan = UIPanGestureRecognizer()
         private let oneFingerPanRecognizer = UIPanGestureRecognizer()
+        private let brushPan = UIPanGestureRecognizer()
+        private let brushTap = UITapGestureRecognizer()
         private let doubleTap = UITapGestureRecognizer()
         private let hold = UILongPressGestureRecognizer()
+        private var brushActive = false
         private var activeGestures = 0
         /// The pinch's scale before rubber-banding.
         private var rawScale: CGFloat = 1
@@ -137,12 +149,19 @@ struct MetalImageView: UIViewRepresentable {
             twoFingerPan.maximumNumberOfTouches = 2
             oneFingerPanRecognizer.addTarget(self, action: #selector(handlePan(_:)))
             oneFingerPanRecognizer.maximumNumberOfTouches = 1
+            brushPan.addTarget(self, action: #selector(handleBrushPan(_:)))
+            brushPan.minimumNumberOfTouches = 1
+            brushPan.maximumNumberOfTouches = 1
+            brushTap.addTarget(self, action: #selector(handleBrushTap(_:)))
+            brushTap.numberOfTapsRequired = 1
+            brushTap.numberOfTouchesRequired = 1
             doubleTap.addTarget(self, action: #selector(handleDoubleTap(_:)))
             doubleTap.numberOfTapsRequired = 2
+            brushTap.require(toFail: doubleTap)
             hold.addTarget(self, action: #selector(handleHold(_:)))
             hold.minimumPressDuration = 0.3
             hold.allowableMovement = 12
-            for g in [pinch, twoFingerPan, oneFingerPanRecognizer, doubleTap, hold] as [UIGestureRecognizer] {
+            for g in [pinch, twoFingerPan, oneFingerPanRecognizer, brushPan, brushTap, doubleTap, hold] as [UIGestureRecognizer] {
                 g.delegate = self
                 // Never swallow touches the SwiftUI gestures (the adjust drag) also need.
                 g.cancelsTouchesInView = false
@@ -152,11 +171,51 @@ struct MetalImageView: UIViewRepresentable {
         }
 
         func updateGestures() {
+            let brushing = onBrush != nil
             pinch.isEnabled = zoomable
             twoFingerPan.isEnabled = zoomable
-            doubleTap.isEnabled = zoomable
-            oneFingerPanRecognizer.isEnabled = zoomable && oneFingerPan && zoom.isZoomed
-            hold.isEnabled = onHold != nil
+            doubleTap.isEnabled = zoomable && !brushing
+            oneFingerPanRecognizer.isEnabled = zoomable && oneFingerPan && zoom.isZoomed && !brushing
+            brushPan.isEnabled = brushing
+            brushTap.isEnabled = brushing
+            hold.isEnabled = onHold != nil && !brushing
+        }
+
+        @objc private func handleBrushPan(_ g: UIPanGestureRecognizer) {
+            guard let view, let onBrush else { return }
+            let pt = g.location(in: view)
+            let size = view.bounds.size
+            switch g.state {
+            case .began:
+                guard activeGestures == 0 else { return }
+                brushActive = true
+                // Start at the finger's initial touchdown before pan threshold.
+                let t = g.translation(in: view)
+                let start = CGPoint(x: pt.x - t.x, y: pt.y - t.y)
+                onBrush(.began, start, size)
+                onBrush(.changed, pt, size)
+            case .changed:
+                guard brushActive, activeGestures == 0 else { return }
+                onBrush(.changed, pt, size)
+            case .ended:
+                guard brushActive else { return }
+                brushActive = false
+                onBrush(.ended, pt, size)
+            case .cancelled, .failed:
+                guard brushActive else { return }
+                brushActive = false
+                onBrush(.cancelled, pt, size)
+            default:
+                break
+            }
+        }
+
+        @objc private func handleBrushTap(_ g: UITapGestureRecognizer) {
+            guard let view, let onBrush, activeGestures == 0, g.state == .ended else { return }
+            let pt = g.location(in: view)
+            let size = view.bounds.size
+            onBrush(.began, pt, size)
+            onBrush(.ended, pt, size)
         }
 
         @objc private func handleHold(_ g: UILongPressGestureRecognizer) {
@@ -195,19 +254,25 @@ struct MetalImageView: UIViewRepresentable {
         private func set(_ z: ZoomState) {
             zoom = z
             view?.setNeedsDisplay()
+            let reportState = onZoomState
+            DispatchQueue.main.async { reportState(z) }
             if abs(z.scale - lastReportedScale) > 0.01 || (z.scale == 1 && lastReportedScale != 1) {
                 lastReportedScale = z.scale
                 // Async: this can run inside a SwiftUI update (reset), which mustn't change state.
                 let report = onZoom, scale = z.scale
                 DispatchQueue.main.async { report(scale) }
             }
-            oneFingerPanRecognizer.isEnabled = zoomable && oneFingerPan && z.isZoomed
+            oneFingerPanRecognizer.isEnabled = zoomable && oneFingerPan && z.isZoomed && onBrush == nil
         }
 
         // MARK: Gestures
 
         private func began() {
             stopAnimation()
+            if brushActive {
+                brushActive = false
+                if let view { onBrush?(.cancelled, .zero, view.bounds.size) }
+            }
             activeGestures += 1
             if activeGestures == 1 {
                 let f = onPinch; DispatchQueue.main.async { f(true) }

@@ -284,17 +284,35 @@ enum EditPipeline {
     /// before apple tone and after apple tone").
     static func apply(_ r: EditRecipe, to base: CIImage, developedFromRAW: Bool, applyCrop: Bool = true,
                       animateGrain: Bool = false, appleTone: CIImage? = nil,
-                      people: PeopleMask.Images? = nil, appleToneOff: CIImage? = nil) -> CIImage {
+                      people: PeopleMask.Images? = nil, appleToneOff: CIImage? = nil,
+                      maskAssets: MaskEngine.Assets? = nil, maskCacheID: String = "",
+                      overlayMask: EditMask? = nil, liveMaskStroke: MaskStroke? = nil,
+                      liveMaskRegion: MaskRegionTap? = nil,
+                      overlayOpacity: Double = 0.48) -> CIImage {
         if let appleToneOff, developedFromRAW, r.blendsAppleTone {
             let offPhoto = apply(r.withoutAppleTone, to: appleToneOff, developedFromRAW: true, applyCrop: applyCrop,
-                                 animateGrain: animateGrain, people: people)
+                                 animateGrain: animateGrain, people: people,
+                                 maskAssets: maskAssets, maskCacheID: maskCacheID)
             let mix = r.appleToneMixValue / 100
-            guard mix > 0 else { return offPhoto }
-            let onPhoto = apply(r, to: base, developedFromRAW: true, applyCrop: applyCrop,
-                                animateGrain: animateGrain, people: people)
-            return onPhoto.applyingFilter("CIDissolveTransition", parameters: [
-                kCIInputImageKey: offPhoto, kCIInputTargetImageKey: onPhoto, kCIInputTimeKey: mix,
-            ]).cropped(to: onPhoto.extent)
+            var blended: CIImage
+            if mix <= 0 {
+                blended = offPhoto
+            } else {
+                let onPhoto = apply(r, to: base, developedFromRAW: true, applyCrop: applyCrop,
+                                    animateGrain: animateGrain, people: people,
+                                    maskAssets: maskAssets, maskCacheID: maskCacheID)
+                blended = onPhoto.applyingFilter("CIDissolveTransition", parameters: [
+                    kCIInputImageKey: offPhoto, kCIInputTargetImageKey: onPhoto, kCIInputTimeKey: mix,
+                ]).cropped(to: onPhoto.extent)
+            }
+            if let overlayMask, !animateGrain,
+               let assets = maskAssets ?? MaskEngine.quickAssets(from: base) {
+                blended = MaskEngine.applyOverlay(blended, mask: overlayMask, assets: assets, cacheID: maskCacheID,
+                                                  base: base.extent, recipe: r, applyCrop: applyCrop,
+                                                  liveStroke: liveMaskStroke, liveRegion: liveMaskRegion,
+                                                  opacity: overlayOpacity)
+            }
+            return blended
         }
         // Apple Tone: Apple's local tone mapping as a gain on the scene light, before the
         // geometry (the map is measured on the unrotated develop, so it follows rotation,
@@ -341,6 +359,9 @@ enum EditPipeline {
         // Shadows/Highlights and the curve shape it the same way. Never in the live viewfinder.
         let lights = !animateGrain && r.usesPeopleMasks
         let framedPeople = lights ? people.map { PeopleMask.framed($0, base: base.extent, recipe: r, applyCrop: applyCrop) } : nil
+        // Local adjustment masks: resolve once if any mask is active or showing an overlay.
+        let needsMasks = !animateGrain && (r.hasActiveMasks || overlayMask != nil)
+        let effectiveMaskAssets = needsMasks ? (maskAssets ?? MaskEngine.quickAssets(from: base)) : nil
         // A ProRAW's own sky matte (in the people masks) beats our colour-based one for Foreground.
         let ownSky = framedPeople?.sky != nil
         if lights && r.film == nil {
@@ -383,6 +404,10 @@ enum EditPipeline {
             if lights {
                 image = PeopleMask.apply(image, recipe: r, people: framedPeople, sky: skyMask, unit: unit)
             }
+            if let assets = effectiveMaskAssets, r.hasActiveMasks {
+                image = MaskEngine.applyPreFilm(image, masks: r.maskList, assets: assets, cacheID: maskCacheID,
+                                                base: base.extent, recipe: r, applyCrop: applyCrop)
+            }
             image = FilmPipeline.apply(image, settings: fs, unit: unit)
             // Whites, blacks and fade still apply on top, as a curve.
             curveRecipe.contrast = 0
@@ -414,6 +439,11 @@ enum EditPipeline {
 
         // Dehaze, then the masks' own exposure and saturation (sky found in the graded
         // picture, the subject in the framed source).
+        if let assets = effectiveMaskAssets, r.hasActiveMasks {
+            image = MaskEngine.applyPostTone(image, masks: r.maskList, assets: assets, cacheID: maskCacheID,
+                                             base: base.extent, recipe: r, applyCrop: applyCrop,
+                                             isFilm: r.film != nil, unit: unit)
+        }
         image = ExtraGrades.dehaze(image, amount: r.dehazeValue / 100, unit: unit)
         // Under a film look Sky Exposure already acted before the film; saturation stays here.
         let skyExposureAfter = r.film == nil ? r.skyExposureValue / 50 : 0
@@ -482,6 +512,13 @@ enum EditPipeline {
 
         if r.grain > 0 && r.film == nil {
             image = addPlainGrain(image, grain: r.grain, size: r.grainSizeValue / 100, unit: unit, animate: animateGrain)
+        }
+
+        if let overlayMask, let assets = effectiveMaskAssets, !animateGrain {
+            image = MaskEngine.applyOverlay(image, mask: overlayMask, assets: assets, cacheID: maskCacheID,
+                                            base: base.extent, recipe: r, applyCrop: applyCrop,
+                                            liveStroke: liveMaskStroke, liveRegion: liveMaskRegion,
+                                            opacity: overlayOpacity)
         }
 
         return image.cropped(to: bounds)

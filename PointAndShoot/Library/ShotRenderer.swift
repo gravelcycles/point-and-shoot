@@ -22,8 +22,41 @@ enum ShotRenderer {
         var appleToneOff: CIImage?
     }
 
+    /// Visible Files-app root (`Documents/` on device, or overridden by `ShotStore` for tests).
+    /// Resolves `shot.storedPath` (`Permanent/…`, `Temporary/…`, `Recently Deleted/…`).
+    nonisolated(unsafe) static var documentsRoot: URL = {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    }()
+
+    /// Resolves the on-disk URL of `shot`'s original RAW/HEIF file:
+    /// 1. Visible Files-app folder (`Documents/{Permanent,Temporary,Recently Deleted}/<name>`)
+    /// 2. Legacy path inside the shot's sidecar folder (`dir/<shot.original>`)
+    static func originalURL(for shot: Shot, in dir: URL) -> URL {
+        let fm = FileManager.default
+        if let rel = shot.storedPath, !rel.isEmpty {
+            // Isolated test stores keep their visible buckets under `<root>/Files/`.
+            // When that directory exists, search it exclusively so tests never touch host `Documents/`.
+            let testFilesRoot = dir.deletingLastPathComponent().appendingPathComponent("Files", isDirectory: true)
+            let filesRoot = fm.fileExists(atPath: testFilesRoot.path) ? testFilesRoot : documentsRoot
+
+            let direct = filesRoot.appendingPathComponent(rel)
+            if fm.fileExists(atPath: direct.path) { return direct }
+
+            // If the user manually moved the file between Permanent/Temporary/Recently Deleted
+            // in the iOS Files app (or an async move is still in flight), find it by filename.
+            let filename = (rel as NSString).lastPathComponent
+            for bucket in Shot.StorageBucket.allCases {
+                let candidate = filesRoot.appendingPathComponent(bucket.rawValue, isDirectory: true)
+                    .appendingPathComponent(filename)
+                if fm.fileExists(atPath: candidate.path) { return candidate }
+            }
+            return direct
+        }
+        return dir.appendingPathComponent(shot.original)
+    }
+
     static func originalData(_ shot: Shot, in dir: URL) -> Data? {
-        try? Data(contentsOf: dir.appendingPathComponent(shot.original), options: .mappedIfSafe)
+        try? Data(contentsOf: originalURL(for: shot, in: dir), options: .mappedIfSafe)
     }
 
     /// A RAW filter for the shot's DNG, or nil when it has none or it can't be decoded
@@ -52,10 +85,15 @@ enum ShotRenderer {
             }
         }
         // A processed original, or the camera's quick preview where the RAW can't be decoded.
-        let file = shot.isRAW ? "capture.jpg" : shot.original
-        guard let image = CIImage(contentsOf: dir.appendingPathComponent(file),
-                                  options: [.applyOrientationProperty: true]) else { return nil }
-        return Source(image: scaled(image, maxSide: maxSide), fromRAW: false)
+        if !shot.isRAW,
+           let image = CIImage(contentsOf: originalURL(for: shot, in: dir), options: [.applyOrientationProperty: true]) {
+            return Source(image: scaled(image, maxSide: maxSide), fromRAW: false)
+        }
+        if let image = CIImage(contentsOf: dir.appendingPathComponent("capture.jpg"),
+                               options: [.applyOrientationProperty: true]) {
+            return Source(image: scaled(image, maxSide: maxSide), fromRAW: false)
+        }
+        return nil
     }
 
     static func scaled(_ image: CIImage, maxSide: CGFloat?) -> CIImage {
@@ -68,15 +106,19 @@ enum ShotRenderer {
     }
 
     /// The graded image.
-    static func render(_ shot: Shot, in dir: URL, recipe: EditRecipe, maxSide: CGFloat?) -> CIImage? {
+    static func render(_ shot: Shot, in dir: URL, recipe: EditRecipe, maxSide: CGFloat?,
+                       maskOptions: MaskEngineOptions = .load()) -> CIImage? {
         guard let source = source(shot, in: dir, recipe: recipe, maxSide: maxSide) else { return nil }
         // Apple Tone's gain map, measured from the RAW (cached per shot; built here the first
         // time, off the main thread like every render).
         let appleTone = source.fromRAW && recipe.usesAppleToneMap ? AppleToneMap.gain(for: shot, in: dir) : nil
         // People and Foreground: the people Vision finds (cached per shot, built here the first time).
         let people = recipe.usesPeopleMasks ? PeopleMask.masks(for: shot, in: dir) : nil
+        // Local adjustment masks: Apple ProRAW mattes + Vision subject/people + edge guide.
+        let maskAssets = recipe.usesMaskAssets ? MaskEngine.assets(for: shot, in: dir, options: maskOptions) : nil
         return EditPipeline.apply(recipe, to: source.image, developedFromRAW: source.fromRAW, appleTone: appleTone,
-                                  people: people, appleToneOff: source.appleToneOff)
+                                  people: people, appleToneOff: source.appleToneOff,
+                                  maskAssets: maskAssets, maskCacheID: shot.id.uuidString)
     }
 
     /// Settles the RAW develop a fresh shot starts from, as the editor would: the camera's

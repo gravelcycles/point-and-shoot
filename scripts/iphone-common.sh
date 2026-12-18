@@ -1,6 +1,15 @@
 #!/bin/bash
 # Shared by deploy-iphone.sh and iphone-logs.sh: Xcode, the bundle ID and the connected iPhone.
 # Source it from the repo root; it sets XCV, BUNDLE_ID and DEVICE (each can be passed in).
+#
+# SAFETY WARNING (2026-12-18): NEVER call `devicectl device copy to` or
+# `--remove-existing-content` against a live iPhone! Despite Apple's `--help`, CoreDevice
+# wipes the ENTIRE appDataContainer (all user photos + data). Device scripts must remain
+# strictly read-only (`copy from`, `info files`) plus `install app`.
+
+if [ -f "scripts/check-device-safety.sh" ]; then
+  bash scripts/check-device-safety.sh
+fi
 
 say() { printf '\033[1m==> %s\033[0m\n' "$*"; }
 die() { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
@@ -92,6 +101,9 @@ Analytics Data → PointAndShoot-…"
   fi
   rm -f "$json"
   if [ -f "$dest/diagnostics.log" ]; then
+    if [ -f "scripts/ml-metrics-report.py" ]; then
+      python3 scripts/ml-metrics-report.py --logs-root logs/iphone --snapshot "$dest/diagnostics.log" || true
+    fi
     local crashes
     crashes=$(grep -c '\[crash\]' "$dest/diagnostics.log" || true)
     echo "  $crashes [crash] lines in the log. Its end, from just before the last launch:"

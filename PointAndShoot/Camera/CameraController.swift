@@ -784,10 +784,14 @@ final class CameraController: NSObject {
         // With ProRAW on in the output (ProRAW mode, or Stacked RAW's comparison) the bracket
         // limit and the RAW formats may differ: log both, so the device tells us.
         let rawFormats = photoOutput.availableRawPhotoPixelFormatTypes.map(RawExposureCheck.fourCC).joined(separator: ", ")
+        let semanticMattes = photoOutput.availableSemanticSegmentationMatteTypes.map(\.rawValue).joined(separator: ", ")
         Diag.log(.session, "brackets on \(device.localizedName): up to \(photoOutput.maxBracketedCapturePhotoCount) frames, "
                  + "lens stabilization \(photoOutput.isLensStabilizationDuringBracketedCaptureSupported ? "yes" : "no"), "
                  + "Bayer RAW \(c.bayer ? "yes" : "no"), ProRAW on output \(photoOutput.isAppleProRAWEnabled ? "yes" : "no"), "
-                 + "RAW formats [\(rawFormats)]")
+                 + "RAW formats [\(rawFormats)], "
+                 + "depth \(photoOutput.isDepthDataDeliverySupported ? "yes" : "no"), "
+                 + "portrait matte \(photoOutput.isPortraitEffectsMatteDeliverySupported ? "yes" : "no"), "
+                 + "semantic mattes [\(semanticMattes)]")
         return c
     }
 

@@ -216,7 +216,7 @@ final class LibraryFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["viewer.edit"].waitForExistence(timeout: 6), "✓ didn't close the editor")
     }
 
-    /// Tone keeps Sky without Light or Whites/Blacks; Film tool shows on film looks with
+    /// Tone has no duplicated Sky, Light or Whites/Blacks; Film tool shows on film looks with
     /// Printer Lights; + More opens only for the current tool and auto-closes on panel switch.
     func testFilmToolAndAutoClosingMoreAndRemovedToneTabs() {
         openViewer()
@@ -230,12 +230,14 @@ final class LibraryFlowTests: XCTestCase {
         XCTAssertTrue(phromagraph.waitForExistence(timeout: 3), "Phromagraph look missing")
         phromagraph.tap()
 
-        // Tone has Sky, no Light, no Whites/Blacks, and no unnecessary + More toggle.
+        // Tone has no duplicated Sky, no Light, no Whites/Blacks, and no unnecessary + More toggle;
+        // Sky and local lighting live in the dedicated Mask tool.
         app.buttons["editor.tool.tone"].tap()
-        XCTAssertTrue(app.buttons["editor.sub.sky"].waitForExistence(timeout: 3), "the Sky tab is gone")
+        XCTAssertFalse(app.buttons["editor.sub.sky"].exists, "Sky moved into the dedicated Mask tool")
         XCTAssertFalse(app.buttons["editor.sub.light"].exists, "Light tab should be removed")
         XCTAssertFalse(app.buttons["editor.sub.whitesBlacks"].exists, "Whites/Blacks should be removed")
         XCTAssertFalse(app.buttons["editor.advancedToggle"].exists, "Tone has no hidden advanced tabs")
+        XCTAssertTrue(app.buttons["editor.tool.mask"].exists, "Mask tool missing")
 
         // Film category is back with Printer Lights front and center.
         let filmTool = app.buttons["editor.tool.film"]
@@ -257,6 +259,89 @@ final class LibraryFlowTests: XCTestCase {
         XCTAssertFalse(app.buttons["editor.sub.tinting"].exists, "Returning to Color should stay collapsed")
 
         app.buttons["editor.save"].tap()
+        XCTAssertTrue(app.buttons["viewer.edit"].waitForExistence(timeout: 6), "✓ didn't close the editor")
+    }
+
+    /// Mask tool: create a Radial mask, drag its Exposure slider, switch to Color, enter
+    /// Refine (Add/Subtract + Edge Aware), add a Sky mask, and save cleanly.
+    func testMaskToolCreateAdjustRefineAndSave() {
+        openViewer()
+        app.buttons["viewer.edit"].tap()
+        let save = app.buttons["editor.save"]
+        XCTAssertTrue(save.waitForExistence(timeout: 8))
+        expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: save)
+        waitForExpectations(timeout: 10)
+
+        let maskTool = app.buttons["editor.tool.mask"]
+        XCTAssertTrue(maskTool.waitForExistence(timeout: 3), "Mask tool missing")
+        maskTool.tap()
+
+        // Creator strip offers Select (Smart), Depth, Foreground, and gradient/AI masks + Engine sheet.
+        XCTAssertTrue(app.buttons["editor.mask.add.select"].waitForExistence(timeout: 3), "Select mask creator missing")
+        let engineBtn = app.buttons["editor.mask.engine"]
+        XCTAssertTrue(engineBtn.waitForExistence(timeout: 2), "Mask Engine / ML button missing")
+        engineBtn.tap()
+        XCTAssertTrue(app.navigationBars["Mask Engines & ML"].waitForExistence(timeout: 3), "Mask Engines sheet didn't open")
+        XCTAssertTrue(app.segmentedControls["editor.mask.engine.backend"].exists, "Backend picker missing")
+        app.buttons["editor.mask.engine.done"].tap()
+        let radialBtn = app.buttons["editor.mask.add.radial"]
+        XCTAssertTrue(radialBtn.waitForExistence(timeout: 3), "Radial mask creator missing")
+        XCTAssertTrue(app.buttons["editor.mask.add.sky"].exists, "Sky mask creator missing")
+        XCTAssertTrue(app.buttons["editor.mask.add.depth"].exists, "Depth mask creator missing")
+        XCTAssertTrue(app.buttons["editor.mask.add.foreground"].exists, "Foreground mask creator missing")
+        if radialBtn.frame.maxX > app.frame.width - 10 {
+            app.buttons["editor.mask.add.people"].swipeLeft()
+        }
+        radialBtn.tap()
+
+        // Active pill and Light sliders (including Black Point) appear.
+        XCTAssertTrue(app.buttons["editor.mask.pill.0"].waitForExistence(timeout: 3), "Mask pill didn't appear")
+        let exposure = app.descendants(matching: .any).matching(identifier: "editor.slider.maskExposure").firstMatch
+        XCTAssertTrue(exposure.waitForExistence(timeout: 3), "Mask Exposure slider missing")
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "editor.slider.maskBlackPoint").firstMatch.exists, "Mask Black Point slider missing")
+        exposure.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
+            .press(forDuration: 0.05, thenDragTo: exposure.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.75)))
+        XCTAssertTrue(app.buttons["editor.undo"].isEnabled, "dragging mask exposure made no edit")
+
+        // Switch to Curve segment (per-mask Lightroom Tone Curve).
+        app.segmentedControls["editor.mask.group"].buttons["Curve"].tap()
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "editor.curve.canvas").firstMatch.waitForExistence(timeout: 2), "Per-mask Tone Curve missing")
+
+        // Switch to Color segment.
+        app.segmentedControls["editor.mask.group"].buttons["Color"].tap()
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "editor.slider.maskWarmth").firstMatch.waitForExistence(timeout: 2))
+
+        // Enter Refine mode: Smart (Range + All Similar) and Brush (Edge Aware + Size).
+        app.buttons["editor.mask.refine"].tap()
+        XCTAssertTrue(app.buttons["editor.mask.refine.done"].waitForExistence(timeout: 3), "Refine mode didn't open")
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "editor.slider.maskSmartRange").firstMatch.waitForExistence(timeout: 2), "Smart Range slider missing")
+        // Overlay eye button stays anchored in the top-left corner and can toggle off/on.
+        let eye = app.buttons["editor.mask.overlayToggle"]
+        XCTAssertTrue(eye.waitForExistence(timeout: 2), "Overlay eye toggle missing in Refine mode")
+        XCTAssertLessThan(eye.frame.minX, 60, "Eye toggle drifted horizontally in Refine mode: \(eye.frame)")
+        XCTAssertLessThan(eye.frame.minY, 260, "Eye toggle drifted vertically in Refine mode: \(eye.frame)")
+        eye.tap()
+        eye.tap()
+        // Switch Refine tool to Box (shows Tighten / Grow slider), then Brush and paint a stroke.
+        app.buttons["editor.mask.refine.tool.box"].tap()
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "editor.slider.maskShapeExpand").firstMatch.waitForExistence(timeout: 2), "Tighten / Grow slider missing")
+        XCTAssertTrue(app.buttons["editor.mask.refine.tool.lasso"].exists, "Lasso tool missing")
+        app.buttons["editor.mask.refine.tool.brush"].tap()
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "editor.slider.maskBrushSize").firstMatch.waitForExistence(timeout: 2))
+        let canvas = app.descendants(matching: .any).matching(identifier: "editor.canvas").firstMatch
+        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.5))
+            .press(forDuration: 0.05, thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.5)))
+        XCTAssertTrue(app.buttons["editor.mask.refine.clear"].waitForExistence(timeout: 3), "Painting a brush stroke didn't add strokes")
+        app.buttons["editor.mask.refine.done"].tap()
+
+        // Add a second mask (Sky).
+        app.buttons["editor.mask.add"].tap()
+        let skyBtn = app.buttons["editor.mask.add.sky"]
+        XCTAssertTrue(skyBtn.waitForExistence(timeout: 3))
+        skyBtn.tap()
+        XCTAssertTrue(app.buttons["editor.mask.pill.1"].waitForExistence(timeout: 3), "Second mask pill didn't appear")
+
+        save.tap()
         XCTAssertTrue(app.buttons["viewer.edit"].waitForExistence(timeout: 6), "✓ didn't close the editor")
     }
 

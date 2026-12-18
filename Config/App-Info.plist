@@ -7,5 +7,11 @@
 	     instead, as Apple recommends for apps that handle limited access. -->
 	<key>PHPhotoLibraryPreventAutomaticLimitedAccessAlert</key>
 	<true/>
+	<!-- Expose Documents/ (Permanent, Temporary, Recently Deleted RAW folders) in the iOS
+	     Files app (On My iPhone → Point & Shoot) and Mac Finder File Sharing. -->
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
 </dict>
 </plist>

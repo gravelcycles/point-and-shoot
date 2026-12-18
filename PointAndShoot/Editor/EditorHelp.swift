@@ -107,6 +107,24 @@ enum EditorHelp {
         "grainColor": Entry(text: "How coloured the grain is: −100 pure monochrome, 0 the look's own, +100 strongly coloured, as if each dye layer had its own grain."),
         "halationSize": Entry(text: "How far the halation glow spreads (1.00× is the look's): smaller is a tight rim on edges, bigger a wide bloom around lights."),
         "halationColor": Entry(text: "The glow's colour: −100 pure red, 0 the look's own, +100 a warm white bloom, like a diffusion filter."),
+        // Mask tool
+        "maskTypes": Entry(
+            text: "Use Select to tap or box any wall, road, or object, or pick Sky, People, Foreground, Background, Depth (slice near vs. far), Radial, Linear, or Brush."),
+        "maskLighting": Entry(
+            text: "Adjust Light (Exposure, Highlights, Shadows, Black Point), a full RGB/channel Tone Curve, Color, or Detail strictly inside the active mask. Dragging a slider hides the red overlay automatically.",
+            film: "Light, Black Point and Warmth act on linear RAW scene light before the film prints it, so darkening bright skies recovers real detail and deepening Black Point creates rich film blacks inside just that mask."),
+        "maskRefine": Entry(
+            text: "Add or Subtract with Tap (click/swipe surfaces + All Similar), Box (rough square that tightens or grows to fit), Lasso (freehand arch/shape snap), or Edge Aware Brush. Depth masks also tune Near, Far, and Falloff."),
+        "maskEngines": Entry(
+            text: "Tap the Engine/ML pill to switch between SAM 2.1 Tiny (CoreML), Apple Vision Instances, and Classic Edge, download/delete ML models on demand, or toggle GPU Edge-Preserve Upsampling."),
+    ]
+
+    /// Help items shown when tapping ⓘ inside the Mask tool.
+    static let maskControls: [(id: String, name: String)] = [
+        ("maskTypes", "Smart, Depth & Gradient Masks"),
+        ("maskLighting", "Local Lighting & Colour"),
+        ("maskRefine", "Refine (Tap, Box, Lasso, Brush & Depth)"),
+        ("maskEngines", "Mask Engines & On-Device ML"),
     ]
 
     /// How a tab's controls work together.
@@ -174,6 +192,8 @@ enum EditorHelp {
             return "Silver Retention changes the print's colour and contrast, Grain Colour the grain's. A bleach bypass usually pairs silver with monochrome grain (Grain Colour −)."
         case "halationShape":
             return "Size and Colour shape the glow; its strength is Texture → Halation. A wide, warm-white bloom reads as a diffusion filter, a tight red rim as classic film halation."
+        case "mask":
+            return "Stack multiple masks for complex light — for example, a Sky mask pulled down −1.5 EV plus a soft Radial or People lift. Tap the eye button on the photo anytime to inspect the red mask overlay."
         default:
             return nil
         }

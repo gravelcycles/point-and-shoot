@@ -1,14 +1,135 @@
 import SwiftUI
 
+/// Lightweight value bridge so `ToneCurveView` edits either the global `EditRecipe` or a
+/// single `MaskAdjustments` layer with identical controls and zero duplicated code.
+struct ToneCurveState: Equatable {
+    var curveHighlights: Double?
+    var curveLights: Double?
+    var curveDarks: Double?
+    var curveShadows: Double?
+    var pointCurveRGB: [CurvePoint]?
+    var pointCurveR: [CurvePoint]?
+    var pointCurveG: [CurvePoint]?
+    var pointCurveB: [CurvePoint]?
+
+    var curveHighlightsValue: Double {
+        get { curveHighlights ?? 0 }
+        set { curveHighlights = newValue == 0 ? nil : newValue }
+    }
+    var curveLightsValue: Double {
+        get { curveLights ?? 0 }
+        set { curveLights = newValue == 0 ? nil : newValue }
+    }
+    var curveDarksValue: Double {
+        get { curveDarks ?? 0 }
+        set { curveDarks = newValue == 0 ? nil : newValue }
+    }
+    var curveShadowsValue: Double {
+        get { curveShadows ?? 0 }
+        set { curveShadows = newValue == 0 ? nil : newValue }
+    }
+
+    func pointCurve(for channel: ToneCurveChannel) -> [CurvePoint] {
+        let raw: [CurvePoint]?
+        switch channel {
+        case .rgb: raw = pointCurveRGB
+        case .red: raw = pointCurveR
+        case .green: raw = pointCurveG
+        case .blue: raw = pointCurveB
+        }
+        guard let raw, raw.count >= 2 else { return ToneCurveMath.defaultPoints }
+        return ToneCurveMath.normalized(raw)
+    }
+
+    mutating func setPointCurve(_ points: [CurvePoint]?, for channel: ToneCurveChannel) {
+        let cleaned = points.flatMap { ToneCurveMath.isIdentity($0) ? nil : ToneCurveMath.normalized($0) }
+        switch channel {
+        case .rgb: pointCurveRGB = cleaned
+        case .red: pointCurveR = cleaned
+        case .green: pointCurveG = cleaned
+        case .blue: pointCurveB = cleaned
+        }
+    }
+
+    func hasPointCurve(for channel: ToneCurveChannel) -> Bool {
+        switch channel {
+        case .rgb: !ToneCurveMath.isIdentity(pointCurveRGB)
+        case .red: !ToneCurveMath.isIdentity(pointCurveR)
+        case .green: !ToneCurveMath.isIdentity(pointCurveG)
+        case .blue: !ToneCurveMath.isIdentity(pointCurveB)
+        }
+    }
+
+    var hasAnyPointCurve: Bool {
+        ToneCurveChannel.allCases.contains { hasPointCurve(for: $0) }
+    }
+
+    var hasParametricCurve: Bool {
+        curveHighlightsValue != 0 || curveLightsValue != 0 || curveDarksValue != 0 || curveShadowsValue != 0
+    }
+
+    init(recipe r: EditRecipe) {
+        curveHighlights = r.curveHighlights; curveLights = r.curveLights
+        curveDarks = r.curveDarks; curveShadows = r.curveShadows
+        pointCurveRGB = r.pointCurveRGB; pointCurveR = r.pointCurveR
+        pointCurveG = r.pointCurveG; pointCurveB = r.pointCurveB
+    }
+
+    init(mask m: MaskAdjustments) {
+        curveHighlights = m.curveHighlights; curveLights = m.curveLights
+        curveDarks = m.curveDarks; curveShadows = m.curveShadows
+        pointCurveRGB = m.pointCurveRGB; pointCurveR = m.pointCurveR
+        pointCurveG = m.pointCurveG; pointCurveB = m.pointCurveB
+    }
+
+    func apply(to r: inout EditRecipe) {
+        r.curveHighlights = curveHighlights; r.curveLights = curveLights
+        r.curveDarks = curveDarks; r.curveShadows = curveShadows
+        r.pointCurveRGB = pointCurveRGB; r.pointCurveR = pointCurveR
+        r.pointCurveG = pointCurveG; r.pointCurveB = pointCurveB
+    }
+
+    func apply(to m: inout MaskAdjustments) {
+        m.curveHighlights = curveHighlights; m.curveLights = curveLights
+        m.curveDarks = curveDarks; m.curveShadows = curveShadows
+        m.pointCurveRGB = pointCurveRGB; m.pointCurveR = pointCurveR
+        m.pointCurveG = pointCurveG; m.pointCurveB = pointCurveB
+    }
+}
+
 /// Lightroom-style interactive Tone Curve panel:
 /// - RGB master + Red / Green / Blue point curves (Fritsch–Carlson monotone cubic spline)
 /// - Live photo histogram with shadow/highlight clipping triangles right behind the curve
-/// - Tap or drag anywhere to add and move points; double-tap a point to delete/reset it
+/// - Tap or drag anywhere to add and move points; tap an existing point to delete/reset it
 /// - Parametric 4-region sliders mode in a compact 2×2 grid (all four visible, no scroll conflict)
 struct ToneCurveView: View {
-    @Binding var recipe: EditRecipe
+    @Binding var recipe: ToneCurveState
     let histogram: Histogram
     var onBegin: () -> Void = {}
+
+    init(recipe: Binding<EditRecipe>, histogram: Histogram, onBegin: @escaping () -> Void = {}) {
+        self._recipe = Binding(
+            get: { ToneCurveState(recipe: recipe.wrappedValue) },
+            set: { state in
+                var r = recipe.wrappedValue
+                state.apply(to: &r)
+                recipe.wrappedValue = r
+            })
+        self.histogram = histogram
+        self.onBegin = onBegin
+    }
+
+    init(maskAdjustments: Binding<MaskAdjustments>, histogram: Histogram, onBegin: @escaping () -> Void = {}) {
+        self._recipe = Binding(
+            get: { ToneCurveState(mask: maskAdjustments.wrappedValue) },
+            set: { state in
+                var m = maskAdjustments.wrappedValue
+                state.apply(to: &m)
+                maskAdjustments.wrappedValue = m
+            })
+        self.histogram = histogram
+        self.onBegin = onBegin
+    }
 
     enum Mode: Hashable {
         case channel(ToneCurveChannel)
@@ -358,13 +479,14 @@ struct ToneCurveView: View {
 
     // MARK: Parametric Sliders Mode (2×2 grid: all four visible, zero scroll conflict)
 
-    private func parametricSlider(_ id: String, title: String) -> some View {
-        let base = Adjustment.catalog[id]!
-        let compact = Adjustment(id: base.id, name: title, range: base.range, keyPath: base.keyPath, format: base.format)
-        return GradeSlider(
-            adjustment: compact,
-            value: Binding(get: { recipe[keyPath: base.keyPath] },
-                           set: { recipe[keyPath: base.keyPath] = $0 }),
+    private func parametricSlider(_ id: String, title: String,
+                                  keyPath: WritableKeyPath<ToneCurveState, Double>) -> some View {
+        GradeSlider(
+            id: id,
+            name: title,
+            range: -100...100,
+            value: Binding(get: { recipe[keyPath: keyPath] },
+                           set: { recipe[keyPath: keyPath] = $0 }),
             defaultValue: 0,
             onBegin: onBegin)
     }
@@ -372,12 +494,12 @@ struct ToneCurveView: View {
     private var parametricSliders: some View {
         VStack(spacing: 12) {
             HStack(spacing: 14) {
-                parametricSlider("curveHighlights", title: "Highlights")
-                parametricSlider("curveLights", title: "Lights")
+                parametricSlider("curveHighlights", title: "Highlights", keyPath: \.curveHighlightsValue)
+                parametricSlider("curveLights", title: "Lights", keyPath: \.curveLightsValue)
             }
             HStack(spacing: 14) {
-                parametricSlider("curveDarks", title: "Darks")
-                parametricSlider("curveShadows", title: "Shadows")
+                parametricSlider("curveDarks", title: "Darks", keyPath: \.curveDarksValue)
+                parametricSlider("curveShadows", title: "Shadows", keyPath: \.curveShadowsValue)
             }
             Spacer(minLength: 0)
         }

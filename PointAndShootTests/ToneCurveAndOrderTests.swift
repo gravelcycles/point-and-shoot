@@ -226,13 +226,13 @@ final class ToneCurveAndOrderTests: XCTestCase {
     }
 
     func testStudioOptionBToolAndSubTabLayout() {
-        XCTAssertEqual(EditorTool.allCases, [.looks, .tone, .color, .film, .texture, .crop])
+        XCTAssertEqual(EditorTool.allCases, [.looks, .tone, .color, .mask, .film, .texture, .crop])
         let tabs = EditorView.toneSubTabs(isFilm: true, hasRAW: true, hidden: [], advanced: false).map(\.id)
         XCTAssertTrue(tabs.contains("exposure"))
         XCTAssertTrue(tabs.contains("contrast"))
         XCTAssertTrue(tabs.contains("blackPoint"))
         XCTAssertTrue(tabs.contains("toneCurve"))
-        XCTAssertTrue(tabs.contains("sky"))
+        XCTAssertFalse(tabs.contains("sky"), "Sky moved into the dedicated Mask tool")
         XCTAssertFalse(tabs.contains("light"), "Light tab was removed")
         XCTAssertFalse(tabs.contains("whitesBlacks"), "Whites/Blacks was removed in favour of Curve")
         XCTAssertFalse(tabs.contains("fade"), "Fade lives in Film")

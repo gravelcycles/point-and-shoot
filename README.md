@@ -180,7 +180,10 @@ exposure.
 ## Library & editor
 
 Photos stay in the app's own library (RAW + your edit) until you export them, like
-Chromagraph. Nothing reaches your camera roll until you tap Export, or turn on Auto Export.
+Chromagraph. RAW originals live in **Files → On My iPhone → Point & Shoot** under
+**Temporary**, **Permanent** (tagged Keep), and **Recently Deleted** (and are browsable in
+Mac Finder too), while edits and previews stay in app support so the folders contain only
+clean `.dng` files. Nothing reaches your camera roll until you tap Export, or turn on Auto Export.
 
 **Shoot → tap the thumbnail → you're looking at that shot.** A shot still developing shows
 "Developing…" over the camera's preview straight away, then the finished look.
@@ -207,8 +210,25 @@ Chromagraph. Nothing reaches your camera roll until you tap Export, or turn on A
   you took them. Preferences → General → **Store New Photos Forever** tags every new
   photo Keep; turning it on asks whether to keep the photos you already have too, or let
   them keep their countdown. Turning it off doesn't change photos already taken.
-- **Edit** opens the editor: **Looks · Tone · Color · Texture · Crop**, each with labelled
+- **Edit** opens the editor: **Looks · Tone · Color · Mask · Film · Texture · Crop**, each with labelled
   sliders (double-tap one to reset it; every drag is one Undo step).
+  - **Mask**: local lighting, tone curve, colour and detail edits for any region of the photo —
+    **Select** (tap/swipe surfaces + **All Similar**, or drag a rough **Box** / **Lasso** that
+    tightens or grows to fit), plus **Sky**, **Subject**, **People**, **Foreground**,
+    **Background**, **Depth** (slice Near/Far depth with Falloff), **Radial**, **Linear**, and
+    freehand **Brush**. ProRAW shots use Apple's embedded portrait, hair, sky and depth mattes;
+    iOS 17 Vision Person/Foreground Instance masks, GPU `CIEdgePreserveUpsampleFilter`, OKLab
+    edge+depth geodesic region growing, and optional on-device CoreML **SAM 2.1 Tiny** (~80 MB)
+    and **Depth Anything V2 Small** (~25 MB) models (downloadable & toggleable On/Off from the
+    Mask **Engine/ML** button) handle everything else. Adjust **Light** (Exposure ±3 stops,
+    Highlights, Shadows, Black Point), a full RGB/channel
+    **Curve**, **Color** (Warmth, Tint, Saturation), and **Detail** (Contrast, Structure,
+    Dehaze) per mask. Under a film look, Light, Black Point and Warmth act on linear RAW scene
+    light *before* the film prints it. Tap **Refine** on any mask to add (`+`) or subtract (`−`)
+    using **Tap** (click/swipe surfaces + All Similar), **Box** (drag a rough square that
+    auto-tightens or grows to fit), **Lasso** (draw any rough arch or shape to snap to real
+    edges), or **Edge Aware** Brush, and tap the eye icon on the photo to inspect the red mask
+    overlay anytime.
   - **Looks**: Phromagraph (Chromagraph, measured), Punch and Noir; Film Stocks;
     Movie; and Grades, with live thumbnails and a set menu. Every look develops from the
     RAW. Under the looks, on a RAW, an **Apple Tone** switch, and while it's on an
@@ -305,6 +325,16 @@ new iOS crash reports for the app to `logs/iphone/` (gitignored: logs hold place
 The log catches crashes as they happen (Swift errors and bad memory access, with a stack, and
 Objective-C exceptions) and notes on the next launch when iOS closed the app while it was open
 (usually memory or a freeze). Without a Mac: Preferences → Diagnostics → Share.
+
+> **⚠️ Device container safety warning:** Never run `xcrun devicectl device copy to` with
+> `--remove-existing-content` against a connected iPhone (for example, to try to clear or
+> overwrite a single log file). Despite Apple's `--help` saying the flag only applies to
+> directories, iOS CoreDevice can wipe the **entire** app container, destroying all stored
+> photos. Keep all device scripts strictly read-only (`copy from`, `info files`) plus
+> `install app`. `scripts/check-device-safety.sh` enforces this automatically in CI and on
+> every deploy. To clear diagnostics logs safely, use **Preferences → Diagnostics → Clear**
+> inside the app. Back up your RAWs anytime directly from **Files → On My iPhone → Point & Shoot**
+> or Mac Finder.
 
 **Or in Xcode:**
 1. Open `PointAndShoot.xcodeproj` in **Xcode 16 or newer**.

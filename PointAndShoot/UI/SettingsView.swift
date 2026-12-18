@@ -157,7 +157,7 @@ struct SettingsView: View {
         } header: {
             Text("RAW File Storage")
         } footer: {
-            Text("Photos move to the Trash 30 days after they're taken unless tagged Keep (the bookmark in the viewer). When on, every new photo is tagged Keep as it's saved; photos you already have keep their countdown unless you keep them. Turning it off doesn't change photos already taken. The Trash empties itself after another 30 days. Exported photos stay in Photos.")
+            Text("RAW originals are saved in Files → On My iPhone → Point & Shoot under Temporary, Permanent (Keep), and Recently Deleted. Unkept photos move to Recently Deleted after 30 days and are deleted after another 30 days. When on, every new photo goes straight to Permanent; photos you already have keep their countdown unless you keep them. Exported photos stay in Photos.")
         }
         Section {
             Toggle("Auto Export", isOn: camera.binding(\.autoExport))

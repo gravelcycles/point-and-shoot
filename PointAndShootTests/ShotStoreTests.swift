@@ -59,9 +59,13 @@ final class ShotStoreTests: XCTestCase {
     func testAddWritesFilesAndRendersPreviews() async throws {
         let shot = try await addShot()
         let dir = store.dir(shot.id)
-        for file in ["shot.json", "recipe.json", "original.jpg", "preview.jpg", "thumb.jpg"] {
+        for file in ["shot.json", "recipe.json", "preview.jpg", "thumb.jpg"] {
             XCTAssertTrue(FileManager.default.fileExists(atPath: dir.appendingPathComponent(file).path), "missing \(file)")
         }
+        let storedPath = try XCTUnwrap(store.shot(shot.id)?.storedPath)
+        XCTAssertTrue(storedPath.hasPrefix("Temporary/PS_"), "expected Temporary/PS_*, got \(storedPath)")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: store.documentsRoot.appendingPathComponent(storedPath).path),
+                      "missing visible original at \(storedPath)")
         XCTAssertEqual(store.shots.map(\.id), [shot.id])
         XCTAssertFalse(store.developing.contains(shot.id))
         XCTAssertEqual(store.shot(shot.id)?.pixelWidth, 600)
@@ -69,6 +73,207 @@ final class ShotStoreTests: XCTestCase {
         XCTAssertLessThanOrEqual(max(thumb.size.width, thumb.size.height) * thumb.scale, ShotRenderer.thumbSide + 1)
         let image = await store.image(try XCTUnwrap(store.shot(shot.id)), .preview)
         XCTAssertNotNil(image)
+    }
+
+    func testVisibleBucketsAndMovesMirrorChromagraphLayout() async throws {
+        let fm = FileManager.default
+        for bucket in Shot.StorageBucket.allCases {
+            var isDir: ObjCBool = false
+            XCTAssertTrue(fm.fileExists(atPath: store.bucketDir(bucket).path, isDirectory: &isDir) && isDir.boolValue,
+                          "missing bucket folder \(bucket.rawValue)")
+        }
+
+        let shot = try await addShot(kind: .bayerRAW)
+        let filename = try XCTUnwrap(store.shot(shot.id)?.original)
+        XCTAssertTrue(filename.hasPrefix("PS_") && filename.hasSuffix(".dng"))
+        XCTAssertTrue(fm.fileExists(atPath: store.bucketDir(.temporary).appendingPathComponent(filename).path))
+        XCTAssertFalse(fm.fileExists(atPath: store.dir(shot.id).appendingPathComponent(filename).path),
+                       "original lives in Files folder, not sidecar folder")
+
+        // Keep = mv Temporary → Permanent
+        store.setKeep(true, for: [shot.id])
+        XCTAssertEqual(store.shot(shot.id)?.storedPath, "Permanent/\(filename)")
+        XCTAssertTrue(fm.fileExists(atPath: store.bucketDir(.permanent).appendingPathComponent(filename).path))
+        XCTAssertFalse(fm.fileExists(atPath: store.bucketDir(.temporary).appendingPathComponent(filename).path))
+
+        // Unkeep = mv Permanent → Temporary
+        store.setKeep(false, for: [shot.id])
+        XCTAssertEqual(store.shot(shot.id)?.storedPath, "Temporary/\(filename)")
+        XCTAssertTrue(fm.fileExists(atPath: store.bucketDir(.temporary).appendingPathComponent(filename).path))
+        XCTAssertFalse(fm.fileExists(atPath: store.bucketDir(.permanent).appendingPathComponent(filename).path))
+
+        // Trash = mv Temporary → Recently Deleted
+        store.moveToTrash([shot.id])
+        XCTAssertEqual(store.shot(shot.id)?.storedPath, "Recently Deleted/\(filename)")
+        XCTAssertTrue(fm.fileExists(atPath: store.bucketDir(.recentlyDeleted).appendingPathComponent(filename).path))
+        XCTAssertFalse(fm.fileExists(atPath: store.bucketDir(.temporary).appendingPathComponent(filename).path))
+
+        // Restore = mv Recently Deleted → Temporary
+        store.restore([shot.id])
+        XCTAssertEqual(store.shot(shot.id)?.storedPath, "Temporary/\(filename)")
+        XCTAssertTrue(fm.fileExists(atPath: store.bucketDir(.temporary).appendingPathComponent(filename).path))
+        XCTAssertFalse(fm.fileExists(atPath: store.bucketDir(.recentlyDeleted).appendingPathComponent(filename).path))
+
+        // Delete forever removes both visible RAW and sidecar dir
+        store.moveToTrash([shot.id])
+        store.emptyTrash()
+        XCTAssertFalse(fm.fileExists(atPath: store.bucketDir(.recentlyDeleted).appendingPathComponent(filename).path))
+        XCTAssertFalse(fm.fileExists(atPath: store.dir(shot.id).path))
+    }
+
+    func testKeepsNewPhotosAndSameSecondBurstNaming() async throws {
+        let fm = FileManager.default
+        let ts = Date(timeIntervalSince1970: 1_800_000_000)
+        store.keepsNewPhotos = true
+        let a = try await addShot(captured: ts, kind: .proRAW)
+        let b = try await addShot(captured: ts, kind: .proRAW)
+        XCTAssertNotEqual(a.original, b.original, "same-second captures must not collide")
+        XCTAssertTrue(a.storedPath?.hasPrefix("Permanent/") == true)
+        XCTAssertTrue(b.storedPath?.hasPrefix("Permanent/") == true)
+        XCTAssertTrue(fm.fileExists(atPath: store.bucketDir(.permanent).appendingPathComponent(a.original).path))
+        XCTAssertTrue(fm.fileExists(atPath: store.bucketDir(.permanent).appendingPathComponent(b.original).path))
+    }
+
+    func testLegacyShotMigratesAndManualFilesMoveReconcilesOnLoad() async throws {
+        let fm = FileManager.default
+        // 1. Simulate a legacy shot stored inside Application Support/Shots/<id>/original.dng
+        let legacyID = UUID()
+        let legacyDir = store.dir(legacyID)
+        try fm.createDirectory(at: legacyDir, withIntermediateDirectories: true)
+        try Data("legacy-raw".utf8).write(to: legacyDir.appendingPathComponent("original.dng"))
+        try jpeg().write(to: legacyDir.appendingPathComponent("preview.jpg"))
+        try JSONEncoder().encode(EditRecipe()).write(to: legacyDir.appendingPathComponent("recipe.json"))
+        let legacyShot = Shot(id: legacyID, captured: Date(timeIntervalSince1970: 1_800_000_123),
+                              kind: .bayerRAW, original: "original.dng")
+        try JSONEncoder().encode(legacyShot).write(to: legacyDir.appendingPathComponent("shot.json"))
+
+        let reloaded = ShotStore(root: root)
+        await reloaded.load()
+        let migrated = try XCTUnwrap(reloaded.shot(legacyID))
+        let migratedPath = try XCTUnwrap(migrated.storedPath)
+        XCTAssertTrue(migratedPath.hasPrefix("Temporary/PS_"))
+        XCTAssertTrue(fm.fileExists(atPath: reloaded.documentsRoot.appendingPathComponent(migratedPath).path))
+        XCTAssertFalse(fm.fileExists(atPath: legacyDir.appendingPathComponent("original.dng").path))
+
+        // 2. Simulate the user dragging the file from Temporary/ to Permanent/ in the iOS Files app
+        let src = reloaded.documentsRoot.appendingPathComponent(migratedPath)
+        let dst = reloaded.bucketDir(.permanent).appendingPathComponent(migrated.original)
+        try fm.moveItem(at: src, to: dst)
+
+        let afterManualMove = ShotStore(root: root)
+        await afterManualMove.load()
+        let reconciled = try XCTUnwrap(afterManualMove.shot(legacyID))
+        XCTAssertTrue(reconciled.keep, "dragging to Permanent/ in Files marks the shot Keep")
+        XCTAssertNil(reconciled.trashedAt)
+        XCTAssertEqual(reconciled.storedPath, "Permanent/\(migrated.original)")
+    }
+
+    func testConcurrentSameSecondAddsNeverOverwriteEachOther() async throws {
+        let ts = Date(timeIntervalSince1970: 1_800_000_555)
+        let count = 8
+        let payloads = (0..<count).map { Data("unique-raw-\($0)-\(UUID().uuidString)".utf8) }
+        var added: [Shot] = []
+        try await withThrowingTaskGroup(of: (Int, Shot).self) { group in
+            for i in 0..<count {
+                let data = payloads[i]
+                group.addTask { [store] in
+                    let shot = try await store!.add(original: data, fileExtension: "dng", kind: .bayerRAW,
+                                                    capturePreview: nil, recipe: EditRecipe(), captured: ts)
+                    return (i, shot)
+                }
+            }
+            var byIndex: [Int: Shot] = [:]
+            for try await (i, shot) in group { byIndex[i] = shot }
+            added = (0..<count).compactMap { byIndex[$0] }
+        }
+        XCTAssertEqual(added.count, count)
+        let names = Set(added.map(\.original))
+        XCTAssertEqual(names.count, count, "all concurrent same-second captures must get distinct filenames")
+        for i in 0..<count {
+            let url = store.originalURL(for: added[i])
+            let disk = try Data(contentsOf: url)
+            XCTAssertEqual(disk, payloads[i], "payload \(i) must not be overwritten by another capture")
+        }
+        for s in added { await waitUntilDeveloped(s.id) }
+    }
+
+    func testAsyncTrashCollisionAndDeleteNeverTouchesUnrelatedFile() async throws {
+        let fm = FileManager.default
+        let shot = try await addShot(kind: .bayerRAW)
+        let origName = shot.original
+        let decoyBytes = Data("precious-unrelated-user-file".utf8)
+        let decoyURL = store.bucketDir(.recentlyDeleted).appendingPathComponent(origName)
+        try decoyBytes.write(to: decoyURL)
+
+        store.moveToTrashAsync([shot.id])
+        await store.flushIO()
+        // Allow main-actor sync Task to land.
+        await Task.yield()
+        try? await Task.sleep(nanoseconds: 30_000_000)
+
+        let trashed = try XCTUnwrap(store.shot(shot.id))
+        let trashedPath = try XCTUnwrap(trashed.storedPath)
+        XCTAssertTrue(trashedPath.hasPrefix("Recently Deleted/"))
+        XCTAssertNotEqual(trashed.original, origName, "collision must rename moved file, not overwrite decoy")
+        XCTAssertEqual(try Data(contentsOf: decoyURL), decoyBytes, "decoy file must remain untouched")
+
+        // Delete forever must remove ONLY the shot's renamed file, leaving the decoy intact.
+        store.deleteForeverAsync([shot.id])
+        await store.flushIO()
+        XCTAssertFalse(fm.fileExists(atPath: store.documentsRoot.appendingPathComponent(trashedPath).path))
+        XCTAssertEqual(try Data(contentsOf: decoyURL), decoyBytes, "deleteForever must never delete unrelated file")
+    }
+
+    func testForegroundReconcileProtectsManualFilesMoveBeforeRetention() async throws {
+        let fm = FileManager.default
+        let now = Date()
+        let shot = try await addShot(captured: now, kind: .bayerRAW)
+        let src = store.originalURL(for: shot)
+        let dst = store.bucketDir(.permanent).appendingPathComponent(shot.original)
+        // User switches to Files app 31 days later and drags RAW from Temporary/ → Permanent/.
+        try fm.moveItem(at: src, to: dst)
+
+        let later = now.addingTimeInterval(31 * 86_400)
+        await store.reconcileFilesAppChanges(now: later)
+        store.applyRetention(storeNewForever: false, now: later, defaults: defaults)
+
+        let kept = try XCTUnwrap(store.shot(shot.id))
+        XCTAssertTrue(kept.keep)
+        XCTAssertNil(kept.trashedAt)
+        XCTAssertEqual(kept.storedPath, "Permanent/\(shot.original)")
+        XCTAssertTrue(fm.fileExists(atPath: dst.path), "must remain in Permanent/ after retention sweep")
+    }
+
+    func testRestoringExpiredShotInFilesAppGetsFresh30Days() async throws {
+        let fm = FileManager.default
+        let now = Date()
+        let shot = try await addShot(captured: now, kind: .bayerRAW)
+        let later = now.addingTimeInterval(31 * 86_400)
+        store.applyRetention(storeNewForever: false, now: later, defaults: defaults)
+        XCTAssertEqual(store.trash.map(\.id), [shot.id])
+
+        // User drags the expired shot back from Recently Deleted/ → Temporary/ in the Files app.
+        let src = store.bucketDir(.recentlyDeleted).appendingPathComponent(shot.original)
+        let dst = store.bucketDir(.temporary).appendingPathComponent(shot.original)
+        try fm.moveItem(at: src, to: dst)
+
+        await store.reconcileFilesAppChanges(now: later)
+        store.applyRetention(storeNewForever: false, now: later, defaults: defaults)
+
+        let restored = try XCTUnwrap(store.shot(shot.id))
+        XCTAssertNil(restored.trashedAt, "must not be immediately re-trashed after dragging back to Temporary/")
+        XCTAssertNotNil(restored.restoredAt, "must get a fresh 30-day window")
+        XCTAssertTrue(fm.fileExists(atPath: dst.path))
+    }
+
+    func testAddWithExplicitKeepWritesDirectlyToPermanent() async throws {
+        store.keepsNewPhotos = false
+        let kept = try await store.add(original: jpeg(), fileExtension: "jpg", kind: .processed,
+                                       capturePreview: nil, recipe: EditRecipe(), keep: true)
+        await waitUntilDeveloped(kept.id)
+        XCTAssertTrue(kept.keep)
+        XCTAssertTrue(kept.storedPath?.hasPrefix("Permanent/") == true)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: store.bucketDir(.permanent).appendingPathComponent(kept.original).path))
     }
 
     func testNewestFirstAndReloadFromDisk() async throws {
