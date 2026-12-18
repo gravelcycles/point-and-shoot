@@ -334,7 +334,7 @@ struct EditorView: View {
         if isCurveTab { return 266 }
         if tool == .mask {
             if session.recipe.maskList.isEmpty || showingMaskCreator { return 190 }
-            if isRefiningMask || maskGroup == .light || maskGroup == .curve { return 286 }
+            if isRefiningMask || maskGroup == .light || maskGroup == .curve { return 302 }
             return 264
         }
         guard tool != .looks && tool != .crop else { return 190 }
@@ -438,7 +438,7 @@ struct EditorView: View {
             if next == .mask {
                 session.ensureMaskAssets()
                 ensureValidMaskSelection()
-                if activeMask?.kind == .select { session.prewarmSAMIfNeeded() }
+                if activeMask?.kind == .select || activeMask?.kind == .foreground { session.prewarmSAMIfNeeded() }
                 if selectedMaskID != nil { flashMaskOverlay() }
             } else {
                 isRefiningMask = false
@@ -479,6 +479,7 @@ struct EditorView: View {
         HStack(spacing: 4) {
             // Visible Cancel / Close button (prompts only when there are unsaved changes).
             Button {
+                Haptics.selectionChanged()
                 if tool == .crop { cropper.commitNow() }
                 if session.hasChanges { confirmDiscard = true } else { dismiss() }
             } label: {
@@ -530,10 +531,12 @@ struct EditorView: View {
 
             Menu {
                 Button {
+                    Haptics.selectionChanged()
                     EditClipboard.recipe = session.recipe
                 } label: { Label("Copy Grade", systemImage: "doc.on.doc") }
                 Button {
                     guard let copied = EditClipboard.recipe else { return }
+                    Haptics.selectionChanged()
                     pushUndo()
                     withAnimation(.snappy) { session.paste(copied) }
                 } label: { Label("Paste Grade", systemImage: "doc.on.clipboard") }
@@ -545,10 +548,12 @@ struct EditorView: View {
                 .disabled(session.recipe.look != nil && Look.named(session.recipe.look) == nil)
                 Divider()
                 Button(role: .destructive) {
+                    Haptics.impact(.medium)
                     pushUndo()
                     withAnimation(.snappy) { session.resetToGrade(defaultGrade) }
                 } label: { Label("Reset This Image", systemImage: "arrow.counterclockwise") }
                 Button(role: .destructive) {
+                    Haptics.impact(.medium)
                     pushUndo()
                     withAnimation(.snappy) { session.resetToGrade(nil) }
                 } label: { Label("Reset to Original", systemImage: "arrow.uturn.backward.circle") }
@@ -646,6 +651,7 @@ struct EditorView: View {
     private var isMaskBrushing: Bool {
         guard tool == .mask, isRefiningMask, let active = activeMask, !session.isLoading, !showOriginal else { return false }
         if active.kind == .depth && !depthShowTools { return false }
+        if active.kind == .foreground && session.maskAssets?.depthSource != nil && !depthShowTools { return false }
         return true
     }
 
@@ -731,6 +737,7 @@ struct EditorView: View {
                         HStack {
                             Spacer()
                             Button {
+                                Haptics.selectionChanged()
                                 maskEngineOptions = MaskEngineOptions.load()
                                 showMaskEngineSheet = true
                             } label: {
@@ -905,7 +912,10 @@ struct EditorView: View {
             }
             // What this tab's controls do and how they work together.
             if let current {
-                Button { showControlHelp = true } label: {
+                Button {
+                    Haptics.selectionChanged()
+                    showControlHelp = true
+                } label: {
                     Image(systemName: "info.circle")
                         .font(.system(size: 17, weight: .medium))
                         .foregroundStyle(.white.opacity(0.75))
@@ -967,7 +977,7 @@ struct EditorView: View {
         case .bands:
             colorBandPicker
         case .mixChannel:
-            Picker("Channel", selection: $mixerChannel) {
+            Picker("Channel", selection: Binding(get: { mixerChannel }, set: { mixerChannel = $0; Haptics.selectionChanged() })) {
                 Text("Hue").tag(0)
                 Text("Saturation").tag(1)
                 Text("Luminance").tag(2)
@@ -975,7 +985,7 @@ struct EditorView: View {
             .pickerStyle(.segmented)
             .accessibilityIdentifier("editor.mixChannel")
         case .gradeZone:
-            Picker("Zone", selection: $gradeZone) {
+            Picker("Zone", selection: Binding(get: { gradeZone }, set: { gradeZone = $0; Haptics.selectionChanged() })) {
                 Text("Shadows").tag(0)
                 Text("Midtones").tag(1)
                 Text("Highlights").tag(2)
@@ -1012,7 +1022,7 @@ struct EditorView: View {
         let current = LookSet.named(lookSet)
         return Menu {
             Picker("Look set", selection: Binding(get: { LookSet.named(lookSet)?.rawValue ?? "all" },   // unknown id = all
-                                                  set: { lookSet = $0 })) {
+                                                  set: { Haptics.selectionChanged(); lookSet = $0 })) {
                 Text("All looks").tag("all")
                 ForEach(LookSet.allCases) { set in
                     Text("\(set.name) (\(set.looks.count))").tag(set.rawValue)
@@ -1082,7 +1092,10 @@ struct EditorView: View {
                             controlView(control)
                         }
                     }
-                    Button { showControlHelp = true } label: {
+                    Button {
+                        Haptics.selectionChanged()
+                        showControlHelp = true
+                    } label: {
                         Image(systemName: "info.circle")
                             .font(.system(size: 17, weight: .medium))
                             .foregroundStyle(.white.opacity(0.75))
@@ -1113,6 +1126,7 @@ struct EditorView: View {
                     ForEach(shownLooks) { look in
                         let selected = (session.recipe.look ?? "none") == look.id
                         Button {
+                            Haptics.selectionChanged()
                             pushUndo()
                             withAnimation(.snappy) { session.apply(look: look) }
                         } label: {
@@ -1142,7 +1156,10 @@ struct EditorView: View {
                 .padding(.top, 10)
             }
             // Pinned at right (just like Camera's LOOK strip) so About is never buried past 25+ cards.
-            Button { showFilterGuide = true } label: {
+            Button {
+                Haptics.selectionChanged()
+                showFilterGuide = true
+            } label: {
                 VStack(spacing: 6) {
                     Image(systemName: "info.circle")
                         .font(.system(size: 20, weight: .medium))
@@ -1301,6 +1318,9 @@ struct EditorView: View {
             } else {
                 isRefiningMask = false
             }
+        }
+        if kind == .select || kind == .foreground {
+            session.prewarmSAMIfNeeded()
         }
         if kind != .brush && kind != .select && kind != .depth { flashMaskOverlay() }
         syncMaskOverlay()
@@ -1542,6 +1562,7 @@ struct EditorView: View {
     /// Leaving Crop plays its animation first (the box's piece of photo fills the canvas).
     private func select(_ t: EditorTool) {
         guard t != tool else { return }
+        Haptics.selectionChanged()
         if tool == .crop {
             cropper.leave { withAnimation(.snappy(duration: 0.25)) { tool = t } }
         } else {
@@ -1582,6 +1603,7 @@ struct EditorView: View {
 
     private func undo() {
         guard let last = undoStack.popLast() else { return }
+        Haptics.selectionChanged()
         withAnimation(.snappy) { session.recipe = last }
     }
 

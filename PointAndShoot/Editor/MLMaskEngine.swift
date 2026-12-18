@@ -548,12 +548,25 @@ enum MLMaskRuntime {
     private nonisolated(unsafe) static var samEncoder: MLModel?
     private nonisolated(unsafe) static var samPrompt: MLModel?
     private nonisolated(unsafe) static var samDecoder: MLModel?
+    private nonisolated(unsafe) static var samDecoderWarmed = false
     private nonisolated(unsafe) static var depthModel: MLModel?
 
     static var isAnyModelLoaded: Bool {
         stateLock.lock()
         defer { stateLock.unlock() }
         return samEncoder != nil || samPrompt != nil || samDecoder != nil || depthModel != nil
+    }
+
+    static var isSAMDecoderWarmed: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return samDecoderWarmed
+    }
+
+    fileprivate static func markSAMDecoderWarmed() {
+        stateLock.lock()
+        samDecoderWarmed = true
+        stateLock.unlock()
     }
 
     static func unload(_ id: MLModelID) {
@@ -565,6 +578,7 @@ enum MLMaskRuntime {
             if let p = samPrompt { doomed.append(p) }
             if let d = samDecoder { doomed.append(d) }
             samEncoder = nil; samPrompt = nil; samDecoder = nil
+            samDecoderWarmed = false
         case .depthAnythingV2:
             if let m = depthModel { doomed.append(m) }
             depthModel = nil
@@ -586,7 +600,7 @@ enum MLMaskRuntime {
         if let p = samPrompt { doomed.append(p) }
         if let d = samDecoder { doomed.append(d) }
         if let m = depthModel { doomed.append(m) }
-        samEncoder = nil; samPrompt = nil; samDecoder = nil; depthModel = nil
+        samEncoder = nil; samPrompt = nil; samDecoder = nil; samDecoderWarmed = false; depthModel = nil
         stateLock.unlock()
         if !doomed.isEmpty {
             Diag.log(.editor, "unloading \(doomed.count) CoreML mask model(s) off-main (\(reason))")
@@ -698,12 +712,13 @@ enum MLMaskRuntime {
         guard MLModelStorage.isInstalled(.depthAnythingV2) else { return nil }
         let start = Date()
         do {
+            // Depth Anything V2 Small (DINOv2 ViT-Small, 518×392) MUST run on .cpuOnly (Apple AMX/BNNS):
+            //   * .all hangs A14's MILCompilerForANE daemon under thermal/LPM load (also deadlocking
+            //     CoreML's internal loader lock for SAM 2 and wedging BakeQueue on Save).
+            //   * .cpuAndGPU runs ~90× slower (~12.7 s) on Metal ViT attention ops.
+            //   * .cpuOnly loads cleanly and predicts in ~140–250 ms with zero ANE/GPU contention.
             let cfg = MLModelConfiguration()
-            #if targetEnvironment(simulator)
             cfg.computeUnits = .cpuOnly
-            #else
-            cfg.computeUnits = .all
-            #endif
             let pkg = MLModelID.depthAnythingV2.packageNames[0]
             let url = try MLModelStorage.ensureCompiledURL(for: .depthAnythingV2, package: pkg)
             let m = try MLModel(contentsOf: url, configuration: cfg)
@@ -711,12 +726,12 @@ enum MLMaskRuntime {
             depthModel = m
             stateLock.unlock()
             let ms = Int(Date().timeIntervalSince(start) * 1000)
-            Diag.log(.editor, String(format: "Depth Anything V2 loaded in %ld ms", ms))
-            MLMetrics.record(op: "depth_load", model: "DepthAnythingV2", ms: ms, ok: true, extra: "cu=all")
+            Diag.log(.editor, String(format: "Depth Anything V2 loaded in %ld ms (CPU/AMX)", ms))
+            MLMetrics.record(op: "depth_load", model: "DepthAnythingV2", ms: ms, ok: true, extra: "cu=cpu")
             return m
         } catch {
             let ms = Int(Date().timeIntervalSince(start) * 1000)
-            MLMetrics.record(op: "depth_load", model: "DepthAnythingV2", ms: ms, ok: false, extra: "cu=all")
+            MLMetrics.record(op: "depth_load", model: "DepthAnythingV2", ms: ms, ok: false, extra: "cu=cpu")
             reportRuntimeFailure(.depthAnythingV2,
                                  summary: "Depth Anything V2 failed to load — re-download in Mask Engines if this persists.",
                                  error: error)
@@ -973,24 +988,40 @@ final class SAM2Session: @unchecked Sendable {
         return encodedFeatures != nil
     }
 
+    /// True only once BOTH the 1024×1024 image embedding is encoded AND the Metal PromptEncoder
+    /// + MaskDecoder shaders have been warmed up off the main thread.
+    var isReady: Bool {
+        isEncoded && MLMaskRuntime.isSAMDecoderWarmed
+    }
+
     var hasFailed: Bool {
         lock.lock()
         defer { lock.unlock() }
         return encodeFailed
     }
 
-    /// Pre-encodes the shot's `1024×1024` SAM 2.1 embedding synchronously (call on `MLMaskRuntime.queue`).
+    /// Pre-encodes the shot's `1024×1024` SAM 2.1 embedding and warms up the Metal prompt/mask
+    /// decoder shaders synchronously (call on `MLMaskRuntime.queue`) so the first interactive
+    /// decode never stalls the main thread compiling MPSGraph pipelines.
     /// Releases `sourceImage` as soon as encoding finishes.
     @discardableResult
     func prewarm() -> Bool {
         guard let models = MLMaskRuntime.loadSAM2() else { return false }
-        return ensureEncoded(encoder: models.encoder) != nil
+        guard ensureEncoded(encoder: models.encoder) != nil else { return false }
+        if !MLMaskRuntime.isSAMDecoderWarmed {
+            let warmed = predict(prompts: [(MaskPoint(x: 0.5, y: 0.5), 1)], expand: 0,
+                                 width: 32, height: 32, allowBlockingEncode: true, isWarmup: true) != nil
+            if warmed {
+                MLMaskRuntime.markSAMDecoderWarmed()
+            }
+        }
+        return isReady
     }
 
     /// Async wrapper running on `MLMaskRuntime.queue` so Swift Concurrency's cooperative thread
-    /// pool is NEVER blocked during 1024×1024 SAM 2 encoding.
+    /// pool is NEVER blocked during 1024×1024 SAM 2 encoding or Metal shader warmup.
     func prewarmAsync() async -> Bool {
-        if isEncoded { return true }
+        if isReady { return true }
         if hasFailed { return false }
         return await withCheckedContinuation { cont in
             MLMaskRuntime.queue.async { [weak self] in
@@ -1051,12 +1082,14 @@ final class SAM2Session: @unchecked Sendable {
     }
 
     /// Predicts a `0…1` float mask at `width × height` for normalized prompt points/boxes.
-    /// Pass `allowBlockingEncode: false` from main-thread preview paths so un-encoded shots never
-    /// freeze the UI (the editor pre-warms in the background and swaps SAM 2 in automatically).
+    /// Pass `allowBlockingEncode: false` from main-thread preview paths so un-encoded shots or
+    /// cold Metal decoders never freeze the UI (the editor pre-warms both in the background and
+    /// swaps SAM 2 in automatically).
     func predict(prompts: [(point: MaskPoint, label: Int32)], expand: Double,
-                 width: Int, height: Int, allowBlockingEncode: Bool = true) -> [Float]? {
+                 width: Int, height: Int, allowBlockingEncode: Bool = true,
+                 isWarmup: Bool = false) -> [Float]? {
         guard !prompts.isEmpty else { return nil }
-        if !allowBlockingEncode && !isEncoded { return nil }
+        if !allowBlockingEncode && !isReady { return nil }
         guard let models = MLMaskRuntime.loadSAM2() else { return nil }
         guard let encOut = ensureEncoded(encoder: models.encoder) else { return nil }
 
@@ -1161,20 +1194,28 @@ final class SAM2Session: @unchecked Sendable {
             var lowRes = [Float](repeating: 0, count: mw * mh)
             for i in 0..<lowRes.count {
                 let logit = chosenLogits[i] - logitBias
-                lowRes[i] = 1.0 / (1.0 + exp(-logit * 1.35))
+                // Steeper sigmoid (2.2 vs 1.35) preserves crisp architectural/subject boundaries
+                // instead of smearing a wide grey halo across edges before RGB guided refinement.
+                lowRes[i] = 1.0 / (1.0 + exp(-logit * 2.2))
             }
 
             let upsampled = MaskEngine.bilinearUpsample(lowRes, srcW: mw, srcH: mh, dstW: width, dstH: height)
+            MLMaskRuntime.markSAMDecoderWarmed()
             MLMaskRuntime.reportRuntimeSuccess(.sam2Tiny)
             let ms = Int(Date().timeIntervalSince(start) * 1000)
-            Diag.log(.editor, String(format: "SAM 2.1 decoded in %ld ms (cand %d, score %.2f, area %.1f%%, prompts %d)",
-                                     ms, chosenIdx, candidates[chosenIdx].score, candidates[chosenIdx].area * 100, prompts.count))
-            MLMetrics.record(op: "sam2_decode", model: "SAM2.1Tiny", ms: ms, ok: true,
-                             extra: String(format: "prompts=%d score=%.2f", prompts.count, candidates[chosenIdx].score))
+            if isWarmup {
+                Diag.log(.editor, String(format: "SAM 2.1 decoder warmed in %ld ms", ms))
+                MLMetrics.record(op: "sam2_warmup", model: "SAM2.1Tiny", ms: ms, ok: true)
+            } else {
+                Diag.log(.editor, String(format: "SAM 2.1 decoded in %ld ms (cand %d, score %.2f, area %.1f%%, prompts %d)",
+                                         ms, chosenIdx, candidates[chosenIdx].score, candidates[chosenIdx].area * 100, prompts.count))
+                MLMetrics.record(op: "sam2_decode", model: "SAM2.1Tiny", ms: ms, ok: true,
+                                 extra: String(format: "prompts=%d score=%.2f", prompts.count, candidates[chosenIdx].score))
+            }
             return upsampled
         } catch {
             let ms = Int(Date().timeIntervalSince(start) * 1000)
-            MLMetrics.record(op: "sam2_decode", model: "SAM2.1Tiny", ms: ms, ok: false)
+            MLMetrics.record(op: isWarmup ? "sam2_warmup" : "sam2_decode", model: "SAM2.1Tiny", ms: ms, ok: false)
             MLMaskRuntime.reportRuntimeFailure(.sam2Tiny,
                                                summary: "SAM 2.1 failed to decode this selection — using Classic Edge.",
                                                error: error)

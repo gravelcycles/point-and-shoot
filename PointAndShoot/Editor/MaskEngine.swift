@@ -28,8 +28,8 @@ enum MaskEngine {
         .name: "editor.maskAssets",
     ])
     /// Caps the bilateral guide resolution for `CIEdgePreserveUpsampleFilter` so zoomed-in 12–48 MP
-    /// frames stay fast (~15 ms) and low-RAM (~25 MB) instead of allocating multi-hundred-MB pyramids.
-    static let maxEdgePreserveGuideSide: CGFloat = 1536
+    /// frames stay fast (~12 ms) and low-RAM (~16 MB) instead of allocating multi-hundred-MB pyramids.
+    static let maxEdgePreserveGuideSide: CGFloat = 1280
     /// Color-similarity sigma (in 0…1 sRGB Euclidean distance) for Edge-Aware Brush auto-mask.
     static let edgeAwareColorSigma: Float = 0.16
     /// Guided filter radius (per mille of long side) for snapping edge-aware brush strokes.
@@ -46,6 +46,7 @@ enum MaskEngine {
             let isPerson: Bool
         }
 
+        let id = UUID()
         let width: Int
         let height: Int
         /// Display-referred sRGB luminance (0…1), for Guided Filter edge snapping.
@@ -89,6 +90,8 @@ enum MaskEngine {
 
         private let featureLock = NSLock()
         private var cachedFeatures: SmartFeatures?
+        private var cachedSharpDepth: [Float]?
+        private var computedSharpDepth = false
 
         var smartFeatures: SmartFeatures {
             featureLock.lock()
@@ -101,6 +104,32 @@ enum MaskEngine {
             cachedFeatures = built
             featureLock.unlock()
             return built
+        }
+
+        /// RGB-guided edge-snapped depth map computed lazily once per shot so Foreground Range
+        /// sweeps and Feather/Invert/Curve edits never re-filter depth on the main thread.
+        var sharpDepth: [Float]? {
+            featureLock.lock()
+            if computedSharpDepth {
+                let cached = cachedSharpDepth
+                featureLock.unlock()
+                return cached
+            }
+            featureLock.unlock()
+            let built: [Float]?
+            if let d = depth, d.count == width * height {
+                built = MaskEngine.snapEdges(d, assets: self, radiusScale: 0.010, eps: 2e-4)
+            } else {
+                built = nil
+            }
+            featureLock.lock()
+            if !computedSharpDepth {
+                cachedSharpDepth = built
+                computedSharpDepth = true
+            }
+            let result = cachedSharpDepth
+            featureLock.unlock()
+            return result
         }
 
         init(width: Int, height: Int, guideLuma: [Float], guideRGB: [Float],
@@ -200,7 +229,18 @@ enum MaskEngine {
             let base = !(assets?.subjectInstances.isEmpty ?? true) ? "Vision Foreground" : "Vision Subject"
             return ("\(base)\(gpuTag)", false)
         case .foreground:
-            let base = assets?.depth != nil ? "Sky + Depth + Vision" : "Sky + Vision Foreground"
+            if mask.foregroundRange != nil, assets?.depth != nil {
+                let r = Int(mask.foregroundRangeValue.rounded())
+                let src = assets?.depthSource ?? "Depth Foreground"
+                return ("\(src) · Range \(r)\(gpuTag)", src.contains("Depth Anything"))
+            }
+            if let recorded = recordedSelectionEngine(for: mask.id) {
+                let isML = recorded.contains("SAM 2") || recorded.contains("Depth")
+                return ("\(recorded)\(gpuTag)", isML)
+            }
+            let base = assets?.depth != nil
+                ? (options.wantsSAM && samInstalled ? "Depth AI + SAM 2" : "Depth AI Foreground")
+                : "Vision / Sky Foreground"
             return ("\(base)\(gpuTag)", assets?.depthSource?.contains("Depth Anything") == true)
         case .background:
             return ("Inverse Vision Subject\(gpuTag)", false)
@@ -226,7 +266,7 @@ enum MaskEngine {
         let n = w * h
         guard n > 0 else { return [] }
 
-        var values = baseChannel(for: mask, assets: assets)
+        var values = baseChannel(for: mask, assets: assets, options: options)
 
         // Apply Smart Select regions (SAM 2.1 Tiny → Apple Vision Instance → OKLab Geodesic / Match Similar).
         let isLiveDrag = liveRegion != nil
@@ -280,7 +320,8 @@ enum MaskEngine {
         return values
     }
 
-    private static func baseChannel(for mask: EditMask, assets: Assets) -> [Float] {
+    private static func baseChannel(for mask: EditMask, assets: Assets,
+                                    options: MaskEngineOptions = .load()) -> [Float] {
         let w = assets.width, h = assets.height
         let n = w * h
         switch mask.kind {
@@ -301,7 +342,7 @@ enum MaskEngine {
             if let p = assets.people, p.count == n { return p }
             return [Float](repeating: 0, count: n)
         case .foreground:
-            return foregroundChannel(assets: assets)
+            return foregroundChannel(assets: assets, range: mask.foregroundRangeValue, options: options, maskID: mask.id)
         case .depth:
             guard let d = assets.depth, d.count == n else {
                 return [Float](repeating: 0, count: n)
@@ -338,39 +379,366 @@ enum MaskEngine {
         }
     }
 
-    /// Foreground mask: `max(1 − sky, people, landscape-safe subject)` when sky is present;
-    /// for indoor/no-sky scenes falls back to near depth or people/subject so it always selects
-    /// the real foreground rather than the whole frame.
-    static func foregroundChannel(assets: Assets) -> [Float] {
-        let n = assets.width * assets.height
-        guard n > 0 else { return [] }
-        let sky = (assets.appleSky?.count == n ? assets.appleSky : nil)
-            ?? (assets.skyFallback.count == n ? assets.skyFallback : nil)
-        let skyMean: Float = sky.map { s in s.reduce(0, +) / Float(n) } ?? 0
+    /// Fast 3-channel RGB Guided Filter (He et al. 2013; He & Sun 2015) using exact 3×3 color
+    /// covariance. Unlike luma-only guided filtering, this snaps mask boundaries cleanly across
+    /// equal-luminance color transitions (e.g. blue pool water vs beige stone). When
+    /// `max(w, h) >= 256 && radius >= 3`, computes the 17 boxMeans and 3×3 covariance solve on a
+    /// 2× subsampled grid (~4× faster) and applies the upsampled smooth coefficients to full-res RGB.
+    static func rgbGuidedFilter(guideRGB: [Float], input: [Float],
+                                width w: Int, height h: Int,
+                                radius: Int, eps: Float = 2e-4) -> [Float] {
+        let n = w * h
+        guard n > 0, guideRGB.count == n * 3, input.count == n else { return input }
+        var r = [Float](repeating: 0, count: n)
+        var g = [Float](repeating: 0, count: n)
+        var b = [Float](repeating: 0, count: n)
+        for i in 0..<n {
+            r[i] = guideRGB[3 * i]
+            g[i] = guideRGB[3 * i + 1]
+            b[i] = guideRGB[3 * i + 2]
+        }
 
-        // Guard against landscapes where Vision's Foreground Instance Mask marks >85% of the frame.
+        func solveCoefficients(r: [Float], g: [Float], b: [Float], p: [Float],
+                               w: Int, h: Int, radius: Int) -> ([Float], [Float], [Float], [Float]) {
+            let count = w * h
+            func mul(_ x: [Float], _ y: [Float]) -> [Float] {
+                var o = [Float](repeating: 0, count: count)
+                for i in 0..<count { o[i] = x[i] * y[i] }
+                return o
+            }
+            let mr = PeopleMask.boxMean(r, width: w, height: h, radius: radius)
+            let mg = PeopleMask.boxMean(g, width: w, height: h, radius: radius)
+            let mb = PeopleMask.boxMean(b, width: w, height: h, radius: radius)
+            let mp = PeopleMask.boxMean(p, width: w, height: h, radius: radius)
+
+            let mrr = PeopleMask.boxMean(mul(r, r), width: w, height: h, radius: radius)
+            let mrg = PeopleMask.boxMean(mul(r, g), width: w, height: h, radius: radius)
+            let mrb = PeopleMask.boxMean(mul(r, b), width: w, height: h, radius: radius)
+            let mgg = PeopleMask.boxMean(mul(g, g), width: w, height: h, radius: radius)
+            let mgb = PeopleMask.boxMean(mul(g, b), width: w, height: h, radius: radius)
+            let mbb = PeopleMask.boxMean(mul(b, b), width: w, height: h, radius: radius)
+
+            let mrp = PeopleMask.boxMean(mul(r, p), width: w, height: h, radius: radius)
+            let mgp = PeopleMask.boxMean(mul(g, p), width: w, height: h, radius: radius)
+            let mbp = PeopleMask.boxMean(mul(b, p), width: w, height: h, radius: radius)
+
+            var ar = [Float](repeating: 0, count: count)
+            var ag = [Float](repeating: 0, count: count)
+            var ab = [Float](repeating: 0, count: count)
+            var bv = [Float](repeating: 0, count: count)
+            for i in 0..<count {
+                let vrr = mrr[i] - mr[i] * mr[i] + eps
+                let vrg = mrg[i] - mr[i] * mg[i]
+                let vrb = mrb[i] - mr[i] * mb[i]
+                let vgg = mgg[i] - mg[i] * mg[i] + eps
+                let vgb = mgb[i] - mg[i] * mb[i]
+                let vbb = mbb[i] - mb[i] * mb[i] + eps
+
+                let crp = mrp[i] - mr[i] * mp[i]
+                let cgp = mgp[i] - mg[i] * mp[i]
+                let cbp = mbp[i] - mb[i] * mp[i]
+
+                let c00 = vgg * vbb - vgb * vgb
+                let c01 = -(vrg * vbb - vgb * vrb)
+                let c02 = vrg * vgb - vgg * vrb
+                let c11 = vrr * vbb - vrb * vrb
+                let c12 = -(vrr * vgb - vrg * vrb)
+                let c22 = vrr * vgg - vrg * vrg
+                let det = vrr * c00 + vrg * c01 + vrb * c02
+                let invDet: Float = 1.0 / max(det, 1e-12)
+
+                let a0 = (c00 * crp + c01 * cgp + c02 * cbp) * invDet
+                let a1 = (c01 * crp + c11 * cgp + c12 * cbp) * invDet
+                let a2 = (c02 * crp + c12 * cgp + c22 * cbp) * invDet
+                ar[i] = a0; ag[i] = a1; ab[i] = a2
+                bv[i] = mp[i] - a0 * mr[i] - a1 * mg[i] - a2 * mb[i]
+            }
+            let mar = PeopleMask.boxMean(ar, width: w, height: h, radius: radius)
+            let mag = PeopleMask.boxMean(ag, width: w, height: h, radius: radius)
+            let mab = PeopleMask.boxMean(ab, width: w, height: h, radius: radius)
+            let mbv = PeopleMask.boxMean(bv, width: w, height: h, radius: radius)
+            return (mar, mag, mab, mbv)
+        }
+
+        let mar: [Float], mag: [Float], mab: [Float], mbv: [Float]
+        if max(w, h) >= 256 && radius >= 3 {
+            let sw = max(2, w / 2), sh = max(2, h / 2)
+            let sr = max(1, radius / 2)
+            func downsample2x(_ src: [Float]) -> [Float] {
+                var dst = [Float](repeating: 0, count: sw * sh)
+                for j in 0..<sh {
+                    let y0 = j * 2
+                    let y1 = min(y0 + 1, h - 1)
+                    let r0 = y0 * w, r1 = y1 * w, dstRow = j * sw
+                    for i in 0..<sw {
+                        let x0 = i * 2
+                        let x1 = min(x0 + 1, w - 1)
+                        dst[dstRow + i] = 0.25 * (src[r0 + x0] + src[r0 + x1] + src[r1 + x0] + src[r1 + x1])
+                    }
+                }
+                return dst
+            }
+            let (sMar, sMag, sMab, sMbv) = solveCoefficients(
+                r: downsample2x(r), g: downsample2x(g), b: downsample2x(b), p: downsample2x(input),
+                w: sw, h: sh, radius: sr)
+            mar = bilinearUpsample(sMar, srcW: sw, srcH: sh, dstW: w, dstH: h)
+            mag = bilinearUpsample(sMag, srcW: sw, srcH: sh, dstW: w, dstH: h)
+            mab = bilinearUpsample(sMab, srcW: sw, srcH: sh, dstW: w, dstH: h)
+            mbv = bilinearUpsample(sMbv, srcW: sw, srcH: sh, dstW: w, dstH: h)
+        } else {
+            (mar, mag, mab, mbv) = solveCoefficients(r: r, g: g, b: b, p: input, w: w, h: h, radius: radius)
+        }
+
+        var out = [Float](repeating: 0, count: n)
+        for i in 0..<n {
+            out[i] = min(max(mar[i] * r[i] + mag[i] * g[i] + mab[i] * b[i] + mbv[i], 0), 1)
+        }
+        return out
+    }
+
+    /// Refines `raw` tightly onto color + luma photo edges (RGB Guided Filter when guideRGB is
+    /// available, falling back to luma Guided Filter).
+    private static func snapEdges(_ raw: [Float], assets: Assets, radiusScale: Double = 0.009, eps: Float = 2e-4) -> [Float] {
+        let w = assets.width, h = assets.height
+        let n = w * h
+        let r = max(2, Int((Double(max(w, h)) * radiusScale).rounded()))
+        if assets.guideRGB.count == n * 3 {
+            return rgbGuidedFilter(guideRGB: assets.guideRGB, input: raw, width: w, height: h, radius: r, eps: eps)
+        }
+        if assets.guideLuma.count == n {
+            return PeopleMask.guidedFilter(guide: assets.guideLuma, input: raw, width: w, height: h, radius: r, eps: max(eps, 1e-3))
+        }
+        return raw
+    }
+
+    /// Adaptive bimodal Otsu depth foreground separation: finds a distinct near foreground plane
+    /// (e.g. a close stone balustrade/railing in front of a pool & building) even when sky is present.
+    static func otsuForegroundDepth(_ depth: [Float], width w: Int, height h: Int) -> (threshold: Float, separability: Float, nearFraction: Float, gap: Float)? {
+        let n = w * h
+        guard n > 0, depth.count == n else { return nil }
+        var bins = [Double](repeating: 0, count: 256)
+        var meanAll = 0.0
+        for v in depth {
+            let clamped = min(max(Double(v), 0), 1)
+            bins[min(255, Int(clamped * 255.0))] += 1
+            meanAll += clamped
+        }
+        let total = Double(n)
+        meanAll /= total
+        var totalVar = 0.0
+        for i in 0..<256 {
+            let d = Double(i) / 255.0 - meanAll
+            totalVar += (bins[i] / total) * d * d
+        }
+        guard totalVar > 1e-4 else { return nil }
+
+        var sumAll = 0.0
+        for i in 0..<256 { sumAll += Double(i) * bins[i] }
+        var sumB = 0.0
+        var wB = bins[0]
+        var bestVar = 0.0, bestMeanB = 0.0, bestMeanF = 0.0
+        for t in 1..<255 {
+            if wB > 0 {
+                let wF = total - wB
+                if wF <= 0 { break }
+                let mB = sumB / wB
+                let mF = (sumAll - sumB) / wF
+                let between = (wB / total) * (wF / total) * ((mB - mF) / 255.0) * ((mB - mF) / 255.0)
+                if between > bestVar {
+                    bestVar = between
+                    bestMeanB = mB / 255.0
+                    bestMeanF = mF / 255.0
+                }
+            }
+            wB += bins[t]
+            sumB += Double(t) * bins[t]
+        }
+        // Place the cut right at the midpoint between the far and near cluster means so wide empty
+        // depth valleys (e.g. 0.10 background vs 0.90 foreground) split cleanly in the middle.
+        let threshold = Float((bestMeanB + bestMeanF) * 0.5)
+        let separability = Float(bestVar / totalVar)
+        var nearCount = 0
+        for v in depth where v >= threshold { nearCount += 1 }
+        let nearFraction = Float(nearCount) / Float(n)
+        let gap = Float(bestMeanF - bestMeanB)
+        return (threshold, separability, nearFraction, gap)
+    }
+
+    /// Foreground mask (cached in `opCache` so Feather/Invert/Curve/Brush edits are instant):
+    /// 1. When a depth map exists:
+    ///    - If it has a clear near foreground plane (Otsu separability ≥ 0.42, gap ≥ 0.25,
+    ///      area 3%–72%), isolates that plane from cached `assets.sharpDepth` with continuous
+    ///      `range` adjustment (`5…100`, `50` = Auto Otsu midpoint). When at Auto (`50`) and
+    ///      SAM 2 is warmed & ready, upgrades edges via SAM 2.
+    ///    - Even if depth is not strongly bimodal, moving `range` away from `50` still slices
+    ///      `assets.sharpDepth` cleanly so the Range slider always visibly responds.
+    /// 2. Otherwise falls back to Vision People / compact Subject (`≤ 75%` area).
+    /// 3. Only falls back to `1 − sky` (or default depth band) when neither exists.
+    static func foregroundChannel(assets: Assets,
+                                  range: Double = 50,
+                                  options: MaskEngineOptions = .load(),
+                                  maskID: UUID? = nil) -> [Float] {
+        let w = assets.width, h = assets.height
+        let n = w * h
+        guard n > 0 else { return [] }
+
+        let clampedRange = min(max(range, 5), 100)
+        let rangeBucket = Int(clampedRange.rounded())
+        let isAuto = abs(clampedRange - 50) < 0.5
+        let wantsSAM = options.wantsSAM && MLModelStorage.isInstalled(.sam2Tiny)
+        let samReady = assets.sam2?.isReady == true
+        let fgKey = "fg|\(assets.id.uuidString)|\(rangeBucket)|\(wantsSAM ? 1 : 0)|\(samReady ? 1 : 0)" as NSString
+        if let hit = opCache.object(forKey: fgKey), hit.values.count == n {
+            if let maskID { recordSelectionEngine(hit.engine, for: maskID) }
+            return hit.values
+        }
+
+        func finish(_ values: [Float], engine: String) -> [Float] {
+            if values.count == n {
+                opCache.setObject(OpFieldBox(values: values, engine: engine), forKey: fgKey)
+            }
+            if let maskID { recordSelectionEngine(engine, for: maskID) }
+            return values
+        }
+
+        func smoothstepDepth(_ sharpDepth: [Float], threshold: Float) -> [Float] {
+            let lo = threshold - 0.025
+            let hi = threshold + 0.025
+            let invSpan: Float = 1.0 / max(hi - lo, 1e-4)
+            var out = [Float](repeating: 0, count: n)
+            for i in 0..<n {
+                let t = min(max((sharpDepth[i] - lo) * invSpan, 0), 1)
+                out[i] = t * t * (3 - 2 * t)
+            }
+            return out
+        }
+
+        // 1. Depth-first near foreground plane (works cleanly on landscapes/architecture with sky!).
+        if let d = assets.depth, d.count == n, let sharpDepth = assets.sharpDepth, sharpDepth.count == n {
+            let split = otsuForegroundDepth(d, width: w, height: h)
+            let isBimodal = split.map {
+                $0.separability >= 0.42 && $0.gap >= 0.25 && $0.nearFraction >= 0.03 && $0.nearFraction <= 0.72
+            } ?? false
+
+            if isBimodal, let split {
+                let bias = Float((clampedRange - 50) / 50)
+                let effectiveT = min(max(split.threshold - bias * 0.42, 0.03), 0.97)
+                let depthFG = smoothstepDepth(sharpDepth, threshold: effectiveT)
+
+                // At Auto (range 50), if SAM 2 is enabled & ready (or running off-main for export),
+                // prompt SAM 2 from deep-interior near & far depth seeds for pixel-perfect edges!
+                if isAuto, wantsSAM, let sam2 = assets.sam2, (samReady || !Thread.isMainThread) {
+                    let prompts = depthForegroundSAMPrompts(depth: sharpDepth, threshold: split.threshold, width: w, height: h)
+                    if !prompts.isEmpty,
+                       let samPred = sam2.predict(prompts: prompts, expand: 0, width: w, height: h,
+                                                  allowBlockingEncode: !Thread.isMainThread) {
+                        let samRefined = snapEdges(samPred, assets: assets, radiusScale: 0.007, eps: 1.5e-4)
+                        // Only accept SAM 2 refinement if it agrees strongly with the depth plane (IoU ≥ 0.68).
+                        var inter = 0, union = 0
+                        for i in stride(from: 0, to: n, by: 4) {
+                            let a = depthFG[i] >= 0.5, b = samRefined[i] >= 0.5
+                            if a && b { inter += 1 }
+                            if a || b { union += 1 }
+                        }
+                        let iou = union > 0 ? Float(inter) / Float(union) : 0
+                        if iou >= 0.68 {
+                            return finish(samRefined, engine: "Depth AI + SAM 2")
+                        }
+                    }
+                }
+                let src = assets.depthSource ?? "Depth Foreground"
+                let engine = isAuto ? src : "\(src) · Range \(rangeBucket)"
+                return finish(depthFG, engine: engine)
+            } else if !isAuto {
+                // Non-bimodal depth map: explicit Range adjustment still sweeps cleanly through sharpDepth.
+                let effectiveT = min(max(Float(1.0 - clampedRange / 100.0), 0.03), 0.97)
+                let depthFG = smoothstepDepth(sharpDepth, threshold: effectiveT)
+                let src = assets.depthSource ?? "Depth Foreground"
+                return finish(depthFG, engine: "\(src) · Range \(rangeBucket)")
+            }
+        }
+
+        // 2. Vision People / compact Foreground Subject when depth has no distinct near cliff.
         let safeSubject: [Float]? = {
             guard let s = assets.subject, s.count == n else { return nil }
             let mean = s.reduce(0, +) / Float(n)
-            return mean <= 0.85 ? s : nil
+            return (mean >= 0.01 && mean <= 0.75) ? s : nil
         }()
         let people = assets.people?.count == n ? assets.people : nil
+        let hasPeople = people.map { $0.reduce(0, +) / Float(n) >= 0.005 } ?? false
 
+        if hasPeople || safeSubject != nil {
+            var out = [Float](repeating: 0, count: n)
+            if let people, hasPeople {
+                for i in 0..<n { out[i] = people[i] }
+            }
+            if let safeSubject {
+                for i in 0..<n { if safeSubject[i] > out[i] { out[i] = safeSubject[i] } }
+            }
+            return finish(out, engine: "Vision Foreground")
+        }
+
+        // 3. Last fallback: non-sky when no depth plane or subject was found.
+        let sky = (assets.appleSky?.count == n ? assets.appleSky : nil)
+            ?? (assets.skyFallback.count == n ? assets.skyFallback : nil)
+        let skyMean: Float = sky.map { s in s.reduce(0, +) / Float(n) } ?? 0
         var out = [Float](repeating: 0, count: n)
         if let sky, skyMean > 0.02 {
             for i in 0..<n { out[i] = 1 - min(max(sky[i], 0), 1) }
+            return finish(out, engine: "Not Sky (Foreground)")
         } else if let d = assets.depth, d.count == n {
-            let fgDepth = DepthMask(far: 38, near: 100, falloff: 16)
+            let fgDepth = DepthMask(far: 45, near: 100, falloff: 14)
             for i in 0..<n { out[i] = fgDepth.weight(at: d[i]) }
-        } else if people == nil && safeSubject == nil, let sky {
-            for i in 0..<n { out[i] = 1 - min(max(sky[i], 0), 1) }
+            return finish(out, engine: assets.depthSource ?? "Depth Foreground")
         }
-        if let people {
-            for i in 0..<n { if people[i] > out[i] { out[i] = people[i] } }
+        return out
+    }
+
+    /// Samples up to 4 well-spaced interior foreground seeds and 3 far background seeds from
+    /// a bimodal depth map so SAM 2 can snap the foreground plane to pixel-perfect edges.
+    private static func depthForegroundSAMPrompts(depth: [Float], threshold: Float,
+                                                  width w: Int, height h: Int) -> [(point: MaskPoint, label: Int32)] {
+        let cols = 4, rows = 4
+        var posPts: [(x: Double, y: Double, score: Float)] = []
+        var negPts: [(x: Double, y: Double, score: Float)] = []
+        let posCut = min(0.95, threshold + 0.14)
+        let negCut = max(0.05, threshold - 0.14)
+        for r in 0..<rows {
+            let y0 = r * h / rows, y1 = (r + 1) * h / rows
+            for c in 0..<cols {
+                let x0 = c * w / cols, x1 = (c + 1) * w / cols
+                var bestPos: (x: Int, y: Int, v: Float)?
+                var bestNeg: (x: Int, y: Int, v: Float)?
+                var posCount = 0, negCount = 0, cellCount = 0
+                for j in stride(from: y0 + 2, to: max(y0 + 3, y1 - 2), by: 4) {
+                    let row = j * w
+                    for i in stride(from: x0 + 2, to: max(x0 + 3, x1 - 2), by: 4) {
+                        let v = depth[row + i]
+                        cellCount += 1
+                        if v >= posCut {
+                            posCount += 1
+                            if v > (bestPos?.v ?? -1) { bestPos = (i, j, v) }
+                        } else if v <= negCut {
+                            negCount += 1
+                            if v < (bestNeg?.v ?? 2) { bestNeg = (i, j, v) }
+                        }
+                    }
+                }
+                guard cellCount > 0 else { continue }
+                if let bp = bestPos, Float(posCount) / Float(cellCount) >= 0.20 {
+                    posPts.append((Double(bp.x) / Double(w), Double(bp.y) / Double(h), bp.v))
+                }
+                if let bn = bestNeg, Float(negCount) / Float(cellCount) >= 0.35 {
+                    negPts.append((Double(bn.x) / Double(w), Double(bn.y) / Double(h), 1 - bn.v))
+                }
+            }
         }
-        if let safeSubject {
-            for i in 0..<n { if safeSubject[i] > out[i] { out[i] = safeSubject[i] } }
-        }
+        guard !posPts.isEmpty else { return [] }
+        posPts.sort { $0.score > $1.score }
+        negPts.sort { $0.score > $1.score }
+        var out: [(point: MaskPoint, label: Int32)] = []
+        for p in posPts.prefix(4) { out.append((MaskPoint(x: p.x, y: p.y), 1)) }
+        for n in negPts.prefix(3) { out.append((MaskPoint(x: n.x, y: n.y), 0)) }
         return out
     }
 
@@ -514,8 +882,8 @@ enum MaskEngine {
                                     cw: cw, ch: ch, cLab: cLab, cEdge: cEdge, cTexture: cTexture)
     }
 
-    /// Applies one or more Smart Select regions (SAM 2.1 Tiny → Apple Vision Instance → OKLab
-    /// edge-guided geodesic fill or match-similar).
+    /// Applies one or more Smart Select regions (Joint Multi-Point SAM 2.1 Tiny → per-op cached
+    /// SAM 2 / Apple Vision Instance / OKLab Edge-Guided Geodesic / Match Similar).
     static func applyRegions(_ regions: [MaskRegionTap], to mask: inout [Float],
                              assets: Assets, refineEdges: Bool,
                              options: MaskEngineOptions = .load(),
@@ -525,8 +893,41 @@ enum MaskEngine {
         let n = w * h
         lazy var features = assets.smartFeatures
 
+        // Fast path: when SAM 2.1 is active & ready and all committed regions are standard Tap/Swipe
+        // prompts (including `+` and `−` refinements), run ONE joint multi-point SAM 2 decode so
+        // adjacent parts (e.g. towel + stone railing) and negative exclusions refine together cleanly!
+        let canTryJointSAM = !isLiveDrag
+            && regions.count >= 2
+            && regions.allSatisfy { !$0.matchSimilar && !$0.points.isEmpty }
+            && regions.contains { !$0.subtract }
+            && options.wantsSAM
+            && assets.sam2 != nil
+            && MLModelStorage.isInstalled(.sam2Tiny)
+        if canTryJointSAM,
+           let jointField = jointSAMRegionsField(regions, assets: assets, refineEdges: refineEdges, options: options) {
+            if let maskID { recordSelectionEngine("SAM 2.1 (ML)", for: maskID) }
+            for i in 0..<n { if jointField[i] > mask[i] { mask[i] = jointField[i] } }
+            return
+        }
+
+        let samReady = (assets.sam2?.isReady == true) ? 1 : 0
+        let optSig = "\(options.selectBackend.rawValue)|\(options.samEnabled ? 1 : 0)|\(options.visionInstances ? 1 : 0)|\(samReady)|\(refineEdges ? 1 : 0)"
+
         for (idx, region) in regions.enumerated() where !region.points.isEmpty {
             let skipSAMForLiveSwipe = isLiveDrag && idx == regions.count - 1
+            let opKey: NSString? = skipSAMForLiveSwipe ? nil
+                : "r|\(assets.id.uuidString)|\(optSig)|\(region.hashValue)" as NSString
+            if let opKey, let hit = opCache.object(forKey: opKey), hit.values.count == n {
+                if let maskID, !isLiveDrag { recordSelectionEngine(hit.engine, for: maskID) }
+                let field = hit.values
+                if region.subtract {
+                    for i in 0..<n { mask[i] *= (1 - field[i]) }
+                } else {
+                    for i in 0..<n { if field[i] > mask[i] { mask[i] = field[i] } }
+                }
+                continue
+            }
+
             let field: [Float]
             let usedEngine: String
             let t0 = Date()
@@ -554,6 +955,9 @@ enum MaskEngine {
                                      extra: "depth_barrier=\(assets.depth != nil ? 1 : 0)")
                 }
             }
+            if let opKey, field.count == n {
+                opCache.setObject(OpFieldBox(values: field, engine: usedEngine), forKey: opKey)
+            }
             if let maskID, !isLiveDrag { recordSelectionEngine(usedEngine, for: maskID) }
             guard field.count == n else { continue }
             if region.subtract {
@@ -562,6 +966,52 @@ enum MaskEngine {
                 for i in 0..<n { if field[i] > mask[i] { mask[i] = field[i] } }
             }
         }
+    }
+
+    /// Runs a single joint multi-point SAM 2.1 decode combining `+` (`label = 1`) and `−` (`label = 0`)
+    /// taps together. Verifies every positive tap remains selected (`>= 0.35`); if the user tapped
+    /// two disconnected distant objects and joint SAM 2 dropped one, returns nil so `applyRegions`
+    /// seamlessly falls back to per-region cached SAM 2 union.
+    private static func jointSAMRegionsField(_ regions: [MaskRegionTap], assets: Assets,
+                                             refineEdges: Bool, options: MaskEngineOptions) -> [Float]? {
+        guard let sam2 = assets.sam2 else { return nil }
+        var prompts: [(point: MaskPoint, label: Int32)] = []
+        var positiveCheckPoints: [MaskPoint] = []
+        let perRegionCap = max(1, 14 / max(regions.count, 1))
+        for region in regions {
+            let lbl: Int32 = region.subtract ? 0 : 1
+            let pts = region.points
+            let step = max(1, pts.count / perRegionCap)
+            var added = 0
+            for i in stride(from: 0, to: pts.count, by: step) {
+                prompts.append((pts[i], lbl))
+                if !region.subtract { positiveCheckPoints.append(pts[i]) }
+                added += 1
+                if added >= perRegionCap || prompts.count >= 16 { break }
+            }
+            if prompts.count >= 16 { break }
+        }
+        guard !prompts.isEmpty, !positiveCheckPoints.isEmpty else { return nil }
+        let expand = ((regions.last?.tolerance ?? 50) - 50) / 50
+        let samKey = "samJ|\(assets.id.uuidString)|\(refineEdges ? 1 : 0)|\(regions.hashValue)" as NSString
+        if let hit = opCache.object(forKey: samKey), hit.values.count == assets.width * assets.height {
+            return hit.values
+        }
+        guard var pred = sam2.predict(prompts: prompts, expand: expand,
+                                      width: assets.width, height: assets.height,
+                                      allowBlockingEncode: !Thread.isMainThread)
+        else { return nil }
+        let w = assets.width, h = assets.height
+        for pt in positiveCheckPoints {
+            let ix = min(max(Int((pt.x * Double(w)).rounded(.down)), 0), w - 1)
+            let iy = min(max(Int((pt.y * Double(h)).rounded(.down)), 0), h - 1)
+            if pred[iy * w + ix] < 0.35 { return nil }
+        }
+        if refineEdges {
+            pred = snapEdges(pred, assets: assets, radiusScale: 0.007, eps: 1.5e-4)
+        }
+        opCache.setObject(OpFieldBox(values: pred, engine: "SAM 2.1 (ML)"), forKey: samKey)
+        return pred
     }
 
     /// Runs on-device CoreML SAM 2.1 Tiny for a Tap or Swipe region when enabled & installed.
@@ -582,17 +1032,15 @@ enum MaskEngine {
                                       width: assets.width, height: assets.height,
                                       allowBlockingEncode: !Thread.isMainThread)
         else { return nil }
-        if refineEdges && assets.guideLuma.count == assets.width * assets.height {
-            let r = max(2, Int((Double(max(assets.width, assets.height)) * 0.007).rounded()))
-            pred = PeopleMask.guidedFilter(guide: assets.guideLuma, input: pred,
-                                           width: assets.width, height: assets.height, radius: r, eps: 1e-3)
+        if refineEdges {
+            pred = snapEdges(pred, assets: assets, radiusScale: 0.007, eps: 1.5e-4)
         }
         return pred
     }
 
-    /// Lifts a crisp individual Apple Vision person or foreground object instance when a tap
-    /// lands directly on it (picks the smallest matching instance so tapping one person in a
-    /// group selects that person).
+    /// Lifts a crisp individual Apple Vision person or compact foreground object instance when a tap
+    /// lands directly on it. Rejects giant merged Vision blobs (≥ 35% of frame) for non-people so
+    /// tapping one surface (e.g. a towel or wall) never hijacks half the scene.
     private static func visionInstanceRegionField(_ region: MaskRegionTap, assets: Assets,
                                                   options: MaskEngineOptions) -> [Float]? {
         guard options.wantsVisionSnap, region.points.count <= 3 else { return nil }
@@ -604,7 +1052,11 @@ enum MaskEngine {
         let iy = min(max(Int((pt.y * Double(h)).rounded(.down)), 0), h - 1)
         let idx = iy * w + ix
 
-        let matching = all.filter { $0.mask.count == w * h && $0.mask[idx] >= 0.50 && $0.area < 0.85 }
+        let matching = all.filter { inst in
+            guard inst.mask.count == w * h && inst.mask[idx] >= 0.50 else { return false }
+            let maxArea: Float = inst.isPerson ? 0.78 : 0.35
+            return inst.area < maxArea
+        }
         guard let best = matching.min(by: { $0.area < $1.area }) else { return nil }
         return best.mask
     }
@@ -766,12 +1218,11 @@ enum MaskEngine {
             }
         }
 
-        // 5. Upsample to full 512 px and snap cleanly onto exact photo edges via Guided Filter.
+        // 5. Upsample to full 512 px and snap cleanly onto exact color+luma edges via RGB Guided Filter.
         let w = assets.width, h = assets.height
         var full = (cw == w && ch == h) ? coarseMask : bilinearUpsample(coarseMask, srcW: cw, srcH: ch, dstW: w, dstH: h)
-        if refineEdges && assets.guideLuma.count == w * h {
-            let r = max(2, Int((Double(max(w, h)) * 0.009).rounded()))
-            full = PeopleMask.guidedFilter(guide: assets.guideLuma, input: full, width: w, height: h, radius: r, eps: 1e-3)
+        if refineEdges {
+            full = snapEdges(full, assets: assets, radiusScale: 0.008, eps: 2e-4)
         }
         return full
     }
@@ -874,7 +1325,20 @@ enum MaskEngine {
         let n = w * h
         lazy var features = assets.smartFeatures
 
+        let samReady = (assets.sam2?.isReady == true) ? 1 : 0
+        let optSig = "\(options.selectBackend.rawValue)|\(options.samEnabled ? 1 : 0)|\(options.visionInstances ? 1 : 0)|\(samReady)|\(refineEdges ? 1 : 0)"
         for shape in shapes where shape.points.count >= 2 {
+            let opKey = "s|\(assets.id.uuidString)|\(optSig)|\(shape.hashValue)" as NSString
+            if let hit = opCache.object(forKey: opKey), hit.values.count == n {
+                if let maskID { recordSelectionEngine(hit.engine, for: maskID) }
+                let field = hit.values
+                if shape.subtract {
+                    for i in 0..<n { mask[i] *= (1 - field[i]) }
+                } else {
+                    for i in 0..<n { if field[i] > mask[i] { mask[i] = field[i] } }
+                }
+                continue
+            }
             let field: [Float]
             let usedEngine: String
             let t0 = Date()
@@ -892,6 +1356,9 @@ enum MaskEngine {
                     MLMetrics.record(op: "classic_box", model: "ClassicDualGeodesic", ms: Int(Date().timeIntervalSince(t0) * 1000),
                                      extra: "depth_barrier=\(assets.depth != nil ? 1 : 0)")
                 }
+            }
+            if field.count == n {
+                opCache.setObject(OpFieldBox(values: field, engine: usedEngine), forKey: opKey)
             }
             if let maskID { recordSelectionEngine(usedEngine, for: maskID) }
             guard field.count == n else { continue }
@@ -923,10 +1390,8 @@ enum MaskEngine {
                                       width: assets.width, height: assets.height,
                                       allowBlockingEncode: !Thread.isMainThread)
         else { return nil }
-        if refineEdges && assets.guideLuma.count == assets.width * assets.height {
-            let r = max(2, Int((Double(max(assets.width, assets.height)) * 0.007).rounded()))
-            pred = PeopleMask.guidedFilter(guide: assets.guideLuma, input: pred,
-                                           width: assets.width, height: assets.height, radius: r, eps: 1e-3)
+        if refineEdges {
+            pred = snapEdges(pred, assets: assets, radiusScale: 0.007, eps: 1.5e-4)
         }
         return pred
     }
@@ -1258,11 +1723,10 @@ enum MaskEngine {
             coarseMask[i] = m
         }
 
-        // 6. Upsample to 512 px and snap tightly onto exact photo edges with Guided Filter.
+        // 6. Upsample to 512 px and snap tightly onto exact color+luma edges with RGB Guided Filter.
         var full = (cw == w && ch == h) ? coarseMask : bilinearUpsample(coarseMask, srcW: cw, srcH: ch, dstW: w, dstH: h)
-        if refineEdges && assets.guideLuma.count == w * h {
-            let r = max(2, Int((Double(max(w, h)) * 0.009).rounded()))
-            full = PeopleMask.guidedFilter(guide: assets.guideLuma, input: full, width: w, height: h, radius: r, eps: 1e-3)
+        if refineEdges {
+            full = snapEdges(full, assets: assets, radiusScale: 0.008, eps: 2e-4)
         }
         return full
     }
@@ -1439,14 +1903,32 @@ enum MaskEngine {
         init(_ image: CIImage) { self.image = image }
     }
 
+    private final class OpFieldBox {
+        let values: [Float]
+        let engine: String
+        init(values: [Float], engine: String) {
+            self.values = values
+            self.engine = engine
+        }
+    }
+
     private static let imageCache: NSCache<NSString, MaskImageBox> = {
         let c = NSCache<NSString, MaskImageBox>()
         c.countLimit = 12
         return c
     }()
 
+    /// Per-operation cache for committed Smart Select regions & Box/Lasso shapes so adding tap #9
+    /// or box #7 computes ONLY the new op instead of re-solving all prior ops (~15 ms vs 500 ms).
+    private static let opCache: NSCache<NSString, OpFieldBox> = {
+        let c = NSCache<NSString, OpFieldBox>()
+        c.countLimit = 64
+        return c
+    }()
+
     static func clearMaskImages() {
         imageCache.removeAllObjects()
+        opCache.removeAllObjects()
         engineLogLock.lock()
         lastSelectionEngine.removeAll()
         engineLogLock.unlock()
@@ -1454,6 +1936,7 @@ enum MaskEngine {
 
     static func clearAllCaches() {
         imageCache.removeAllObjects()
+        opCache.removeAllObjects()
         assetCache.removeAllObjects()
         engineLogLock.lock()
         lastSelectionEngine.removeAll()
@@ -1467,7 +1950,7 @@ enum MaskEngine {
                           liveRegion: MaskRegionTap? = nil,
                           options: MaskEngineOptions = .load()) -> CIImage {
         if liveStroke == nil && liveRegion == nil && !cacheID.isEmpty {
-            let samReady = (assets.sam2?.isEncoded == true) ? 1 : 0
+            let samReady = (assets.sam2?.isReady == true) ? 1 : 0
             let optKey = "\(options.selectBackend.rawValue)|\(options.samEnabled ? 1 : 0)|\(options.visionInstances ? 1 : 0)|\(MLModelStorage.isInstalled(.sam2Tiny) ? 1 : 0)|\(samReady)"
             let key = "\(cacheID)|\(assets.hasSemantic ? 1 : 0)|\(optKey)|\(mask.shapeKey.hashValue)" as NSString
             if let hit = imageCache.object(forKey: key) { return hit.image }
@@ -1518,8 +2001,8 @@ enum MaskEngine {
                 let smallAtOrigin = small.transformed(by: CGAffineTransform(translationX: -se.minX, y: -se.minY))
                 filter.setValue(workingGuide, forKey: kCIInputImageKey)
                 filter.setValue(smallAtOrigin, forKey: "inputSmallImage")
-                filter.setValue(3.0, forKey: "inputSpatialSigma")
-                filter.setValue(0.15, forKey: "inputLumaSigma")
+                filter.setValue(2.5, forKey: "inputSpatialSigma")
+                filter.setValue(0.06, forKey: "inputLumaSigma")
                 if var upsampled = filter.outputImage {
                     upsampled = upsampled.applyingFilter("CIColorClamp", parameters: [
                         "inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 1),
@@ -1743,9 +2226,9 @@ enum MaskEngine {
         let e = image.extent
         let rawMask = maskImage(for: mask, assets: assets, cacheID: cacheID,
                                 liveStroke: liveStroke, liveRegion: liveRegion)
-        // Skip duplicate GPU bilateral pyramid on zoomed-in translucent rubylith overlays to keep
-        // zoomed pan/paint responsive and memory low.
-        let useEdge = edgePreserve && liveStroke == nil && !mask.kind.hasCanvasHandles && max(e.width, e.height) <= 2000
+        // Keep GPU edge-preserve upsampling active on zoomed-in overlays too (`framedMask` already
+        // caps its internal bilateral guide to 1280 px so RAM stays low while edges stay razor-sharp).
+        let useEdge = edgePreserve && liveStroke == nil && !mask.kind.hasCanvasHandles
         let framed = framedMask(rawMask, guide: image, base: base, recipe: recipe,
                                 applyCrop: applyCrop, edgePreserve: useEdge)
         let alpha = CGFloat(min(max(opacity, 0), 1))
@@ -1885,7 +2368,7 @@ enum MaskEngine {
         let guideR = max(1, Int((Double(max(w, h)) * PeopleMask.guideRadiusPerMille / 1000).rounded()))
 
         func refine(_ raw: [Float]) -> [Float] {
-            PeopleMask.guidedFilter(guide: luma, input: raw, width: w, height: h, radius: guideR, eps: PeopleMask.guideEps)
+            rgbGuidedFilter(guideRGB: rgb, input: raw, width: w, height: h, radius: guideR, eps: 2.5e-4)
         }
 
         // 1. Apple ProRAW / Portrait embedded mattes (sky, portrait, hair, disparity/depth).

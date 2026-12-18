@@ -303,12 +303,12 @@ final class LibraryFlowTests: XCTestCase {
             .press(forDuration: 0.05, thenDragTo: exposure.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.75)))
         XCTAssertTrue(app.buttons["editor.undo"].isEnabled, "dragging mask exposure made no edit")
 
-        // Switch to Curve segment (per-mask Lightroom Tone Curve).
-        app.segmentedControls["editor.mask.group"].buttons["Curve"].tap()
+        // Switch to Curve tab (per-mask Lightroom Tone Curve).
+        app.buttons["editor.mask.group.curve"].tap()
         XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "editor.curve.canvas").firstMatch.waitForExistence(timeout: 2), "Per-mask Tone Curve missing")
 
-        // Switch to Color segment.
-        app.segmentedControls["editor.mask.group"].buttons["Color"].tap()
+        // Switch to Color tab.
+        app.buttons["editor.mask.group.color"].tap()
         XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "editor.slider.maskWarmth").firstMatch.waitForExistence(timeout: 2))
 
         // Enter Refine mode: Smart (Range + All Similar) and Brush (Edge Aware + Size).
@@ -340,6 +340,55 @@ final class LibraryFlowTests: XCTestCase {
         XCTAssertTrue(skyBtn.waitForExistence(timeout: 3))
         skyBtn.tap()
         XCTAssertTrue(app.buttons["editor.mask.pill.1"].waitForExistence(timeout: 3), "Second mask pill didn't appear")
+
+        save.tap()
+        XCTAssertTrue(app.buttons["viewer.edit"].waitForExistence(timeout: 6), "✓ didn't close the editor")
+    }
+
+    /// Foreground mask: tap Curve, drag a point on the curve canvas so changes stick, open Refine,
+    /// adjust Range, and save cleanly.
+    func testForegroundMaskCurveAndRefineRange() {
+        openViewer()
+        app.buttons["viewer.edit"].tap()
+        let save = app.buttons["editor.save"]
+        XCTAssertTrue(save.waitForExistence(timeout: 8))
+        expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: save)
+        waitForExpectations(timeout: 10)
+
+        let maskTool = app.buttons["editor.tool.mask"]
+        XCTAssertTrue(maskTool.waitForExistence(timeout: 3), "Mask tool missing")
+        maskTool.tap()
+
+        let fgBtn = app.buttons["editor.mask.add.foreground"]
+        XCTAssertTrue(fgBtn.waitForExistence(timeout: 3), "Foreground mask creator missing")
+        if fgBtn.frame.maxX > app.frame.width - 10 {
+            app.buttons["editor.mask.add.subject"].swipeLeft()
+        }
+        fgBtn.tap()
+
+        XCTAssertTrue(app.buttons["editor.mask.pill.0"].waitForExistence(timeout: 3), "Foreground mask pill didn't appear")
+
+        // Tap Curve button and drag a point on the Tone Curve canvas.
+        let curveTab = app.buttons["editor.mask.group.curve"]
+        XCTAssertTrue(curveTab.waitForExistence(timeout: 3), "Curve tab button missing")
+        curveTab.tap()
+        let curveCanvas = app.descendants(matching: .any).matching(identifier: "editor.curve.canvas").firstMatch
+        XCTAssertTrue(curveCanvas.waitForExistence(timeout: 3), "Per-mask Tone Curve canvas missing for Foreground mask")
+        curveCanvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.05, thenDragTo: curveCanvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)))
+        XCTAssertTrue(app.buttons["editor.undo"].isEnabled, "Dragging Foreground mask Tone Curve made no edit")
+        XCTAssertTrue(app.buttons["editor.curve.reset"].waitForExistence(timeout: 2), "Curve change didn't stick on Foreground mask")
+
+        // Open Refine and drag Range slider.
+        app.buttons["editor.mask.refine"].tap()
+        XCTAssertTrue(app.buttons["editor.mask.refine.done"].waitForExistence(timeout: 3), "Refine mode didn't open for Foreground mask")
+        let fgRange = app.descendants(matching: .any).matching(identifier: "editor.slider.maskForegroundRange").firstMatch
+        let smartRange = app.descendants(matching: .any).matching(identifier: "editor.slider.maskSmartRange").firstMatch
+        let rangeSlider = fgRange.waitForExistence(timeout: 1.5) ? fgRange : smartRange
+        XCTAssertTrue(rangeSlider.waitForExistence(timeout: 2), "Range slider missing in Foreground Refine mode")
+        rangeSlider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
+            .press(forDuration: 0.05, thenDragTo: rangeSlider.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.75)))
+        app.buttons["editor.mask.refine.done"].tap()
 
         save.tap()
         XCTAssertTrue(app.buttons["viewer.edit"].waitForExistence(timeout: 6), "✓ didn't close the editor")
