@@ -209,7 +209,10 @@ struct EditorView: View {
     /// The Tone tool's sub-tabs in order. Black Point sits right after Contrast.
     /// Light (People/Foreground) and Whites/Blacks were removed — Tone Curve handles endpoints cleanly;
     /// older photos edited with them still render identically.
-    static func toneSubTabs(isFilm: Bool, hasRAW: Bool, hidden: Set<EditorExtra>, advanced: Bool = false) -> [EditorSubTab] {
+    /// `legacySky`: the photo has the old global Sky Exposure/Saturation set (before the Mask
+    /// tool). It still renders, so its sliders stay here for that photo; new edits use a Sky mask.
+    static func toneSubTabs(isFilm: Bool, hasRAW: Bool, hidden: Set<EditorExtra>, advanced: Bool = false,
+                            legacySky: Bool = false) -> [EditorSubTab] {
         let adj: (String) -> Adjustment = { Adjustment.catalog[$0]! }
         let shows: (EditorExtra) -> Bool = { !hidden.contains($0) }
         var tabs = [
@@ -230,6 +233,10 @@ struct EditorView: View {
         if isFilm {
             tabs.append(EditorSubTab(id: "recovery", name: "Highlight Recovery",
                                      controls: [.slider(adj("highlightRecovery"))]))
+        }
+        if legacySky {
+            tabs.append(EditorSubTab(id: "sky", name: "Sky",
+                                     controls: [.slider(adj("skyExposure")), .slider(adj("skySaturation"))]))
         }
         return tabs
     }
@@ -254,7 +261,10 @@ struct EditorView: View {
         case .looks, .mask, .crop:
             return []
         case .tone:
-            return Self.toneSubTabs(isFilm: isFilm, hasRAW: session.hasRAW, hidden: hiddenSet, advanced: showAdv)
+            return Self.toneSubTabs(isFilm: isFilm, hasRAW: session.hasRAW, hidden: hiddenSet, advanced: showAdv,
+                                    legacySky: [session.savedRecipe, session.recipe].contains {
+                                        $0.skyExposureValue != 0 || $0.skySaturationValue != 0
+                                    })
         case .color:
             var tabs = [
                 EditorSubTab(id: "balance", name: "Balance", controls: [.slider(adj("warmth")), .slider(adj("tint"))]),

@@ -128,6 +128,50 @@ final class ShotArchiveTests: XCTestCase {
         XCTAssertNotNil(store.shot(b.id))
     }
 
+    /// With Store New Photos Forever on, every photo added is kept, imports included; an
+    /// archive's own "not kept" used to win and the import went to Temporary with a countdown.
+    func testImportsAreKeptWithStoreForeverOn() async throws {
+        let a = try await store.add(original: jpeg(), fileExtension: "jpg", kind: .processed,
+                                    capturePreview: nil, recipe: EditRecipe())
+        await waitForRenders()
+        XCTAssertFalse(try XCTUnwrap(store.shot(a.id)).keep)
+        let zip = try await ShotArchive.makeZip(store.shots, store: store)
+        defer { try? FileManager.default.removeItem(at: zip) }
+        store.deleteForever([a.id])
+
+        store.keepsNewPhotos = true
+        let result = try await ShotArchive.importZip(at: zip, store: store)
+        XCTAssertEqual(result.imported, 1)
+        let back = try XCTUnwrap(store.shot(a.id))
+        XCTAssertTrue(back.keep)
+        XCTAssertTrue(back.storedPath?.hasPrefix("Permanent/") == true, "\(back.storedPath ?? "nil")")
+    }
+
+    /// Originals live in the Files app, where one can be deleted: that shot is left out of the
+    /// archive instead of failing the whole export.
+    func testArchiveLeavesOutAShotWhoseRAWIsGone() async throws {
+        let a = try await store.add(original: jpeg(), fileExtension: "jpg", kind: .processed,
+                                    capturePreview: nil, recipe: EditRecipe())
+        let b = try await store.add(original: jpeg(), fileExtension: "jpg", kind: .processed,
+                                    capturePreview: nil, recipe: EditRecipe())
+        await waitForRenders()
+        let gone = store.originalURL(for: try XCTUnwrap(store.shot(b.id)))
+        try FileManager.default.removeItem(at: gone)
+
+        let zip = try await ShotArchive.makeZip([a, b], store: store)
+        defer { try? FileManager.default.removeItem(at: zip) }
+        let folders = try ShotArchive.folders(in: Data(contentsOf: zip))
+        XCTAssertEqual(Set(folders.keys), [a.id.uuidString])
+
+        // Nothing left to archive at all: that's still an error.
+        let onlyGone = store.originalURL(for: try XCTUnwrap(store.shot(a.id)))
+        try FileManager.default.removeItem(at: onlyGone)
+        do {
+            _ = try await ShotArchive.makeZip([a, b], store: store)
+            XCTFail("an archive with no originals should fail")
+        } catch {}
+    }
+
     func testTrashedShotsComeBackFromAnArchive() async throws {
         let a = try await store.add(original: jpeg(), fileExtension: "jpg", kind: .processed,
                                     capturePreview: nil, recipe: EditRecipe())

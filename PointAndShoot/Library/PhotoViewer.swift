@@ -708,7 +708,8 @@ struct PhotoViewer: View {
                 show(Banner(text: "Grade copied"))
             } label: { Label("Copy Grade", systemImage: "doc.on.doc") }
             .accessibilityIdentifier("viewer.copyGrade")
-            if let shot, store.developing.contains(shot.id) {
+            // Only once a develop is actually stuck: on a healthy one this would abandon it.
+            if let shot, store.stuckDeveloping.contains(shot.id) {
                 Button {
                     store.recoverStuckDevelop(shot.id, retryWithoutML: true)
                     show(Banner(text: "Retrying without ML…"))

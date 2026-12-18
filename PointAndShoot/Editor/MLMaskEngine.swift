@@ -1,5 +1,6 @@
 import CoreImage
 import CoreML
+import CryptoKit
 import CoreVideo
 import Darwin.Mach
 import Foundation
@@ -105,6 +106,45 @@ enum MLModelID: String, CaseIterable, Identifiable, Sendable {
         "Data/com.apple.CoreML/model.mlmodel",
         "Data/com.apple.CoreML/weights/weight.bin",
     ]
+
+    /// The repository commit every download comes from. `main` moves: a new upload there would
+    /// silently change (or break) the masks of every later install. Change it together with
+    /// `sha256` below.
+    var revision: String {
+        switch self {
+        case .sam2Tiny: "39ae0a8a83e5e6cd196e804bf7cccc5f8171f306"
+        case .depthAnythingV2: "cfef6f6f2a70783dedc0bfae40cecbc2052285d3"
+        }
+    }
+
+    /// SHA-256 of every downloaded file at `revision`, by "<package>.mlpackage/<subpath>": the
+    /// Git LFS ids Hugging Face lists for the model and weights, and the Manifest.json hashed
+    /// from the file. A download that doesn't match is never compiled.
+    static let sha256: [String: String] = [
+        "SAM2_1TinyImageEncoderFLOAT16.mlpackage/Manifest.json": "dd72aa75e3f2f92d0653696bf4d8350d87690d92b116b34912fe640f2b116e08",
+        "SAM2_1TinyImageEncoderFLOAT16.mlpackage/Data/com.apple.CoreML/model.mlmodel": "6cbc50301ee3ff4a9366083f9647e1f06762759542d8dd0fac394ebc3682cce7",
+        "SAM2_1TinyImageEncoderFLOAT16.mlpackage/Data/com.apple.CoreML/weights/weight.bin": "eab96eb8ff35720c79eedc0cac2a4ef32d685f9c994c39736027078528c48a97",
+        "SAM2_1TinyPromptEncoderFLOAT16.mlpackage/Manifest.json": "0c0f9b80f0445017dac52f81e93aeb50b9c2c9918708c882df4a65671fda2bd4",
+        "SAM2_1TinyPromptEncoderFLOAT16.mlpackage/Data/com.apple.CoreML/model.mlmodel": "3a83c167d8bd63e80f86349a78c2ab0527ce97eca1f848a4ce57fe5351241fa3",
+        "SAM2_1TinyPromptEncoderFLOAT16.mlpackage/Data/com.apple.CoreML/weights/weight.bin": "af466cf28ef8838f409c2bfd8cc0049b9efbf9db335d60a57dbfc5160af883f2",
+        "SAM2_1TinyMaskDecoderFLOAT16.mlpackage/Manifest.json": "dc6121b61ac560498080d55f9d5fb293cdb305f942a85adb5b71dc8e9d14a8aa",
+        "SAM2_1TinyMaskDecoderFLOAT16.mlpackage/Data/com.apple.CoreML/model.mlmodel": "4601f302d4c6936e15de3a22089c2afe1fa009ef703f82147ff829b4be677577",
+        "SAM2_1TinyMaskDecoderFLOAT16.mlpackage/Data/com.apple.CoreML/weights/weight.bin": "f5a8635981199fa1199007ed6798c61a326288548b74553b3c2ddb932fcdc8de",
+        "DepthAnythingV2SmallF16P8.mlpackage/Manifest.json": "5530317f2a7c4318b34efd9855694480a78122d8be89e703278b0f7b9337dbdc",
+        "DepthAnythingV2SmallF16P8.mlpackage/Data/com.apple.CoreML/model.mlmodel": "da3f4c6a8be93a439b1bc56ba57074c09f270b3d28052d798bc106d1259e5a1d",
+        "DepthAnythingV2SmallF16P8.mlpackage/Data/com.apple.CoreML/weights/weight.bin": "660a57cf7becfeac080a9bb02a263be59fd57b5c4d17ff8912833bc8b6edae04",
+    ]
+
+    /// The file's SHA-256 in lowercase hex, read in 1 MB pieces (the weights are up to 67 MB).
+    static func sha256Hex(of url: URL) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while let chunk = try? handle.read(upToCount: 1 << 20), !chunk.isEmpty {
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
 }
 
 /// Thread-safe on-disk model registry for compiled `.mlmodelc` bundles.
@@ -370,7 +410,7 @@ final class MLModelManager {
         var items: [(pkg: String, subpath: String, url: URL)] = []
         for pkg in id.packageNames {
             for sub in MLModelID.packageSubpaths {
-                let urlStr = "https://huggingface.co/\(id.repoID)/resolve/main/\(pkg).mlpackage/\(sub)"
+                let urlStr = "https://huggingface.co/\(id.repoID)/resolve/\(id.revision)/\(pkg).mlpackage/\(sub)"
                 guard let url = URL(string: urlStr) else { continue }
                 items.append((pkg, sub, url))
             }
@@ -405,20 +445,13 @@ final class MLModelManager {
                 throw NSError(domain: "MLModelManager", code: http.statusCode,
                               userInfo: [NSLocalizedDescriptionKey: "Server returned HTTP \(http.statusCode) while fetching \(item.pkg)."])
             }
-            // Validate downloaded file integrity before moving into the .mlpackage.
-            let fileSize = (try? tmpURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-            if item.subpath.hasSuffix("weight.bin"), fileSize < 1024 {
+            // Exactly the file pinned for this model (also catches a truncated download), or
+            // nothing: it's compiled and run on the phone next.
+            let key = "\(item.pkg).mlpackage/\(item.subpath)"
+            guard let expected = MLModelID.sha256[key], MLModelID.sha256Hex(of: tmpURL) == expected else {
                 try? fm.removeItem(at: tmpURL)
                 throw NSError(domain: "MLModelManager", code: 502,
-                              userInfo: [NSLocalizedDescriptionKey: "Downloaded weights for \(item.pkg) were incomplete."])
-            }
-            if item.subpath == "Manifest.json" {
-                let data = (try? Data(contentsOf: tmpURL)) ?? Data()
-                guard (try? JSONSerialization.jsonObject(with: data)) != nil else {
-                    try? fm.removeItem(at: tmpURL)
-                    throw NSError(domain: "MLModelManager", code: 502,
-                                  userInfo: [NSLocalizedDescriptionKey: "Downloaded manifest for \(item.pkg) was corrupted."])
-                }
+                              userInfo: [NSLocalizedDescriptionKey: "Downloaded \(item.pkg) didn't match the expected file. Try again."])
             }
             if fm.fileExists(atPath: dst.path) { try? fm.removeItem(at: dst) }
             try fm.moveItem(at: tmpURL, to: dst)

@@ -224,6 +224,24 @@ final class ShotStoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: decoyURL), decoyBytes, "deleteForever must never delete unrelated file")
     }
 
+    /// Emptying the Trash deletes only the file at the shot's own path. A same-named RAW the
+    /// person dragged out of Recently Deleted (into Permanent) in Files before the app noticed
+    /// is the one they chose to keep: it used to be found by name in any folder and deleted.
+    func testPurgeNeverDeletesARAWRescuedInFiles() async throws {
+        let fm = FileManager.default
+        let shot = try await addShot(kind: .bayerRAW)
+        store.moveToTrash([shot.id])
+        let trashed = try XCTUnwrap(store.shot(shot.id))
+        let inTrash = store.documentsRoot.appendingPathComponent(try XCTUnwrap(trashed.storedPath))
+        XCTAssertTrue(fm.fileExists(atPath: inTrash.path))
+        let rescued = store.bucketDir(.permanent).appendingPathComponent(inTrash.lastPathComponent)
+        try fm.moveItem(at: inTrash, to: rescued)
+
+        store.emptyTrash()
+        XCTAssertNil(store.shot(shot.id))
+        XCTAssertTrue(fm.fileExists(atPath: rescued.path), "the rescued RAW must survive Empty Trash")
+    }
+
     func testForegroundReconcileProtectsManualFilesMoveBeforeRetention() async throws {
         let fm = FileManager.default
         let now = Date()
@@ -510,6 +528,9 @@ final class ShotStoreTests: XCTestCase {
         edited.exposure = 42
         store.setRecipe(edited, for: shot.id)
         await waitUntilDeveloped(shot.id)
+        // Two develops overlapped (the capture's and the edit's): the first one used to return
+        // without counting down, and the photo stayed on "Developing…" for good.
+        XCTAssertFalse(store.developing.contains(shot.id), "both develops finished")
         XCTAssertEqual(store.recipe(for: shot.id).exposure, 42)
         let reopened = ShotStore(root: root)
         await reopened.load()
