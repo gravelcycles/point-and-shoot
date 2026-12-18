@@ -231,6 +231,10 @@ struct EditRecipe: Codable, Equatable {
     // used (nil = untouched), which also keeps older saved edits decoding fine.
     var mixer: [Double]?
 
+    /// Local adjustment masks (Sky, Subject, People, Background, Radial, Linear, Brush).
+    /// nil when empty so untouched recipes never write a `masks` key and older edits decode fine.
+    var masks: [EditMask]?
+
     // Film emulation (the Print look). nil = not a film look — older edits decode fine.
     // When set, exposure, contrast, highlights, shadows, saturation and grain act inside
     // the film model instead of as ordinary adjustments (see EditPipeline).
@@ -311,7 +315,8 @@ struct EditRecipe: Codable, Equatable {
     /// film's own shoulder takes it, so a lift alone develops exactly as before.
     var recoversHighlights: Bool {
         film != nil && (highlightRecoveryValue > 0 || skyExposureValue != 0 || rawHeadroom == true
-                        || peopleExposureValue < 0 || foregroundExposureValue < 0)
+                        || peopleExposureValue < 0 || foregroundExposureValue < 0
+                        || maskList.contains { $0.isActive && $0.adjustments.darkensHighlights })
     }
 
     var localToneValue: Double {
@@ -552,6 +557,21 @@ struct EditRecipe: Codable, Equatable {
         set { mixer = newValue.allSatisfy { $0 == 0 } ? nil : newValue }
     }
 
+    var maskList: [EditMask] {
+        get { masks ?? [] }
+        set { masks = newValue.isEmpty ? nil : newValue }
+    }
+
+    /// True if at least one enabled mask has non-zero adjustments.
+    var hasActiveMasks: Bool {
+        masks?.contains(where: \.isActive) ?? false
+    }
+
+    /// True if any mask exists on this recipe (needs semantic/guide mask assets when rendered).
+    var usesMaskAssets: Bool {
+        !(masks?.isEmpty ?? true)
+    }
+
     /// Decodes a saved edit from any app version: fields it lacks take their defaults
     /// (including inside `film`), unknown ones are ignored. Never use plain JSONDecoder for
     /// stored recipes: it fails on the first missing key.
@@ -610,6 +630,7 @@ struct EditRecipe: Codable, Equatable {
         r.straighten = target.straighten
         r.quarterTurns = target.quarterTurns
         r.flipped = target.flipped
+        r.masks = target.masks
         r.useRAW = target.useRAW
         r.rawInitialized = target.rawInitialized
         r.rawNoiseReduction = target.rawNoiseReduction
@@ -634,6 +655,7 @@ struct EditRecipe: Codable, Equatable {
         r.straighten = 0
         r.quarterTurns = 0
         r.flipped = false
+        r.masks = nil
         r.useRAW = true
         r.rawInitialized = false
         // A film look's develop exposure depends on each new shot's RAW type: settled per shot.
@@ -666,6 +688,8 @@ struct EditRecipe: Codable, Equatable {
         appleToneMix = keep.appleToneMix
         // Black Point is part of the RAW develop too: it stays as the look changes.
         rawBlackPoint = keep.rawBlackPoint
+        // Local masks belong to the photo's scene/lighting, so trying another look keeps them.
+        masks = keep.masks
         // Local Tone has no slider any more (like Subject): a look change or a reset clears it.
     }
 }

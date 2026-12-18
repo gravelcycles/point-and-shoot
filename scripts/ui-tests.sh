@@ -9,6 +9,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+bash scripts/check-device-safety.sh
+
 # Use Xcode even if xcode-select still points at the Command Line Tools (no sudo needed).
 if ! xcodebuild -version >/dev/null 2>&1; then
   XCODE_APP=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1 || true)

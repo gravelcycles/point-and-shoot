@@ -423,6 +423,7 @@ struct PhotoViewer: View {
                     let id = shot.id.uuidString
                     ShotPage(shot: shot, store: store, isCurrent: id == selectedID,
                              developing: store.developing.contains(shot.id),
+                             isStuck: store.stuckDeveloping.contains(shot.id),
                              pinned: pinned?.shot == shot.id ? pinned : nil,
                              cropHandle: zoomCropHandle,
                              callbacks: pageCallbacks)
@@ -694,7 +695,8 @@ struct PhotoViewer: View {
     /// A RAW shot whose first develop hasn't settled its grade yet (the editor would start
     /// from, and save, an unsettled one). Other queued renders don't block editing.
     private func awaitingFirstSettle(_ shot: Shot) -> Bool {
-        shot.isRAW && store.developing.contains(shot.id) && !(store.cachedRecipe(for: shot.id) ?? store.recipe(for: shot.id)).rawInitialized
+        shot.isRAW && store.developing.contains(shot.id) && !store.stuckDeveloping.contains(shot.id)
+            && !(store.cachedRecipe(for: shot.id) ?? store.recipe(for: shot.id)).rawInitialized
     }
 
     /// One photo's extras, as in the grid's Select menu: copy/paste its grade, archive its RAW.
@@ -706,6 +708,13 @@ struct PhotoViewer: View {
                 show(Banner(text: "Grade copied"))
             } label: { Label("Copy Grade", systemImage: "doc.on.doc") }
             .accessibilityIdentifier("viewer.copyGrade")
+            if let shot, store.developing.contains(shot.id) {
+                Button {
+                    store.recoverStuckDevelop(shot.id, retryWithoutML: true)
+                    show(Banner(text: "Retrying without ML…"))
+                } label: { Label("Retry Develop (Fast)", systemImage: "arrow.clockwise") }
+                .accessibilityIdentifier("viewer.recoverDevelop")
+            }
             Button { pasteGrade() } label: { Label("Paste Grade", systemImage: "doc.on.clipboard") }
                 .accessibilityIdentifier("viewer.pasteGrade")
             Divider()
@@ -1386,6 +1395,8 @@ private struct ShotPage: View, Equatable {
     /// Its look is still being developed: show the camera's preview blurred under
     /// "Developing…" rather than as if it were the finished shot.
     var developing = false
+    /// True once developing has exceeded the safety timeout so safe recovery controls appear.
+    var isStuck = false
     /// A zoom-crop just made on this shot: shown (sharp, not "Developing…") until the
     /// re-render of the new crop has loaded.
     var pinned: PhotoViewer.PinnedCrop? = nil
@@ -1404,12 +1415,13 @@ private struct ShotPage: View, Equatable {
     static let detailMaxPixels: CGFloat = 4096
 
     init(shot: Shot, store: ShotStore, isCurrent: Bool = true, developing: Bool = false,
-         pinned: PhotoViewer.PinnedCrop? = nil, cropHandle: ZoomCropHandle? = nil,
+         isStuck: Bool = false, pinned: PhotoViewer.PinnedCrop? = nil, cropHandle: ZoomCropHandle? = nil,
          callbacks: ShotPageCallbacks) {
         self.shot = shot
         self.store = store
         self.isCurrent = isCurrent
         self.developing = developing
+        self.isStuck = isStuck
         self.pinned = pinned
         self.cropHandle = cropHandle
         self.callbacks = callbacks
@@ -1426,6 +1438,7 @@ private struct ShotPage: View, Equatable {
             && lhs.shot.pixelHeight == rhs.shot.pixelHeight
             && lhs.isCurrent == rhs.isCurrent
             && lhs.developing == rhs.developing
+            && lhs.isStuck == rhs.isStuck
             && lhs.pinned == rhs.pinned
             && lhs.store === rhs.store
             && lhs.callbacks === rhs.callbacks
@@ -1451,11 +1464,46 @@ private struct ShotPage: View, Equatable {
                         .opacity(0.8)
                         .contentShape(Rectangle())
                         .onTapGesture { callbacks.onTap() }
-                    VStack(spacing: 10) {
+                    VStack(spacing: 12) {
                         ProgressView().tint(.white).controlSize(.large)
-                        Text("Developing…").font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
+                        Text(isStuck ? "Taking longer than expected" : "Developing…")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.white)
+                        if isStuck {
+                            HStack(spacing: 10) {
+                                Button {
+                                    store.recoverStuckDevelop(shot.id, retryWithoutML: true)
+                                } label: {
+                                    Text("Retry (Fast)")
+                                        .font(.system(size: 13, weight: .bold))
+                                        .foregroundStyle(.black)
+                                        .padding(.horizontal, 16)
+                                        .frame(minHeight: 44)
+                                        .background(Color.tan, in: Capsule())
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("viewer.develop.retryFast")
+
+                                Button {
+                                    store.recoverStuckDevelop(shot.id, retryWithoutML: false)
+                                } label: {
+                                    Text("Cancel")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 16)
+                                        .frame(minHeight: 44)
+                                        .background(Color.black.opacity(0.68), in: Capsule())
+                                        .overlay(Capsule().stroke(Color.white.opacity(0.28), lineWidth: 1))
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("viewer.develop.cancel")
+                            }
+                            .padding(.top, 4)
+                        }
                     }
-                    .allowsHitTesting(false)
+                    .allowsHitTesting(isStuck)
                     .transition(.opacity)
                 } else {
                     ZoomableImageView(

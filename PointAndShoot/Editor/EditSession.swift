@@ -33,6 +33,7 @@ final class EditSession {
             if settled != recipe { recipe = settled }
             if recipe.usesAppleToneMap { loadAppleToneMap() }
             if recipe.usesPeopleMasks { loadPeopleMasks() }
+            if recipe.usesMaskAssets { ensureMaskAssets() }
             if recipe != oldValue {
                 recipeRevision &+= 1
                 // The crop tool draws the photo before crop and straighten and places it
@@ -44,6 +45,8 @@ final class EditSession {
     }
     /// Bumped on every change to the grade: the canvas re-renders its zoom bitmap then.
     @ObservationIgnored private(set) var recipeRevision = 0
+    /// Bumped when mask overlay visibility or a live brush stroke changes (never alters recipe).
+    private(set) var overlayRevision = 0
     /// Bumped when what the crop tool draws changes (anything but crop and straighten).
     @ObservationIgnored private(set) var cropBaseRevision = 0
     /// The recipe as it was when opened (or last saved) — for "discard changes?".
@@ -105,6 +108,27 @@ final class EditSession {
     /// uses the sky alone.
     private(set) var peopleMasks: PeopleMask.Images?
     @ObservationIgnored private var peopleMasksRequested = false
+    /// Smart mask assets (ProRAW mattes + Vision subject/people + 512 px RGB/luma guide).
+    private(set) var maskAssets: MaskEngine.Assets?
+    private(set) var isLoadingMaskAssets = false
+    /// True while SAM 2.1 Tiny is encoding the current shot's 1024×1024 embedding off the main thread.
+    private(set) var isPreparingSAM = false
+    @ObservationIgnored private var maskAssetsRequested = false
+    @ObservationIgnored private var maskAssetsTask: Task<Void, Never>?
+    @ObservationIgnored private var samPrewarmTask: Task<Void, Never>?
+    @ObservationIgnored private var maskAssetsGeneration = 0
+    /// Which mask currently draws the darkroom red overlay on the canvas (nil = off).
+    var maskOverlayID: UUID? = nil {
+        didSet { if maskOverlayID != oldValue { overlayRevision &+= 1 } }
+    }
+    /// In-flight brush stroke while a finger is dragging (rendered live, committed on lift).
+    var liveMaskStroke: MaskStroke? = nil {
+        didSet { if liveMaskStroke != oldValue { overlayRevision &+= 1 } }
+    }
+    /// In-flight Smart Select swipe while a finger is dragging across pillars/regions.
+    var liveMaskRegion: MaskRegionTap? = nil {
+        didSet { if liveMaskRegion != oldValue { overlayRevision &+= 1 } }
+    }
     private var useDetail: Bool { zoomedIn && detailReady }
     /// Changes when the preview switches between fit and zoomed-in detail source.
     var detailSourceKey: Int { (useDetail ? 2 : 0) + (isLoading ? 1 : 0) }
@@ -113,6 +137,7 @@ final class EditSession {
         enum Kind { case edited, cropBase, untouched }
         let kind: Kind
         let revision: Int
+        let overlayRevision: Int
         let detail: Bool
     }
     /// Caches the constructed CIImage graph so unrelated SwiftUI body updates (tab switches,
@@ -156,11 +181,13 @@ final class EditSession {
         }
         let shot = self.shot
         let dir = self.dir
+        let loadStart = Date()
         var loaded = store.recipe(for: shot.id)
 
         // Decode fallback preview and open the 25–75 MB DNG in parallel off the main thread.
         async let baseTask: CIImage? = Task.detached(priority: .userInitiated) {
-            Self.decodeSource(dir.appendingPathComponent(shot.isRAW ? "capture.jpg" : shot.original), maxPixels: maxPixels)
+            let url = shot.isRAW ? dir.appendingPathComponent("capture.jpg") : ShotRenderer.originalURL(for: shot, in: dir)
+            return Self.decodeSource(url, maxPixels: maxPixels)
         }.value
         async let rawTask: RAWBox? = Task.detached(priority: .userInitiated) { () -> RAWBox? in
             guard let raw = ShotRenderer.rawFilter(shot, in: dir) else { return nil }
@@ -201,7 +228,8 @@ final class EditSession {
         recipe = loaded.withFilmDevelopExposure(for: shot)
         if recipe.usesAppleToneMap { loadAppleToneMap() }
         if recipe.usesPeopleMasks { loadPeopleMasks() }
-        Diag.log(.editor, "editor open \(shot.id.uuidString.prefix(8)) (\(shot.kind.rawValue)\(hasRAW ? "" : ", no RAW")): "
+        if recipe.usesMaskAssets { ensureMaskAssets() }
+        Diag.log(.editor, "editor open \(shot.id.uuidString.prefix(8)) (\(shot.kind.rawValue)\(hasRAW ? "" : ", no RAW"), \(Int(Date().timeIntervalSince(loadStart) * 1000)) ms): "
                  + recipe.developSummary + (recipe != loaded ? " (settled from: \(loaded.developSummary))" : ""))
         previewGraphCache = nil
         isLoading = false
@@ -269,7 +297,7 @@ final class EditSession {
             return RAWBox(raw: raw, defaults: RAWDefaults(), size: .zero)
         }.value?.raw
         if !shot.isRAW || detailRAW == nil {
-            let url = dir.appendingPathComponent(shot.isRAW ? "capture.jpg" : shot.original)
+            let url = shot.isRAW ? dir.appendingPathComponent("capture.jpg") : ShotRenderer.originalURL(for: shot, in: dir)
             detailBase = await Task.detached(priority: .userInitiated) {
                 Self.decodeSource(url, maxPixels: maxPixels)
             }.value
@@ -298,12 +326,13 @@ final class EditSession {
     /// What the crop tool draws: the graded photo turned and flipped, before straighten and
     /// crop (the canvas rotates, scales and moves it itself, so gestures never re-render).
     func cropBasePreview() -> CIImage? {
-        let key = PreviewCacheKey(kind: .cropBase, revision: cropBaseRevision, detail: useDetail)
+        let key = PreviewCacheKey(kind: .cropBase, revision: cropBaseRevision, overlayRevision: 0, detail: useDetail)
         if let cached = previewGraphCache, cached.key == key { return cached.image }
         // Not the placeholder: it's the saved preview, already cropped.
         guard let source = sourcePreview() else { return nil }
         let out = EditPipeline.apply(Self.cropBase(recipe), to: source.image, developedFromRAW: developsFromRAW, applyCrop: false,
-                                     appleTone: appleToneMap, people: peopleMasks, appleToneOff: source.appleToneOff)
+                                     appleTone: appleToneMap, people: peopleMasks, appleToneOff: source.appleToneOff,
+                                     maskAssets: maskAssets, maskCacheID: shot.id.uuidString)
         previewGraphCache = (key, out)
         return out
     }
@@ -342,7 +371,7 @@ final class EditSession {
     /// (the owner: "hold press should show original image without anything"). It used to
     /// show the camera's processed quick preview, which isn't the original.
     func untouchedPreview() -> CIImage? {
-        let key = PreviewCacheKey(kind: .untouched, revision: 0, detail: useDetail)
+        let key = PreviewCacheKey(kind: .untouched, revision: 0, overlayRevision: 0, detail: useDetail)
         if let cached = previewGraphCache, cached.key == key { return cached.image }
         var o = EditRecipe()
         o.useRAW = recipe.useRAW
@@ -364,11 +393,15 @@ final class EditSession {
     }
 
     func editedPreview() -> CIImage? {
-        let key = PreviewCacheKey(kind: .edited, revision: recipeRevision, detail: useDetail)
+        let key = PreviewCacheKey(kind: .edited, revision: recipeRevision, overlayRevision: overlayRevision, detail: useDetail)
         if let cached = previewGraphCache, cached.key == key { return cached.image }
         guard let source = sourcePreview() else { return placeholder }
+        let overlayMask = maskOverlayID.flatMap { id in recipe.maskList.first { $0.id == id } }
         let out = EditPipeline.apply(recipe, to: source.image, developedFromRAW: developsFromRAW, appleTone: appleToneMap,
-                                     people: peopleMasks, appleToneOff: source.appleToneOff)
+                                     people: peopleMasks, appleToneOff: source.appleToneOff,
+                                     maskAssets: maskAssets, maskCacheID: shot.id.uuidString,
+                                     overlayMask: overlayMask, liveMaskStroke: liveMaskStroke,
+                                     liveMaskRegion: liveMaskRegion)
         previewGraphCache = (key, out)
         return out
     }
@@ -419,12 +452,129 @@ final class EditSession {
         }
     }
 
+    /// Loads semantic + edge-guide mask assets off the main thread once per shot.
+    /// Safe to call repeatedly (no-op once started).
+    func ensureMaskAssets() {
+        guard !maskAssetsRequested else { return }
+        maskAssetsRequested = true
+        reloadMaskAssets(clearAssets: false)
+    }
+
+    /// Rebuilds or refreshes mask rasterization after toggling ML / Apple Vision / GPU Upsample
+    /// options or finishing an on-device CoreML model download. Cancels stale in-flight builds so
+    /// rapid toggle taps never race.
+    func reloadMaskAssets(clearAssets: Bool) {
+        MaskEngine.clearMaskImages()
+        if !clearAssets {
+            if maskAssets != nil {
+                recipeRevision &+= 1
+                overlayRevision &+= 1
+                cropBaseRevision &+= 1
+                previewGraphCache = nil
+                prewarmSAMIfNeeded()
+                return
+            }
+        } else {
+            MaskEngine.clearAllCaches()
+        }
+        maskAssetsTask?.cancel()
+        samPrewarmTask?.cancel()
+        isPreparingSAM = false
+        maskAssetsGeneration &+= 1
+        let gen = maskAssetsGeneration
+        isLoadingMaskAssets = true
+        let shot = self.shot
+        let dir = self.dir
+        let fallbackSource = previewBase.map { CIImageBox(image: $0) }
+        maskAssetsTask = Task {
+            let assets: MaskEngine.Assets?
+            if let full = await MaskEngine.loadAssetsAsync(for: shot, in: dir) {
+                assets = full
+            } else {
+                assets = await withCheckedContinuation { cont in
+                    MaskEngine.assetQueue.async {
+                        cont.resume(returning: fallbackSource.flatMap { MaskEngine.quickAssets(from: $0.image) })
+                    }
+                }
+            }
+            guard !Task.isCancelled, self.maskAssetsGeneration == gen else { return }
+            isLoadingMaskAssets = false
+            guard let assets else { return }
+            maskAssets = assets
+            previewGraphCache = nil
+            recipeRevision &+= 1
+            overlayRevision &+= 1
+            cropBaseRevision &+= 1
+            if recipe.maskList.contains(where: { $0.kind == .select || !$0.regionList.isEmpty || !$0.shapeList.isEmpty }) {
+                prewarmSAMIfNeeded()
+            }
+        }
+    }
+
+    /// Pre-encodes the shot's 1024×1024 SAM 2.1 Tiny embedding on `MLMaskRuntime.queue`
+    /// (off Swift Concurrency's cooperative pool and off the main thread) so Tap/Box stays
+    /// responsive and never starves `EditSession.load` ("Developing…").
+    func prewarmSAMIfNeeded() {
+        let options = MaskEngineOptions.load()
+        guard options.wantsSAM, MLModelStorage.isInstalled(.sam2Tiny),
+              let sam2 = maskAssets?.sam2, !sam2.isEncoded, !sam2.hasFailed else { return }
+        guard samPrewarmTask == nil else { return }
+        isPreparingSAM = true
+        samPrewarmTask = Task {
+            let ok = await sam2.prewarmAsync()
+            self.samPrewarmTask = nil
+            self.isPreparingSAM = false
+            guard !Task.isCancelled, ok else { return }
+            MaskEngine.clearMaskImages()
+            self.previewGraphCache = nil
+            self.recipeRevision &+= 1
+            self.overlayRevision &+= 1
+            self.cropBaseRevision &+= 1
+        }
+        // Watchdog: if SAM 2 hasn't finished within 15 s (e.g. heavy thermal throttling),
+        // hide the spinner and surface a clear fallback notice instead of appearing stuck.
+        let startedTask = samPrewarmTask
+        Task {
+            try? await Task.sleep(for: .seconds(15))
+            guard !Task.isCancelled, self.samPrewarmTask == startedTask, self.isPreparingSAM else { return }
+            self.isPreparingSAM = false
+            Diag.error(.editor, "SAM 2.1 prewarm exceeded 15 s — continuing with Classic Edge")
+            MLModelManager.shared.recordRuntimeError(.sam2Tiny,
+                                                     message: "SAM 2.1 took too long to prepare — using Classic Edge.")
+        }
+    }
+
+    /// Releases loaded CoreML model weights and cancels background mask jobs when closing the
+    /// editor so returning to the Camera frees ~200 MB of RAM immediately.
+    func releaseMLMemory() {
+        maskAssetsTask?.cancel()
+        maskAssetsTask = nil
+        samPrewarmTask?.cancel()
+        samPrewarmTask = nil
+        isPreparingSAM = false
+        MLMaskRuntime.unloadAll(reason: "editor closed")
+    }
+
+    /// Aspect (w/h) of the upright, uncropped develop (`base`) frame.
+    var baseAspect: Double {
+        guard sourceSize.width > 0, sourceSize.height > 0 else { return 1 }
+        return Double(sourceSize.width / sourceSize.height)
+    }
+
     /// Aspect (w/h) of the oriented, straightened frame — for crop aspect presets.
     var orientedAspect: CGFloat {
         let size = sourceSize
         guard size.width > 0, size.height > 0 else { return 1 }
         let turned = ((recipe.quarterTurns % 4) + 4) % 2 == 1
         return turned ? size.height / size.width : size.width / size.height
+    }
+
+    /// Aspect (w/h) of the currently displayed framed (oriented + cropped) photo.
+    var framedAspect: Double {
+        let oa = Double(orientedAspect)
+        let c = recipe.crop
+        guard c.width > 1e-6, c.height > 1e-6 else { return oa }
+        return oa * Double(c.width / c.height)
     }
 
     /// Renders look thumbnails progressively: pre-bakes one small 180 px base bitmap once

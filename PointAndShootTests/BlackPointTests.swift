@@ -75,10 +75,10 @@ final class BlackPointTests: XCTestCase {
                            "isFilm=\(isFilm)")
             if isFilm {
                 XCTAssertEqual(ids, ["exposure", "contrast", "blackPoint", "toneCurve",
-                                     "shadowHighlight", "recovery", "sky"])
+                                     "shadowHighlight", "recovery"])
             } else {
                 XCTAssertEqual(ids, ["exposure", "contrast", "blackPoint", "toneCurve",
-                                     "shadowHighlight", "sky"])
+                                     "shadowHighlight"])
             }
             // Light and Whites/Blacks were removed; Fade lives in Film.
             XCTAssertFalse(ids.contains("light"))

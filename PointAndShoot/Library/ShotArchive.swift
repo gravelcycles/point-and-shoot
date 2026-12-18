@@ -22,13 +22,15 @@ enum ShotArchive {
     @discardableResult
     static func archiveToPhotos(_ shots: [Shot], store: ShotStore,
                                 progress: (Int, Int) -> Void = { _, _ in }) async throws -> Int {
+        await store.flushIO()
         var n = 0
         progress(0, shots.count)
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyyMMdd_HHmmss"
         for shot in shots {
-            let url = store.dir(shot.id).appendingPathComponent(shot.original)
+            let current = store.shot(shot.id) ?? shot
+            let url = ShotRenderer.originalURL(for: current, in: store.dir(current.id))
             let data = try Data(contentsOf: url, options: .mappedIfSafe)
             let location = shot.latitude.flatMap { lat in shot.longitude.map { CLLocation(latitude: lat, longitude: $0) } }
             if shot.isRAW {
@@ -49,13 +51,21 @@ enum ShotArchive {
     /// A zip of the shots (original, grade, record, camera preview) in a temporary folder.
     static func makeZip(_ shots: [Shot], store: ShotStore,
                         progress: @escaping (Int, Int) -> Void = { _, _ in }) async throws -> URL {
+        await store.flushIO()
         var files: [(path: String, source: URL)] = []
         var shotOfFile: [Int] = []      // how many shots are complete once each file is written
         for (i, shot) in shots.enumerated() {
-            let dir = store.dir(shot.id)
-            for name in [shot.original] + archivedFiles
+            let current = store.shot(shot.id) ?? shot
+            let dir = store.dir(current.id)
+            let originalURL = ShotRenderer.originalURL(for: current, in: dir)
+            guard FileManager.default.fileExists(atPath: originalURL.path) else {
+                throw CocoaError(.fileReadNoSuchFile, userInfo: [NSFilePathErrorKey: originalURL.path])
+            }
+            files.append(("\(current.id.uuidString)/\(current.original)", originalURL))
+            shotOfFile.append(i)
+            for name in archivedFiles
             where FileManager.default.fileExists(atPath: dir.appendingPathComponent(name).path) {
-                files.append(("\(shot.id.uuidString)/\(name)", dir.appendingPathComponent(name)))
+                files.append(("\(current.id.uuidString)/\(name)", dir.appendingPathComponent(name)))
                 shotOfFile.append(i)
             }
             if !shotOfFile.isEmpty, shotOfFile.last == i { shotOfFile[shotOfFile.count - 1] = i + 1 }
@@ -153,15 +163,15 @@ enum ShotArchive {
                     return ParsedShot(record: record, original: original, recipe: recipe, preview: preview)
                 }.value
                 let ext = (record.original as NSString).pathExtension
-                let shot = try await store.add(original: parsed.original, fileExtension: ext.isEmpty ? "dng" : ext,
-                                               kind: record.kind, capturePreview: parsed.preview,
-                                               recipe: parsed.recipe ?? EditRecipe(), captured: record.captured, id: record.id,
-                                               stackFrames: record.stackFrames,
-                                               group: record.groupID.map { (id: $0, zoom: record.groupZoom ?? 1) },
-                                               compareOf: record.compareOf,
-                                               stackUnderexposure: record.stackUnderexposure,
-                                               shadowBiasStops: record.shadowBiasStops)
-                if record.keep { store.setKeep(true, for: [shot.id]) }
+                _ = try await store.add(original: parsed.original, fileExtension: ext.isEmpty ? "dng" : ext,
+                                        kind: record.kind, capturePreview: parsed.preview,
+                                        recipe: parsed.recipe ?? EditRecipe(), captured: record.captured,
+                                        id: record.id, keep: record.keep,
+                                        stackFrames: record.stackFrames,
+                                        group: record.groupID.map { (id: $0, zoom: record.groupZoom ?? 1) },
+                                        compareOf: record.compareOf,
+                                        stackUnderexposure: record.stackUnderexposure,
+                                        shadowBiasStops: record.shadowBiasStops)
                 result.imported += 1
             } catch {
                 Diag.error(.importer, "couldn't import archive folder \(group.name.prefix(8))", error)

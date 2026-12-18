@@ -7,9 +7,9 @@ import ImageIO
 /// `EditRecipe`), and renders of that grade (`preview.jpg`, `thumb.jpg`).
 ///
 /// Nothing reaches the iOS photo library until the photo is exported (Chromagraph's model).
-/// Each shot lives in its own folder, `Application Support/Shots/<id>/`:
+/// Visible originals live in `Documents/{Permanent,Temporary,Recently Deleted}/PS_YYYYMMDD_HHMMSS.dng`,
+/// while each shot's private sidecars live in `Application Support/Shots/<id>/`:
 ///   shot.json      this struct
-///   original.dng   (or original.heic / original.jpg)
 ///   recipe.json    the grade
 ///   capture.jpg    the camera's quick preview: shown instantly, and the stand-in for the
 ///                  RAW where it can't be decoded (the simulator)
@@ -30,9 +30,21 @@ struct Shot: Codable, Identifiable, Hashable {
     var id: UUID
     var captured: Date
     var kind: Kind
-    /// File name of the original inside the shot's folder.
+    /// Storage folder inside `Documents/` (`On My iPhone → Point & Shoot`) matching Chromagraph's
+    /// visible Files-app organization.
+    enum StorageBucket: String, CaseIterable {
+        case permanent = "Permanent"
+        case temporary = "Temporary"
+        case recentlyDeleted = "Recently Deleted"
+    }
+
+    /// File name of the original (e.g. `PS_20261218_204512.DNG` in `Documents/<bucket>/`,
+    /// or legacy `original.dng` inside the shot's sidecar folder).
     var original: String
-    /// Tagged to keep: never moved to the trash automatically.
+    /// Relative path inside the visible Files-app `Documents/` root (e.g. `"Temporary/PS_20261218_204512.DNG"`).
+    /// nil for legacy shots whose original still sits inside `Application Support/Shots/<id>/`.
+    var storedPath: String?
+    /// Tagged to keep: stored in `Permanent/` and never moved to `Recently Deleted/` automatically.
     var keep = false
     var trashedAt: Date?
     var exportedAt: Date?
@@ -87,6 +99,20 @@ struct Shot: Codable, Identifiable, Hashable {
     }
 
     var isRAW: Bool { kind != .processed }
+    /// Which visible Files-app folder this shot belongs in based on its current Keep / Trash state.
+    var targetBucket: StorageBucket {
+        if trashedAt != nil { return .recentlyDeleted }
+        return keep ? .permanent : .temporary
+    }
+
+    /// Clean human-readable filename for the Files app (e.g. `PS_20261218_204512.dng`).
+    static func visibleFilename(captured: Date, fileExtension: String, suffix: String = "") -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyyMMdd_HHmmss"
+        let ext = fileExtension.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
+        return "PS_\(f.string(from: captured))\(suffix).\(ext.isEmpty ? "dng" : ext)"
+    }
     /// The viewer's format badge: "PRORAW (COMPARE)" for a stack's comparison ProRAW,
     /// "RAW ×8" for a stack, else "PRORAW", "RAW" or "HEIF".
     /// A protected stack adds its stops: "RAW ×16 · −2 EV".
@@ -129,7 +155,7 @@ struct Shot: Codable, Identifiable, Hashable {
 
     // Tolerant decoding: a shot.json written by any version of the app loads.
     private enum CodingKeys: String, CodingKey {
-        case id, captured, kind, original, keep, trashedAt, exportedAt, revision, added, restoredAt
+        case id, captured, kind, original, storedPath, keep, trashedAt, exportedAt, revision, added, restoredAt
         case pixelWidth, pixelHeight, lens, focalLength35, exposureTime, fNumber, iso, kelvin, latitude, longitude
         case rawClipped, rawStopsUnder, stackFrames, groupID, groupZoom, compareOf, stackUnderexposure
         case shadowBiasStops
@@ -141,6 +167,7 @@ struct Shot: Codable, Identifiable, Hashable {
         captured = try c.decodeIfPresent(Date.self, forKey: .captured) ?? Date()
         kind = (try? c.decodeIfPresent(Kind.self, forKey: .kind)) ?? .bayerRAW
         original = try c.decodeIfPresent(String.self, forKey: .original) ?? "original.dng"
+        storedPath = try c.decodeIfPresent(String.self, forKey: .storedPath)
         keep = try c.decodeIfPresent(Bool.self, forKey: .keep) ?? false
         trashedAt = try c.decodeIfPresent(Date.self, forKey: .trashedAt)
         exportedAt = try c.decodeIfPresent(Date.self, forKey: .exportedAt)

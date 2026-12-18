@@ -189,12 +189,14 @@ extension PeopleMask {
     /// photo's size, 8-bit JPEG): their SemanticNames, and Core Image's option for reading them.
     enum AppleMatte: String, CaseIterable {
         case person = "urn:com:apple:photo:2018:aux:portraiteffectsmatte"
+        case hair = "urn:com:apple:photo:2019:aux:semantichairmatte"
         case skin = "urn:com:apple:photo:2019:aux:semanticskinmatte"
         case sky = "urn:com:apple:photo:2020:aux:semanticskymatte"
 
         var option: CIImageOption {
             switch self {
             case .person: .auxiliaryPortraitEffectsMatte
+            case .hair: .auxiliarySemanticSegmentationHairMatte
             case .skin: .auxiliarySemanticSegmentationSkinMatte
             case .sky: .auxiliarySemanticSegmentationSkyMatte
             }
@@ -202,6 +204,7 @@ extension PeopleMask {
         var label: String {
             switch self {
             case .person: "portrait matte"
+            case .hair: "hair matte"
             case .skin: "skin matte"
             case .sky: "sky matte"
             }
@@ -220,6 +223,33 @@ extension PeopleMask {
         }
         guard let stored = DNGPatcher.semanticImage(named: kind.rawValue, in: dng), let m = decode(stored) else { return nil }
         return (upright(m, orientation), "DNG SubIFD")
+    }
+
+    /// Reads an embedded Apple disparity or depth map from a ProRAW DNG or Portrait HEIF/JPEG,
+    /// oriented upright. `isDisparity == true` means larger values are closer (1 = near);
+    /// `isDisparity == false` means distance depth (smaller values are closer, inverted on normalize).
+    static func embeddedDepth(in data: Data) -> (image: CIImage, isDisparity: Bool, source: String)? {
+        let orientation: CGImagePropertyOrientation = {
+            if let raw = DNGPatcher.orientation(in: data), let o = CGImagePropertyOrientation(rawValue: UInt32(raw)) {
+                return o
+            }
+            if let src = CGImageSourceCreateWithData(data as CFData, nil),
+               let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+               let raw = props[kCGImagePropertyOrientation] as? UInt32,
+               let o = CGImagePropertyOrientation(rawValue: raw) {
+                return o
+            }
+            return .up
+        }()
+        if let m = CIImage(data: data, options: [.auxiliaryDisparity: true, .colorSpace: NSNull()]),
+           m.extent.width > 1, m.extent.height > 1, !m.extent.isInfinite {
+            return (upright(m, orientation), true, "Apple disparity")
+        }
+        if let m = CIImage(data: data, options: [.auxiliaryDepth: true, .colorSpace: NSNull()]),
+           m.extent.width > 1, m.extent.height > 1, !m.extent.isInfinite {
+            return (upright(m, orientation), false, "Apple depth")
+        }
+        return nil
     }
 
     private static func upright(_ m: CIImage, _ orientation: CGImagePropertyOrientation) -> CIImage {
@@ -375,8 +405,8 @@ extension PeopleMask {
             raw.scaleFactor = Float(min(1, CGFloat(visionLongSide) / max(native.width, native.height)))
             if let image = raw.outputImage, image.extent.width > 1 { return image }
         }
-        let file = shot.isRAW ? "capture.jpg" : shot.original
-        return CIImage(contentsOf: dir.appendingPathComponent(file), options: [.applyOrientationProperty: true])
+        let url = shot.isRAW ? dir.appendingPathComponent("capture.jpg") : ShotRenderer.originalURL(for: shot, in: dir)
+        return CIImage(contentsOf: url, options: [.applyOrientationProperty: true])
     }
 
     // MARK: Cache
@@ -394,7 +424,7 @@ extension PeopleMask {
     /// A shot's masks (nil: Vision couldn't run), from memory, the shot's folder, or built now
     /// (a few hundred ms). Blocking: call it off the main thread.
     static func masks(for shot: Shot, in dir: URL) -> Images? {
-        let original = dir.appendingPathComponent(shot.original)
+        let original = ShotRenderer.originalURL(for: shot, in: dir)
         let stamp = AppleToneMap.fileStamp(original)
         let key = "\(shot.id.uuidString)|\(stamp.size)|\(stamp.date)" as NSString
         if let hit = memory.object(forKey: key) { return hit.images }

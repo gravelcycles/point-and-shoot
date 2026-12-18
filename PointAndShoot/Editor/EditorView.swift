@@ -1,15 +1,16 @@
 import SwiftUI
 
-/// The editor's tools: Looks · Tone · Color · Film (on film looks) · Texture · Crop.
+/// The editor's tools: Looks · Tone · Color · Mask · Film (on film looks) · Texture · Crop.
 /// Export lives in the top header so the bottom bar stays balanced.
 enum EditorTool: String, CaseIterable, Identifiable {
-    case looks, tone, color, film, texture, crop
+    case looks, tone, color, mask, film, texture, crop
     var id: String { rawValue }
     var label: String {
         switch self {
         case .looks: "Looks"
         case .tone: "Tone"
         case .color: "Color"
+        case .mask: "Mask"
         case .film: "Film"
         case .texture: "Texture"
         case .crop: "Crop"
@@ -20,6 +21,7 @@ enum EditorTool: String, CaseIterable, Identifiable {
         case .looks: "camera.filters"
         case .tone: "chart.line.uptrend.xyaxis"
         case .color: "paintpalette"
+        case .mask: "circle.dashed.inset.filled"
         case .film: "film"
         case .texture: "circle.dotted"
         case .crop: "crop.rotate"
@@ -143,6 +145,29 @@ struct EditorView: View {
     @State private var showFilterGuide = false
     /// The ⓘ card for the current sub-tab.
     @State private var showControlHelp = false
+    /// Mask tool UI state.
+    @State private var selectedMaskID: UUID? = nil
+    @State private var showingMaskCreator = false
+    @State private var isRefiningMask = false
+    @State private var maskRefineTool: MaskRefineTool = .smart
+    @State private var maskGroup: MaskAdjustmentGroup = .light
+    @State private var maskOverlayPinned = false
+    @State private var maskOverlayFlash = false
+    @State private var overlayFlashTask: Task<Void, Never>? = nil
+    @State private var canvasZoom = ZoomState.identity
+    @State private var brushSubtract = false
+    @State private var brushSize: Double = 0.09
+    @State private var brushEdgeAware = true
+    @State private var smartTolerance: Double = 50
+    @State private var smartMatchSimilar = false
+    @State private var shapeExpand: Double = 0
+    @State private var shapeSmartSnap = true
+    @State private var liveMaskShape: MaskShapeSnap? = nil
+    @State private var brushCursor: CGPoint? = nil
+    @State private var showMaskHelp = false
+    @State private var showMaskEngineSheet = false
+    @State private var depthShowTools = false
+    @State private var maskEngineOptions = MaskEngineOptions.load()
     /// The named set of looks the Looks tool shows (`LookSet` id, "all" = every look).
     @AppStorage("editor.lookSet") private var lookSet = "all"
     /// Optional live histogram overlay on the editor canvas (with shadow/highlight clipping triangles).
@@ -205,10 +230,6 @@ struct EditorView: View {
             tabs.append(EditorSubTab(id: "recovery", name: "Highlight Recovery",
                                      controls: [.slider(adj("highlightRecovery"))]))
         }
-        if shows(.masks) {
-            tabs.append(EditorSubTab(id: "sky", name: "Sky",
-                                     controls: [.slider(adj("skyExposure")), .slider(adj("skySaturation"))]))
-        }
         return tabs
     }
 
@@ -221,7 +242,7 @@ struct EditorView: View {
             return isFilm && (shows(.silver) || shows(.halation))
         case .texture:
             return shows(.dehaze) || isFilm
-        case .looks, .tone, .crop:
+        case .looks, .tone, .mask, .crop:
             return false
         }
     }
@@ -229,7 +250,7 @@ struct EditorView: View {
     private func subTabs(_ tool: EditorTool, advanced: Bool? = nil) -> [EditorSubTab] {
         let showAdv = advanced ?? showMoreInTool
         switch tool {
-        case .looks, .crop:
+        case .looks, .mask, .crop:
             return []
         case .tone:
             return Self.toneSubTabs(isFilm: isFilm, hasRAW: session.hasRAW, hidden: hiddenSet, advanced: showAdv)
@@ -304,10 +325,18 @@ struct EditorView: View {
     }
 
     private var isCurveTab: Bool { tool == .tone && currentSubTab?.id == "toneCurve" }
-    private var needsHistogram: Bool { (showHistogram && tool != .crop) || isCurveTab }
-    /// Dynamic panel height so 3–4 control tabs (Saturation, Tinting, Advanced Grain/Halation) never clip.
+    private var isMaskCurveTab: Bool {
+        tool == .mask && !isRefiningMask && !showingMaskCreator && !session.recipe.maskList.isEmpty && maskGroup == .curve
+    }
+    private var needsHistogram: Bool { (showHistogram && tool != .crop) || isCurveTab || isMaskCurveTab }
+    /// Dynamic panel height so 3–4 control tabs (Saturation, Tinting, Advanced Grain/Halation, Mask) never clip.
     private var panelHeight: CGFloat {
         if isCurveTab { return 266 }
+        if tool == .mask {
+            if session.recipe.maskList.isEmpty || showingMaskCreator { return 190 }
+            if isRefiningMask || maskGroup == .light || maskGroup == .curve { return 286 }
+            return 264
+        }
         guard tool != .looks && tool != .crop else { return 190 }
         let count = currentSubTab?.controls.count ?? 0
         if count >= 4 { return 262 }
@@ -317,7 +346,55 @@ struct EditorView: View {
 
     // MARK: Body
 
+    private var maskSyncKey: String {
+        "\(tool.rawValue)|\(isRefiningMask)|\(selectedMaskID?.uuidString ?? "")|\(maskOverlayPinned)|\(maskOverlayFlash)|\(showOriginal)|\(session.recipe.maskList.count)"
+    }
+
     var body: some View {
+        editorContent
+            .interactiveDismissDisabled(session.hasChanges)
+            .confirmationDialog("Discard your changes?", isPresented: $confirmDiscard, titleVisibility: .visible) {
+                Button("Save") { Task { await saveAndClose() } }
+                Button("Discard Changes", role: .destructive) { dismiss() }
+                Button("Keep Editing", role: .cancel) {}
+            }
+            .alert("Something went wrong", isPresented: Binding(
+                get: { session.errorMessage != nil },
+                set: { if !$0 { session.errorMessage = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(session.errorMessage ?? "")
+            }
+            // Own anchor: one presentation per view.
+            .background {
+                Color.clear
+                    .alert("This photo was moved to the Trash", isPresented: Binding(
+                        get: { session.assetDeleted },
+                        set: { if !$0 { session.assetDeleted = false } })) {
+                        Button("Discard Changes", role: .cancel) { dismiss() }
+                    } message: {
+                        Text("Restore it from the Trash in the grid to keep editing.")
+                    }
+            }
+            .background {
+                Color.clear
+                    .sheet(isPresented: $showMaskHelp) {
+                        ControlHelpSheet(title: "Mask", tabID: "mask",
+                                         controls: EditorHelp.maskControls, isFilm: isFilm)
+                    }
+            }
+            .background {
+                Color.clear
+                    .sheet(isPresented: $showMaskEngineSheet) {
+                        MaskEngineSheet(options: $maskEngineOptions) { clearAssets in
+                            session.reloadMaskAssets(clearAssets: clearAssets)
+                            if selectedMaskID != nil { flashMaskOverlay() }
+                        }
+                    }
+            }
+    }
+
+    private var editorContent: some View {
         VStack(spacing: 0) {
             header
             infoRow
@@ -338,6 +415,7 @@ struct EditorView: View {
         .onChange(of: needsHistogram) { _, needed in session.wantsHistogram = needed }
         .onChange(of: hiddenExtras, initial: true) { _, stored in hiddenSet = EditorExtra.hidden(stored) }
         .onAppear(perform: connectCropper)
+        .onDisappear { session.releaseMLMemory() }
         // The grade's crop changed from outside the crop tool (undo, a reset, a paste).
         .onChange(of: session.recipe.cropState) { _, state in
             if tool == .crop { cropper.sync(state, baseAspect: session.orientedAspect) }
@@ -354,33 +432,44 @@ struct EditorView: View {
             if !Task.isCancelled { cropper.setHorizon(angle) }
         }
         .sensoryFeedback(.selection, trigger: selectionTick)
-        // Auto-collapse `+ More` whenever switching between panels.
-        .onChange(of: tool) { _, _ in
+        // Auto-collapse `+ More` whenever switching between panels, and sync mask mode/assets.
+        .onChange(of: tool) { _, next in
             if showMoreInTool { showMoreInTool = false }
+            if next == .mask {
+                session.ensureMaskAssets()
+                ensureValidMaskSelection()
+                if activeMask?.kind == .select { session.prewarmSAMIfNeeded() }
+                if selectedMaskID != nil { flashMaskOverlay() }
+            } else {
+                isRefiningMask = false
+                showingMaskCreator = false
+                brushCursor = nil
+                liveMaskShape = nil
+                session.liveMaskStroke = nil
+                session.liveMaskRegion = nil
+            }
+            syncMaskOverlay()
         }
-        .interactiveDismissDisabled(session.hasChanges)
-        .confirmationDialog("Discard your changes?", isPresented: $confirmDiscard, titleVisibility: .visible) {
-            Button("Save") { Task { await saveAndClose() } }
-            Button("Discard Changes", role: .destructive) { dismiss() }
-            Button("Keep Editing", role: .cancel) {}
+        .onChange(of: isRefiningMask) { _, refining in
+            brushCursor = nil
+            liveMaskShape = nil
+            session.liveMaskStroke = nil
+            session.liveMaskRegion = nil
+            maskOverlayPinned = refining
+            if refining && maskRefineTool != .brush { session.prewarmSAMIfNeeded() }
+            syncMaskOverlay()
         }
-        .alert("Something went wrong", isPresented: Binding(
-            get: { session.errorMessage != nil },
-            set: { if !$0 { session.errorMessage = nil } })) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(session.errorMessage ?? "")
+        .onChange(of: maskSyncKey) { _, _ in
+            ensureValidMaskSelection()
+            syncMaskOverlay()
         }
-        // Own anchor: one presentation per view.
-        .background {
-            Color.clear
-                .alert("This photo was moved to the Trash", isPresented: Binding(
-                    get: { session.assetDeleted },
-                    set: { if !$0 { session.assetDeleted = false } })) {
-                    Button("Discard Changes", role: .cancel) { dismiss() }
-                } message: {
-                    Text("Restore it from the Trash in the grid to keep editing.")
-                }
+        .onChange(of: MLModelManager.shared.revision) { _, _ in
+            session.reloadMaskAssets(clearAssets: true)
+        }
+        .task(id: MLModelManager.shared.lastRuntimeNotice?.id) {
+            guard MLModelManager.shared.lastRuntimeNotice != nil else { return }
+            try? await Task.sleep(for: .seconds(6))
+            if !Task.isCancelled { MLModelManager.shared.dismissNotice() }
         }
     }
 
@@ -541,12 +630,23 @@ struct EditorView: View {
         return showOriginal ? session.untouchedPreview() : session.editedPreview()
     }
 
-    /// The canvas's content key: the edit (and compare/loading) normally; in Crop only what
-    /// its base image shows, so crop gestures and straighten never drop the bitmap. Negative,
-    /// so the two never collide.
+    /// The canvas's content key: the edit (and compare/loading/overlay) normally; in Crop only
+    /// what its base image shows, so crop gestures and straighten never drop the bitmap.
     private var canvasKey: Int {
         if tool == .crop { return -(session.cropBaseRevision &* 8 + (session.isLoading ? 4 : 0)) - 1 }
-        return session.recipeRevision &* 8 + (showOriginal ? 1 : 0) + (session.isLoading ? 4 : 0)
+        let rev = (session.recipeRevision &* 257 &+ session.overlayRevision) & 0x0FFF_FFFF
+        return rev &* 8 + (showOriginal ? 1 : 0) + (session.isLoading ? 4 : 0)
+    }
+
+    private var activeMask: EditMask? {
+        guard let id = selectedMaskID else { return session.recipe.maskList.first }
+        return session.recipe.maskList.first { $0.id == id } ?? session.recipe.maskList.first
+    }
+
+    private var isMaskBrushing: Bool {
+        guard tool == .mask, isRefiningMask, let active = activeMask, !session.isLoading, !showOriginal else { return false }
+        if active.kind == .depth && !depthShowTools { return false }
+        return true
     }
 
     private var canvas: some View {
@@ -557,11 +657,13 @@ struct EditorView: View {
                                contentKey: canvasKey,
                                sourceKey: session.detailSourceKey,
                                zoomable: tool != .crop && !session.isLoading,
-                               oneFingerPan: true,
+                               oneFingerPan: !isMaskBrushing,
                                pixelSize: session.pixelSize,
                                onZoom: zoomChanged,
-                               // Press and hold the photo: the untouched original (not in Crop).
-                               onHold: tool == .crop ? nil : { held in
+                               onZoomState: { z in canvasZoom = z },
+                               onBrush: isMaskBrushing ? handleMaskBrush : nil,
+                               // Press and hold the photo: the untouched original (not in Crop or Mask Refine).
+                               onHold: (tool == .crop || isMaskBrushing) ? nil : { held in
                                    if held { Haptics.selectionChanged() }
                                    showOriginal = held
                                },
@@ -569,6 +671,126 @@ struct EditorView: View {
 
                 if tool == .crop, !session.isLoading {
                     CropInteraction(controller: cropper)
+                }
+
+                if tool == .mask, !session.isLoading, !showOriginal {
+                    MaskCanvasOverlay(
+                        mask: activeMask,
+                        recipe: session.recipe,
+                        baseAspect: session.baseAspect,
+                        framedAspect: session.framedAspect,
+                        zoom: canvasZoom,
+                        isRefining: isRefiningMask,
+                        refineTool: maskRefineTool,
+                        isLoadingAssets: session.isLoadingMaskAssets,
+                        showOverlay: session.maskOverlayID != nil,
+                        brushSize: brushSize,
+                        brushSubtract: brushSubtract,
+                        brushCursor: brushCursor,
+                        liveShape: liveMaskShape,
+                        onToggleOverlay: {
+                            Haptics.selectionChanged()
+                            if session.maskOverlayID != nil {
+                                maskOverlayPinned = false
+                                maskOverlayFlash = false
+                                overlayFlashTask?.cancel()
+                            } else {
+                                maskOverlayPinned = true
+                            }
+                            syncMaskOverlay()
+                        },
+                        onBeginGeometryDrag: {
+                            pushUndo()
+                            overlayFlashTask?.cancel()
+                            maskOverlayFlash = true
+                            syncMaskOverlay()
+                        },
+                        onUpdateLinear: { linear in
+                            updateActiveMask { $0.linear = linear }
+                        },
+                        onUpdateRadial: { radial in
+                            updateActiveMask { $0.radial = radial }
+                        },
+                        onEndGeometryDrag: {
+                            maskOverlayFlash = false
+                            syncMaskOverlay()
+                        }
+                    )
+                }
+
+                if tool == .mask, !session.isLoading, !showOriginal {
+                    let _ = session.recipeRevision
+                    let _ = session.overlayRevision
+                    let summary = MaskEngine.activeEngineSummary(
+                        for: activeMask,
+                        assets: session.maskAssets,
+                        options: maskEngineOptions,
+                        isPreparingSAM: session.isPreparingSAM
+                    )
+                    VStack {
+                        HStack {
+                            Spacer()
+                            Button {
+                                maskEngineOptions = MaskEngineOptions.load()
+                                showMaskEngineSheet = true
+                            } label: {
+                                HStack(spacing: 5) {
+                                    if session.isPreparingSAM {
+                                        ProgressView().controlSize(.mini).tint(.tan)
+                                    } else {
+                                        Image(systemName: "cpu")
+                                            .font(.system(size: 10, weight: .semibold))
+                                            .foregroundStyle(summary.isML ? Color.tan : .white.opacity(0.72))
+                                    }
+                                    Text(summary.label)
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(.white.opacity(0.92))
+                                        .lineLimit(1)
+                                }
+                                .padding(.horizontal, 9).padding(.vertical, 5)
+                                .background(.black.opacity(0.68), in: Capsule())
+                                .overlay(Capsule().stroke(summary.isML ? Color.tan.opacity(0.42) : Color.white.opacity(0.16), lineWidth: 0.75))
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("editor.mask.activeEngineChip")
+                            .padding(.top, 10)
+                            .padding(.trailing, showHistogram ? 152 : 12)
+                        }
+                        Spacer()
+                    }
+                    .transition(.opacity)
+                }
+
+                if let notice = MLModelManager.shared.lastRuntimeNotice, tool == .mask {
+                    VStack {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Color.tan)
+                            Text(notice.message)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.white)
+                                .lineLimit(2)
+                            Button {
+                                MLModelManager.shared.dismissNotice()
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(.white.opacity(0.7))
+                                    .frame(width: 24, height: 24)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 12).padding(.vertical, 8)
+                        .background(.black.opacity(0.84), in: Capsule())
+                        .overlay(Capsule().stroke(Color.tan.opacity(0.4), lineWidth: 0.75))
+                        .padding(.horizontal, 16)
+                        .padding(.top, 10)
+                        Spacer()
+                    }
+                    .transition(.move(edge: .top).combined(with: .opacity))
                 }
 
                 if showHistogram && tool != .crop && !session.isLoading {
@@ -612,6 +834,8 @@ struct EditorView: View {
             looksPanel
         case .tone, .color, .texture:
             gradePanel
+        case .mask:
+            maskPanel
         case .film:
             if isFilm {
                 gradePanel
@@ -978,6 +1202,291 @@ struct EditorView: View {
         CropPanel(controller: cropper)
     }
 
+    private var maskPanel: some View {
+        MaskPanel(
+            masks: Binding(
+                get: { session.recipe.maskList },
+                set: { next in
+                    var r = (session.recipe.film != nil && session.recipe.film?.engine != FilmRecipe.currentEngine)
+                        ? FilmMigration.migrate(session.recipe, developsFromRAW: session.developsFromRAW).recipe
+                        : session.recipe
+                    r.maskList = next
+                    session.recipe = r
+                }
+            ),
+            selectedMaskID: $selectedMaskID,
+            showingCreator: $showingMaskCreator,
+            isRefining: $isRefiningMask,
+            refineTool: $maskRefineTool,
+            adjustmentGroup: $maskGroup,
+            brushSubtract: $brushSubtract,
+            brushSize: $brushSize,
+            brushEdgeAware: $brushEdgeAware,
+            smartTolerance: $smartTolerance,
+            smartMatchSimilar: $smartMatchSimilar,
+            shapeExpand: $shapeExpand,
+            shapeSmartSnap: $shapeSmartSnap,
+            depthShowTools: $depthShowTools,
+            histogram: session.histogram,
+            isFilm: isFilm,
+            depthSource: session.maskAssets?.depthSource,
+            engineOptions: maskEngineOptions,
+            onBeginEdit: pushUndo,
+            onCreateMask: createMask,
+            onSelectMask: { id in
+                selectedMaskID = id
+                if let m = session.recipe.maskList.first(where: { $0.id == id }) {
+                    if let last = m.regionList.last {
+                        smartTolerance = last.tolerance
+                        smartMatchSimilar = last.matchSimilar
+                    }
+                    if let lastShape = m.shapeList.last {
+                        shapeExpand = lastShape.expand
+                        shapeSmartSnap = lastShape.smartSnap
+                    }
+                }
+                flashMaskOverlay()
+            },
+            onToggleOverlay: {
+                maskOverlayPinned.toggle()
+                syncMaskOverlay()
+            },
+            onSliderTouch: {
+                if maskOverlayFlash || maskOverlayPinned {
+                    overlayFlashTask?.cancel()
+                    maskOverlayFlash = false
+                    maskOverlayPinned = false
+                    syncMaskOverlay()
+                }
+            },
+            onShowHelp: { showMaskHelp = true },
+            onShowEngineSheet: {
+                maskEngineOptions = MaskEngineOptions.load()
+                showMaskEngineSheet = true
+            }
+        )
+    }
+
+    // MARK: Mask helpers
+
+    private func createMask(_ kind: MaskKind) {
+        pushUndo()
+        session.ensureMaskAssets()
+        let centerBase = MaskCoordinates.framedToBase(MaskPoint(x: 0.5, y: 0.5),
+                                                      recipe: session.recipe, baseAspect: session.baseAspect)
+        let linStart = MaskCoordinates.framedToBase(MaskPoint(x: 0.5, y: 0.14),
+                                                    recipe: session.recipe, baseAspect: session.baseAspect)
+        let linEnd = MaskCoordinates.framedToBase(MaskPoint(x: 0.5, y: 0.56),
+                                                  recipe: session.recipe, baseAspect: session.baseAspect)
+        var r = session.recipe
+        let mask = EditMask.make(kind, existing: r.maskList,
+                                 defaultCenter: centerBase,
+                                 defaultLinear: LinearMask(start: linStart, end: linEnd))
+        r.maskList.append(mask)
+        session.recipe = r
+        selectedMaskID = mask.id
+        withAnimation(.snappy(duration: 0.2)) {
+            showingMaskCreator = false
+            if kind == .select {
+                maskRefineTool = .smart
+                brushSubtract = false
+                isRefiningMask = true
+            } else if kind == .brush {
+                maskRefineTool = .brush
+                brushSubtract = false
+                isRefiningMask = true
+            } else if kind == .depth {
+                depthShowTools = false
+                isRefiningMask = true
+            } else {
+                isRefiningMask = false
+            }
+        }
+        if kind != .brush && kind != .select && kind != .depth { flashMaskOverlay() }
+        syncMaskOverlay()
+    }
+
+    private func updateActiveMask(_ mutate: (inout EditMask) -> Void) {
+        guard let id = activeMask?.id,
+              let idx = session.recipe.maskList.firstIndex(where: { $0.id == id }) else { return }
+        var r = session.recipe
+        mutate(&r.maskList[idx])
+        session.recipe = r
+    }
+
+    private func ensureValidMaskSelection() {
+        let list = session.recipe.maskList
+        if list.isEmpty {
+            selectedMaskID = nil
+            isRefiningMask = false
+        } else if selectedMaskID == nil || !list.contains(where: { $0.id == selectedMaskID }) {
+            selectedMaskID = list.first?.id
+        }
+    }
+
+    private func flashMaskOverlay(duration: TimeInterval = 0.85) {
+        overlayFlashTask?.cancel()
+        maskOverlayFlash = true
+        syncMaskOverlay()
+        overlayFlashTask = Task {
+            try? await Task.sleep(for: .milliseconds(Int(duration * 1000)))
+            guard !Task.isCancelled else { return }
+            maskOverlayFlash = false
+            syncMaskOverlay()
+        }
+    }
+
+    private func syncMaskOverlay() {
+        guard tool == .mask, !showOriginal, !session.isLoading, let id = activeMask?.id else {
+            if session.maskOverlayID != nil { session.maskOverlayID = nil }
+            return
+        }
+        let show = maskOverlayPinned || maskOverlayFlash
+        let target: UUID? = show ? id : nil
+        if session.maskOverlayID != target { session.maskOverlayID = target }
+    }
+
+    private func handleMaskBrush(_ phase: MaskBrushPhase, _ point: CGPoint, _ viewSize: CGSize) {
+        guard let maskID = activeMask?.id else { return }
+        func basePoint(_ pt: CGPoint) -> MaskPoint? {
+            guard let framed = MaskCoordinates.viewToFramed(pt, viewSize: viewSize,
+                                                            framedAspect: session.framedAspect,
+                                                            zoom: canvasZoom) else { return nil }
+            return MaskCoordinates.framedToBase(framed, recipe: session.recipe, baseAspect: session.baseAspect)
+        }
+        if maskRefineTool == .box || maskRefineTool == .lasso {
+            let form: MaskShapeSnap.Form = maskRefineTool == .box ? .box : .lasso
+            switch phase {
+            case .began:
+                guard let bp = basePoint(point) else { return }
+                liveMaskShape = MaskShapeSnap(form: form,
+                                              points: form == .box ? [bp, bp] : [bp],
+                                              subtract: brushSubtract,
+                                              expand: shapeExpand,
+                                              smartSnap: shapeSmartSnap)
+            case .changed:
+                guard let bp = basePoint(point) else { return }
+                if var shape = liveMaskShape {
+                    if form == .box {
+                        if shape.points.count >= 2 { shape.points[1] = bp } else { shape.points.append(bp) }
+                        liveMaskShape = shape
+                    } else {
+                        if let last = shape.points.last {
+                            let dx = bp.x - last.x, dy = bp.y - last.y
+                            guard dx * dx + dy * dy >= 0.00003 else { return }
+                        }
+                        shape.points.append(bp)
+                        liveMaskShape = shape
+                    }
+                }
+            case .ended:
+                guard var finished = liveMaskShape else { return }
+                liveMaskShape = nil
+                if form == .box {
+                    guard finished.points.count >= 2,
+                          abs(finished.points[1].x - finished.points[0].x) > 0.015,
+                          abs(finished.points[1].y - finished.points[0].y) > 0.015 else { return }
+                } else {
+                    finished.points = MaskStroke.simplified(finished.points, minStep: 0.006)
+                    guard finished.points.count >= 3 else { return }
+                }
+                guard let idx = session.recipe.maskList.firstIndex(where: { $0.id == maskID }) else { return }
+                pushUndo()
+                var r = session.recipe
+                r.maskList[idx].shapeList.append(finished)
+                session.recipe = r
+                Haptics.selectionChanged()
+            case .cancelled:
+                liveMaskShape = nil
+            }
+            return
+        }
+
+        if maskRefineTool == .smart {
+            switch phase {
+            case .began:
+                brushCursor = point
+                guard let bp = basePoint(point) else { return }
+                session.liveMaskRegion = MaskRegionTap(points: [bp], subtract: brushSubtract,
+                                                       tolerance: smartTolerance,
+                                                       matchSimilar: smartMatchSimilar)
+            case .changed:
+                brushCursor = point
+                guard let bp = basePoint(point) else { return }
+                if var region = session.liveMaskRegion {
+                    if let last = region.points.last {
+                        let dx = bp.x - last.x, dy = bp.y - last.y
+                        guard dx * dx + dy * dy >= 0.0001 else { return }
+                    }
+                    region.points.append(bp)
+                    session.liveMaskRegion = region
+                } else {
+                    session.liveMaskRegion = MaskRegionTap(points: [bp], subtract: brushSubtract,
+                                                           tolerance: smartTolerance,
+                                                           matchSimilar: smartMatchSimilar)
+                }
+            case .ended:
+                brushCursor = nil
+                guard var finished = session.liveMaskRegion, !finished.points.isEmpty else {
+                    session.liveMaskRegion = nil
+                    return
+                }
+                finished.points = MaskStroke.simplified(finished.points, minStep: 0.008)
+                session.liveMaskRegion = nil
+                guard let idx = session.recipe.maskList.firstIndex(where: { $0.id == maskID }) else { return }
+                pushUndo()
+                var r = session.recipe
+                r.maskList[idx].regionList.append(finished)
+                session.recipe = r
+                Haptics.selectionChanged()
+            case .cancelled:
+                brushCursor = nil
+                session.liveMaskRegion = nil
+            }
+            return
+        }
+
+        switch phase {
+        case .began:
+            brushCursor = point
+            guard let bp = basePoint(point) else { return }
+            session.liveMaskStroke = MaskStroke(subtract: brushSubtract, size: brushSize,
+                                                feather: 0.55, edgeAware: brushEdgeAware,
+                                                points: [bp])
+        case .changed:
+            brushCursor = point
+            guard let bp = basePoint(point) else { return }
+            if var stroke = session.liveMaskStroke {
+                if let last = stroke.points.last {
+                    let dx = bp.x - last.x, dy = bp.y - last.y
+                    guard dx * dx + dy * dy >= 0.000009 else { return }
+                }
+                stroke.points.append(bp)
+                session.liveMaskStroke = stroke
+            } else {
+                session.liveMaskStroke = MaskStroke(subtract: brushSubtract, size: brushSize,
+                                                    feather: 0.55, edgeAware: brushEdgeAware,
+                                                    points: [bp])
+            }
+        case .ended:
+            brushCursor = nil
+            guard var finished = session.liveMaskStroke, !finished.points.isEmpty else {
+                session.liveMaskStroke = nil
+                return
+            }
+            finished.points = MaskStroke.simplified(finished.points)
+            session.liveMaskStroke = nil
+            guard let idx = session.recipe.maskList.firstIndex(where: { $0.id == maskID }) else { return }
+            pushUndo()
+            var r = session.recipe
+            r.maskList[idx].strokeList.append(finished)
+            session.recipe = r
+        case .cancelled:
+            brushCursor = nil
+            session.liveMaskStroke = nil
+        }
+    }
+
     private var filmRequiresLookPanel: some View {
         VStack(spacing: 12) {
             Spacer(minLength: 0)
@@ -1130,6 +1639,8 @@ struct EditorView: View {
         switch t {
         case .looks:
             return session.recipe.look != nil || session.recipe.appleToneOn
+        case .mask:
+            return !session.recipe.maskList.isEmpty
         case .crop:
             return !session.recipe.isGeometryIdentity
         case .tone, .color, .film, .texture:
@@ -1162,12 +1673,41 @@ struct EditorView: View {
 /// running from the default to the value. Double-tap resets; a tick when it crosses the
 /// default. Dragging vertically away from the track slows scrubbing for fine precision.
 struct GradeSlider: View {
-    let adjustment: Adjustment
+    let id: String
+    let name: String
+    let range: ClosedRange<Double>
+    let format: ((Double) -> String)?
     @Binding var value: Double
     let defaultValue: Double
     var onBegin: () -> Void = {}
     /// The accessibility identifier, when not `editor.slider.<id>`.
     var identifier: String? = nil
+
+    init(adjustment: Adjustment, value: Binding<Double>, defaultValue: Double,
+         onBegin: @escaping () -> Void = {}, identifier: String? = nil) {
+        self.id = adjustment.id
+        self.name = adjustment.name
+        self.range = adjustment.range
+        self.format = adjustment.format
+        self._value = value
+        self.defaultValue = defaultValue
+        self.onBegin = onBegin
+        self.identifier = identifier
+    }
+
+    init(id: String, name: String, range: ClosedRange<Double>,
+         format: ((Double) -> String)? = nil,
+         value: Binding<Double>, defaultValue: Double,
+         onBegin: @escaping () -> Void = {}, identifier: String? = nil) {
+        self.id = id
+        self.name = name
+        self.range = range
+        self.format = format
+        self._value = value
+        self.defaultValue = defaultValue
+        self.onBegin = onBegin
+        self.identifier = identifier
+    }
 
     @State private var lastDragX: CGFloat?
     @State private var rawValue: Double?
@@ -1178,14 +1718,16 @@ struct GradeSlider: View {
     @State private var dragMoved = false
     @State private var crossTick = 0
 
-    private var range: ClosedRange<Double> { adjustment.range }
-
-    private var label: String { adjustment.label(value) }
+    private var label: String {
+        if let format { return format(value) }
+        let i = Int(value.rounded())
+        return (range.lowerBound < 0 && i > 0) ? "+\(i)" : "\(i)"
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Text(adjustment.name).font(.system(size: 12, weight: .semibold))
+                Text(name).font(.system(size: 12, weight: .semibold))
                 Text(label)
                     .font(.system(size: 12, weight: .medium, design: .rounded))
                     .monospacedDigit()
@@ -1261,9 +1803,9 @@ struct GradeSlider: View {
         }
         .sensoryFeedback(.impact(weight: .light), trigger: crossTick)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(adjustment.name)
+        .accessibilityLabel(name)
         .accessibilityValue(label)
-        .accessibilityIdentifier(identifier ?? "editor.slider.\(adjustment.id)")
+        .accessibilityIdentifier(identifier ?? "editor.slider.\(id)")
         .accessibilityAdjustableAction { direction in
             let step = (range.upperBound - range.lowerBound) / 50
             onBegin()

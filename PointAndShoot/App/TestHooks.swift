@@ -35,8 +35,14 @@ enum TestHooks {
     @MainActor
     static func prepareLibrary(_ store: ShotStore) async {
         guard isUITest else { return }
-        let existing = (try? FileManager.default.contentsOfDirectory(at: store.root, includingPropertiesForKeys: nil)) ?? []
-        for url in existing { try? FileManager.default.removeItem(at: url) }
+        let fm = FileManager.default
+        let existing = (try? fm.contentsOfDirectory(at: store.root, includingPropertiesForKeys: nil)) ?? []
+        for url in existing { try? fm.removeItem(at: url) }
+        for bucket in Shot.StorageBucket.allCases {
+            let dir = store.bucketDir(bucket)
+            let files = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+            for file in files { try? fm.removeItem(at: file) }
+        }
         await store.load()
         let n = seedCount
         for i in 0..<n {

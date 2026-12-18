@@ -114,7 +114,10 @@ struct CameraView: View {
                 motion.start()
                 startEnergyLog()
                 #if !APP_EXTENSION
-                Task { await LockedCaptureImporter.importPending() }
+                Task {
+                    await store.reconcileFilesAppChanges()
+                    await LockedCaptureImporter.importPending()
+                }
                 #endif
             case .active:
                 camera.start()
@@ -122,9 +125,14 @@ struct CameraView: View {
                 startEnergyLog()
                 Task { await camera.syncSettingsFromAppContext() }
                 #if !APP_EXTENSION
-                store.applyRetention(storeNewForever: camera.settings.storeForever)
-                store.redevelopMissing()
-                Task { await LockedCaptureImporter.importPending() }
+                Task {
+                    // Reconcile any manual Files-app bucket moves BEFORE retention sweeps so a
+                    // shot dragged into Permanent/ is never bounced into Recently Deleted/.
+                    await store.reconcileFilesAppChanges()
+                    store.applyRetention(storeNewForever: camera.settings.storeForever)
+                    store.redevelopMissing()
+                    await LockedCaptureImporter.importPending()
+                }
                 #endif
             case .background:
                 camera.stop()

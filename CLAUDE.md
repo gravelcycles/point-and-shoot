@@ -67,11 +67,14 @@ Treat this as pointers for how to think, not a rigid checklist. Every change sho
 - **Commands:**
   ```sh
   scripts/ui-tests.sh          # simulator UI + unit tests (same as CI)
-  scripts/deploy-iphone.sh     # build Release, sign, install, launch on connected iPhone
+  scripts/deploy-iphone.sh     # pull logs + ML metrics, build Release, sign, install, launch on connected iPhone
+  scripts/iphone-logs.sh       # pull diagnostics.log + crashes and update logs/iphone/ml-metrics.md
   # Unsigned device compile (exact CI check):
   xcodebuild build -project PointAndShoot.xcodeproj -target PointAndShoot -sdk iphoneos \
     -configuration Debug CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
   ```
+- **ML & Masking metrics:** Every log pull (`scripts/iphone-logs.sh` / `scripts/deploy-iphone.sh`) runs `scripts/ml-metrics-report.py` to generate `<pull>/ml-metrics.md` and update cumulative `logs/iphone/ml-metrics.md` from `[perf] mlperf` lines (see `docs/ml-metrics-guide.md`).
+- **CRITICAL — NEVER run `devicectl device copy to --remove-existing-content` (or `devicectl device copy to` / `device uninstall`) on a device:** Despite Apple's `--help` claiming `--remove-existing-content` only applies to directories, iOS CoreDevice wipes the **entire** `appDataContainer` (destroying all user photos and data). Only ever use read-only `devicectl device copy from` / `device info files` or `devicectl device install app` against a live iPhone. `scripts/check-device-safety.sh` enforces this in CI, `scripts/ui-tests.sh`, and `scripts/iphone-common.sh`. To clear logs, use in-app **Preferences → Diagnostics → Clear**.
 
 ---
 
@@ -102,7 +105,7 @@ Treat this as pointers for how to think, not a rigid checklist. Every change sho
   - **White balance eyedropper** (`WhiteBalancePick`) and **Exposure warnings** (`ExposureCheck`: live pre-look stats + post-shot `RawExposureCheck` on the actual pixel buffer).
 
 ### Library & persistence
-- **`ShotStore`** (main-actor) is the sole source of truth. Each shot lives in `Application Support/Shots/<uuid>/` (`shot.json` written last & atomically, `original.dng`, `recipe.json`, `capture.jpg`, `preview.jpg`, `thumb.jpg`). Image caches key on `id + Shot.revision`; renders serialize on `BakeQueue`; deletes run async.
+- **`ShotStore`** (main-actor) is the sole source of truth. RAW originals live in visible Files-app folders under `Documents/` (`On My iPhone → Point & Shoot`: `Permanent/`, `Temporary/`, `Recently Deleted/`, enabled via `UIFileSharingEnabled` + `LSSupportsOpeningDocumentsInPlace`) with clean capture-dated filenames (`PS_YYYYMMDD_HHMMSS.dng`). Keeping, trashing, and restoring are atomic `mv` operations between those three folders; `load()` migrates any legacy `Application Support/Shots/<uuid>/original.*` files and reconciles manual moves made in the Files app. Sidecars (`shot.json` written last & atomically, `recipe.json`, `capture.jpg`, `preview.jpg`, `thumb.jpg`) live in `Application Support/Shots/<uuid>/` so the Files folders stay clutter-free. Image caches key on `id + Shot.revision`; renders serialize on `BakeQueue`; deletes run async.
 - **Tolerant decoding (critical):** Swift's synthesized `Decodable` fails on missing keys even with default values. Always decode stored settings with `CameraSettings.decodeSaved` and recipes with `EditRecipe.decodeSaved` (`TolerantJSON`), never plain `JSONDecoder`. Make new recipe/settings fields optional or defaulted.
 - **Grid selection:** hold-drag and Select-mode sweeps are UIKit recognizers on the grid's `UIScrollView` (`GridSelectGestures`); near the top or bottom edge they scroll the grid (`GridAutoScroll`, a display link) and the run keeps following the finger, like Photos. A finger over the pinned day header counts as the row below.
 - **Settle race rule:** a fresh shot's first develop (`ShotRenderer.prepare`) settles RAW defaults and film exposure, but must only write back if `recipes[id]` wasn't edited meanwhile.

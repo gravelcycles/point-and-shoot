@@ -1,0 +1,1112 @@
+#if !APP_EXTENSION
+import SwiftUI
+
+/// Bottom tool panel for Masking & Local Lighting.
+/// Three crisp states (2-second rule):
+/// 1. Creator strip (when no masks exist or `+` is tapped): 1-tap Select (Smart), Sky, Subject,
+///    People, Background, Radial, Linear, Brush.
+/// 2. Lighting, Curve, Color & Detail controls for the active mask.
+/// 3. Refine mode: Add/Subtract with Smart (tap/swipe region + live Range + All Similar) or
+///    manual Edge-Aware Brush, plus Invert and Feather.
+struct MaskPanel: View {
+    @Binding var masks: [EditMask]
+    @Binding var selectedMaskID: UUID?
+    @Binding var showingCreator: Bool
+    @Binding var isRefining: Bool
+    @Binding var refineTool: MaskRefineTool
+    @Binding var adjustmentGroup: MaskAdjustmentGroup
+    @Binding var brushSubtract: Bool
+    @Binding var brushSize: Double
+    @Binding var brushEdgeAware: Bool
+    @Binding var smartTolerance: Double
+    @Binding var smartMatchSimilar: Bool
+    @Binding var shapeExpand: Double
+    @Binding var shapeSmartSnap: Bool
+    @Binding var depthShowTools: Bool
+    let histogram: Histogram
+    let isFilm: Bool
+    let depthSource: String?
+    let engineOptions: MaskEngineOptions
+
+    var onBeginEdit: () -> Void
+    var onCreateMask: (MaskKind) -> Void
+    var onSelectMask: (UUID) -> Void
+    var onToggleOverlay: () -> Void
+    var onSliderTouch: () -> Void
+    var onShowHelp: () -> Void
+    var onShowEngineSheet: () -> Void
+
+    @State private var selectionTick = 0
+
+    private var engineBadgeLabel: String {
+        switch engineOptions.selectBackend {
+        case .auto:
+            let mlReady = (engineOptions.samEnabled && MLModelStorage.isInstalled(.sam2Tiny))
+                || (engineOptions.depthMLEnabled && MLModelStorage.isInstalled(.depthAnythingV2))
+            return mlReady ? "ML" : "Engine"
+        case .sam2: return "SAM 2"
+        case .vision: return "Vision"
+        case .classic: return "Edge"
+        }
+    }
+
+    private var engineBadgeActive: Bool {
+        (engineOptions.wantsSAM && MLModelStorage.isInstalled(.sam2Tiny))
+            || (engineOptions.depthMLEnabled && MLModelStorage.isInstalled(.depthAnythingV2))
+    }
+
+    private var selectedIndex: Int? {
+        guard let id = selectedMaskID else { return masks.isEmpty ? nil : 0 }
+        return masks.firstIndex(where: { $0.id == id }) ?? (masks.isEmpty ? nil : 0)
+    }
+
+    var body: some View {
+        Group {
+            if masks.isEmpty || showingCreator {
+                creatorPanel
+            } else if isRefining, let idx = selectedIndex {
+                refinePanel(index: idx)
+            } else if let idx = selectedIndex {
+                adjustPanel(index: idx)
+            }
+        }
+        .sensoryFeedback(.selection, trigger: selectionTick)
+    }
+
+    // MARK: - 1. Creator Strip
+
+    private var creatorPanel: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Text("Add Mask")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                Spacer()
+                if !masks.isEmpty {
+                    Button("Cancel") {
+                        withAnimation(.snappy(duration: 0.2)) { showingCreator = false }
+                    }
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color.tan)
+                    .padding(.horizontal, 8).padding(.vertical, 6)
+                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("editor.mask.creator.cancel")
+                }
+                enginePillButton
+                Button(action: onShowHelp) {
+                    Image(systemName: "info.circle")
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.75))
+                        .frame(width: 40, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressScaleStyle())
+                .accessibilityIdentifier("editor.info")
+                .accessibilityLabel("About masks")
+            }
+            .padding(.leading, 16)
+            .padding(.trailing, 8)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(MaskKind.allCases) { kind in
+                        Button {
+                            selectionTick += 1
+                            onCreateMask(kind)
+                        } label: {
+                            VStack(spacing: 6) {
+                                Image(systemName: kind.symbol)
+                                    .font(.system(size: 20, weight: .medium))
+                                    .foregroundStyle(kind == .select ? Color.tan : .white)
+                                    .frame(width: 62, height: 62)
+                                    .background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .stroke(kind == .select ? Color.tan.opacity(0.45) : Color.white.opacity(0.14), lineWidth: 0.75)
+                                    )
+                                Text(kind.label)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(.white.opacity(0.88))
+                                    .lineLimit(1)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(PressScaleStyle(scale: 0.94))
+                        .accessibilityIdentifier("editor.mask.add.\(kind.rawValue)")
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+
+            Spacer(minLength: 0)
+        }
+        .padding(.top, 10)
+    }
+
+    // MARK: - 2. Mask Lighting, Curve, Color & Detail Panel
+
+    private func adjustPanel(index idx: Int) -> some View {
+        let mask = masks[idx]
+        return VStack(alignment: .leading, spacing: 8) {
+            // Row 1: Mask pills + Refine + More + Info
+            HStack(spacing: 0) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(Array(masks.enumerated()), id: \.element.id) { i, item in
+                            let selected = item.id == mask.id
+                            let edited = !item.adjustments.isIdentity
+                            Button {
+                                selectionTick += 1
+                                onSelectMask(item.id)
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: item.enabled ? item.kind.symbol : "eye.slash")
+                                        .font(.system(size: 10, weight: .semibold))
+                                    Text(item.name)
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .lineLimit(1)
+                                }
+                                .padding(.horizontal, 11).padding(.vertical, 6)
+                                .foregroundStyle(selected ? Color.black : (edited ? Color.tan : Color.white.opacity(item.enabled ? 0.85 : 0.45)))
+                                .background(selected ? Color.white : (edited ? Color.tan.opacity(0.14) : Color.white.opacity(0.1)), in: Capsule())
+                                .overlay(
+                                    Capsule().stroke(edited ? Color.tan.opacity(selected ? 1.0 : 0.78) : Color.clear,
+                                                     lineWidth: selected ? 1.5 : 1.25)
+                                )
+                                .opacity(item.enabled ? 1 : 0.6)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("editor.mask.pill.\(i)")
+                        }
+
+                        // Add another mask
+                        Button {
+                            selectionTick += 1
+                            withAnimation(.snappy(duration: 0.2)) { showingCreator = true }
+                        } label: {
+                            Image(systemName: "plus")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(.white.opacity(0.85))
+                                .padding(.horizontal, 10).padding(.vertical, 6)
+                                .background(Color.white.opacity(0.08), in: Capsule())
+                                .overlay(Capsule().stroke(Color.white.opacity(0.18), lineWidth: 0.75))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Add mask")
+                        .accessibilityIdentifier("editor.mask.add")
+                    }
+                    .padding(.leading, 16)
+                    .padding(.trailing, 6)
+                }
+
+                // Refine (Depth Range, Smart tap/swipe + Edge-aware Brush + Feather)
+                Button {
+                    selectionTick += 1
+                    depthShowTools = false
+                    if mask.kind == .brush && mask.regionList.isEmpty {
+                        refineTool = .brush
+                    } else if mask.kind == .select {
+                        refineTool = .smart
+                    }
+                    withAnimation(.snappy(duration: 0.2)) { isRefining = true }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: mask.kind == .depth ? "cube.transparent" : (mask.kind == .select ? "wand.and.stars" : "paintbrush.pointed"))
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(mask.kind == .depth ? "Depth" : "Refine")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .padding(.horizontal, 9).padding(.vertical, 6)
+                    .foregroundStyle(mask.hasRefinements ? Color.tan : Color.white.opacity(0.9))
+                    .background(mask.hasRefinements ? Color.tan.opacity(0.16) : Color.white.opacity(0.12), in: Capsule())
+                    .frame(minHeight: 36)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressScaleStyle(scale: 0.95))
+                .accessibilityIdentifier("editor.mask.refine")
+
+                // Mask actions menu
+                Menu {
+                    Button {
+                        onBeginEdit()
+                        masks[idx].inverted.toggle()
+                        onSelectMask(mask.id)
+                    } label: {
+                        Label(mask.inverted ? "Un-invert Mask" : "Invert Mask",
+                              systemImage: "circle.lefthalf.filled")
+                    }
+                    Button {
+                        onBeginEdit()
+                        masks[idx].enabled.toggle()
+                    } label: {
+                        Label(mask.enabled ? "Hide Mask Effect" : "Show Mask Effect",
+                              systemImage: mask.enabled ? "eye.slash" : "eye")
+                    }
+                    Button {
+                        onBeginEdit()
+                        var copy = mask
+                        copy.id = UUID()
+                        copy.name = "\(mask.name) Copy"
+                        masks.append(copy)
+                        onSelectMask(copy.id)
+                    } label: {
+                        Label("Duplicate Mask", systemImage: "plus.square.on.square")
+                    }
+                    if !mask.adjustments.isIdentity {
+                        Button {
+                            onBeginEdit()
+                            masks[idx].adjustments = MaskAdjustments()
+                        } label: {
+                            Label("Reset Lighting", systemImage: "arrow.counterclockwise")
+                        }
+                    }
+                    Button {
+                        onShowEngineSheet()
+                    } label: {
+                        Label("Mask Engines & ML…", systemImage: "cpu")
+                    }
+                    Divider()
+                    Button(role: .destructive) {
+                        onBeginEdit()
+                        masks.remove(at: idx)
+                        selectedMaskID = masks.indices.contains(idx) ? masks[idx].id : masks.last?.id
+                    } label: {
+                        Label("Delete Mask", systemImage: "trash")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.8))
+                        .frame(width: 34, height: 34)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Mask options")
+                .accessibilityIdentifier("editor.mask.more")
+
+                Button(action: onShowHelp) {
+                    Image(systemName: "info.circle")
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.75))
+                        .frame(width: 34, height: 34)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressScaleStyle())
+                .padding(.trailing, 8)
+                .accessibilityIdentifier("editor.info")
+                .accessibilityLabel("About masks")
+            }
+
+            // Row 2: Light / Curve / Color / Detail switch
+            Picker("Adjustments", selection: $adjustmentGroup) {
+                ForEach(MaskAdjustmentGroup.allCases) { group in
+                    Text(group.label).tag(group)
+                }
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 20)
+            .accessibilityIdentifier("editor.mask.group")
+
+            // Row 3: Controls for the active category
+            switch adjustmentGroup {
+            case .light:
+                VStack(spacing: 4) {
+                    maskSlider(id: "maskExposure", name: "Exposure", range: -150...150,
+                               format: Adjustment.stops, index: idx, keyPath: \.exposure)
+                    maskSlider(id: "maskHighlights", name: "Highlights", range: -100...100,
+                               index: idx, keyPath: \.highlights)
+                    maskSlider(id: "maskShadows", name: "Shadows", range: -100...100,
+                               index: idx, keyPath: \.shadows)
+                    maskSlider(id: "maskBlackPoint", name: "Black Point", range: -100...100,
+                               index: idx, keyPath: \.blackPointValue)
+                }
+                .padding(.horizontal, 20)
+            case .curve:
+                ToneCurveView(
+                    maskAdjustments: Binding(
+                        get: { masks.indices.contains(idx) ? masks[idx].adjustments : MaskAdjustments() },
+                        set: { next in
+                            guard masks.indices.contains(idx) else { return }
+                            onSliderTouch()
+                            masks[idx].adjustments = next
+                        }),
+                    histogram: histogram,
+                    onBegin: {
+                        onSliderTouch()
+                        onBeginEdit()
+                    })
+                .padding(.horizontal, 16)
+            case .color:
+                VStack(spacing: 8) {
+                    maskSlider(id: "maskWarmth", name: "Warmth", range: -100...100,
+                               index: idx, keyPath: \.warmth)
+                    maskSlider(id: "maskTint", name: "Tint", range: -100...100,
+                               index: idx, keyPath: \.tint)
+                    maskSlider(id: "maskSaturation", name: "Saturation", range: -100...100,
+                               index: idx, keyPath: \.saturation)
+                }
+                .padding(.horizontal, 20)
+            case .detail:
+                VStack(spacing: 8) {
+                    maskSlider(id: "maskContrast", name: "Contrast", range: -100...100,
+                               index: idx, keyPath: \.contrast)
+                    maskSlider(id: "maskStructure", name: "Structure", range: -100...100,
+                               index: idx, keyPath: \.structure)
+                    maskSlider(id: "maskDehaze", name: "Dehaze", range: -100...100,
+                               index: idx, keyPath: \.dehaze)
+                }
+                .padding(.horizontal, 20)
+            }
+
+            Spacer(minLength: 0)
+        }
+        .padding(.top, 6)
+    }
+
+    private var enginePillButton: some View {
+        Button(action: onShowEngineSheet) {
+            HStack(spacing: 4) {
+                Image(systemName: "cpu")
+                    .font(.system(size: 11, weight: .semibold))
+                Text(engineBadgeLabel)
+                    .font(.system(size: 11, weight: .semibold))
+            }
+            .padding(.horizontal, 9).padding(.vertical, 5)
+            .foregroundStyle(engineBadgeActive ? Color.tan : Color.white.opacity(0.82))
+            .background(engineBadgeActive ? Color.tan.opacity(0.16) : Color.white.opacity(0.1), in: Capsule())
+            .overlay(Capsule().stroke(engineBadgeActive ? Color.tan.opacity(0.45) : Color.white.opacity(0.15), lineWidth: 0.75))
+            .frame(minHeight: 32)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressScaleStyle(scale: 0.94))
+        .accessibilityIdentifier("editor.mask.engine")
+        .accessibilityLabel("Mask engines and ML settings")
+    }
+
+    // MARK: - 3. Refine Mode (Depth Range / Tap / Box / Lasso / Brush + Feather)
+
+    private func refinePanel(index idx: Int) -> some View {
+        let mask = masks[idx]
+        let showingDepthRange = mask.kind == .depth && !depthShowTools
+        return VStack(alignment: .leading, spacing: 8) {
+            // Row 1: Mode / Depth toggle + Invert + Clear + Engine + Done
+            HStack(spacing: 6) {
+                if mask.kind == .depth {
+                    Picker("Depth Mode", selection: $depthShowTools) {
+                        Text("Range").tag(false)
+                        Text("Refine").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 138)
+                    .accessibilityIdentifier("editor.mask.depth.mode")
+                } else {
+                    Picker("Mode", selection: $brushSubtract) {
+                        Text("Add").tag(false)
+                        Text("Subtract").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 138)
+                    .accessibilityIdentifier("editor.mask.refine.mode")
+                }
+
+                Button {
+                    onBeginEdit()
+                    masks[idx].inverted.toggle()
+                    selectionTick += 1
+                } label: {
+                    Image(systemName: "circle.lefthalf.filled")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(mask.inverted ? Color.black : Color.white)
+                        .frame(width: 30, height: 30)
+                        .background(mask.inverted ? Color.tan : Color.white.opacity(0.12), in: Capsule())
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressScaleStyle(scale: 0.94))
+                .accessibilityLabel("Invert mask")
+                .accessibilityIdentifier("editor.mask.refine.invert")
+
+                if mask.hasRefinements && !showingDepthRange {
+                    Button("Clear") {
+                        onBeginEdit()
+                        masks[idx].strokes = nil
+                        masks[idx].regions = nil
+                        masks[idx].shapes = nil
+                        selectionTick += 1
+                    }
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.75))
+                    .padding(.horizontal, 4).padding(.vertical, 6)
+                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("editor.mask.refine.clear")
+                }
+
+                Spacer(minLength: 2)
+
+                enginePillButton
+
+                Button {
+                    selectionTick += 1
+                    withAnimation(.snappy(duration: 0.2)) { isRefining = false }
+                } label: {
+                    Text("Done")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(Color.tan, in: Capsule())
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressScaleStyle(scale: 0.95))
+                .accessibilityIdentifier("editor.mask.refine.done")
+            }
+            .padding(.horizontal, 16)
+
+            if showingDepthRange {
+                depthRangeControls(index: idx, mask: mask)
+            } else {
+            // Row 2: 4 spacious tool pills (Tap · Box · Lasso · Brush)
+            HStack(spacing: 6) {
+                ForEach(MaskRefineTool.allCases) { t in
+                    let selected = refineTool == t
+                    Button {
+                        selectionTick += 1
+                        withAnimation(.snappy(duration: 0.18)) { refineTool = t }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: t.symbol)
+                                .font(.system(size: 11, weight: .semibold))
+                            Text(t.label)
+                                .font(.system(size: 12, weight: .semibold))
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 30)
+                        .foregroundStyle(selected ? Color.black : Color.white.opacity(0.85))
+                        .background(selected ? Color.white : Color.white.opacity(0.1), in: Capsule())
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("editor.mask.refine.tool.\(t.rawValue)")
+                }
+            }
+            .padding(.horizontal, 16)
+
+            switch refineTool {
+            case .smart:
+                // Match Similar toggle: switches between Connected Surface and All Matching Surfaces.
+                HStack(spacing: 8) {
+                    Image(systemName: "square.on.square.dashed")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(smartMatchSimilar ? Color.tan : Color.white.opacity(0.55))
+                    Text("All Similar")
+                        .font(.system(size: 13, weight: .semibold))
+                    Spacer()
+                    Toggle("All Similar", isOn: Binding(
+                        get: { smartMatchSimilar },
+                        set: { next in
+                            smartMatchSimilar = next
+                            if masks.indices.contains(idx), !masks[idx].regionList.isEmpty {
+                                onBeginEdit()
+                                let last = masks[idx].regionList.count - 1
+                                masks[idx].regionList[last].matchSimilar = next
+                            }
+                        }
+                    ))
+                    .labelsHidden()
+                    .tint(.tan)
+                }
+                .padding(.horizontal, 20)
+                .accessibilityIdentifier("editor.mask.refine.similar")
+
+                VStack(spacing: 6) {
+                    GradeSlider(
+                        id: "maskSmartRange",
+                        name: "Range",
+                        range: 5...100,
+                        value: Binding(
+                            get: { smartTolerance },
+                            set: { v in
+                                smartTolerance = v
+                                if masks.indices.contains(idx), !masks[idx].regionList.isEmpty {
+                                    let last = masks[idx].regionList.count - 1
+                                    masks[idx].regionList[last].tolerance = v
+                                }
+                            }
+                        ),
+                        defaultValue: 50,
+                        onBegin: {
+                            if masks.indices.contains(idx), !masks[idx].regionList.isEmpty {
+                                onBeginEdit()
+                            }
+                        },
+                        identifier: "editor.slider.maskSmartRange"
+                    )
+                    featherSlider(index: idx, mask: mask)
+                }
+                .padding(.horizontal, 20)
+
+            case .box, .lasso:
+                // Smart Snap toggle (GrabCut tighten/grow vs exact drawn shape) + live Tighten/Grow slider.
+                HStack(spacing: 8) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(shapeSmartSnap ? Color.tan : Color.white.opacity(0.55))
+                    Text("Smart Snap")
+                        .font(.system(size: 13, weight: .semibold))
+                    Spacer()
+                    Toggle("Smart Snap", isOn: Binding(
+                        get: { shapeSmartSnap },
+                        set: { next in
+                            shapeSmartSnap = next
+                            if masks.indices.contains(idx), !masks[idx].shapeList.isEmpty {
+                                onBeginEdit()
+                                let last = masks[idx].shapeList.count - 1
+                                masks[idx].shapeList[last].smartSnap = next
+                            }
+                        }
+                    ))
+                    .labelsHidden()
+                    .tint(.tan)
+                }
+                .padding(.horizontal, 20)
+                .accessibilityIdentifier("editor.mask.refine.smartSnap")
+
+                VStack(spacing: 6) {
+                    GradeSlider(
+                        id: "maskShapeExpand",
+                        name: "Tighten / Grow",
+                        range: -100...100,
+                        value: Binding(
+                            get: { shapeExpand },
+                            set: { v in
+                                shapeExpand = v
+                                if masks.indices.contains(idx), !masks[idx].shapeList.isEmpty {
+                                    let last = masks[idx].shapeList.count - 1
+                                    masks[idx].shapeList[last].expand = v
+                                }
+                            }
+                        ),
+                        defaultValue: 0,
+                        onBegin: {
+                            if masks.indices.contains(idx), !masks[idx].shapeList.isEmpty {
+                                onBeginEdit()
+                            }
+                        },
+                        identifier: "editor.slider.maskShapeExpand"
+                    )
+                    featherSlider(index: idx, mask: mask)
+                }
+                .padding(.horizontal, 20)
+
+            case .brush:
+                HStack(spacing: 8) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(brushEdgeAware ? Color.tan : Color.white.opacity(0.5))
+                    Text("Edge Aware")
+                        .font(.system(size: 13, weight: .semibold))
+                    Spacer()
+                    Toggle("Edge Aware", isOn: $brushEdgeAware)
+                        .labelsHidden()
+                        .tint(.tan)
+                }
+                .padding(.horizontal, 20)
+                .accessibilityIdentifier("editor.mask.refine.edgeAware")
+
+                VStack(spacing: 6) {
+                    GradeSlider(
+                        id: "maskBrushSize",
+                        name: "Brush Size",
+                        range: 5...100,
+                        value: Binding(
+                            get: { ((brushSize - 0.02) / 0.23 * 95 + 5).rounded() },
+                            set: { v in brushSize = 0.02 + (v - 5) / 95 * 0.23 }
+                        ),
+                        defaultValue: 35,
+                        identifier: "editor.slider.maskBrushSize"
+                    )
+                    featherSlider(index: idx, mask: mask)
+                }
+                .padding(.horizontal, 20)
+            }
+            } // end if !showingDepthRange
+
+            Spacer(minLength: 0)
+        }
+        .padding(.top, 8)
+    }
+
+    @ViewBuilder
+    private func depthRangeControls(index idx: Int, mask: EditMask) -> some View {
+        if let source = depthSource {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Image(systemName: "cube.transparent")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color.tan)
+                    Text(source)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.75))
+                    Spacer()
+                    Text("0 = Sky · 100 = Closest")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.45))
+                }
+                .padding(.horizontal, 20)
+
+                VStack(spacing: 4) {
+                    GradeSlider(
+                        id: "maskDepthFar",
+                        name: "Far Cutoff",
+                        range: 0...100,
+                        value: Binding(
+                            get: { masks.indices.contains(idx) ? (masks[idx].depth ?? DepthMask()).far : 45 },
+                            set: { v in
+                                guard masks.indices.contains(idx) else { return }
+                                var d = masks[idx].depth ?? DepthMask()
+                                d.far = v
+                                masks[idx].depth = d
+                            }
+                        ),
+                        defaultValue: 45,
+                        onBegin: onBeginEdit,
+                        identifier: "editor.slider.maskDepthFar"
+                    )
+                    GradeSlider(
+                        id: "maskDepthNear",
+                        name: "Near Cutoff",
+                        range: 0...100,
+                        value: Binding(
+                            get: { masks.indices.contains(idx) ? (masks[idx].depth ?? DepthMask()).near : 100 },
+                            set: { v in
+                                guard masks.indices.contains(idx) else { return }
+                                var d = masks[idx].depth ?? DepthMask()
+                                d.near = v
+                                masks[idx].depth = d
+                            }
+                        ),
+                        defaultValue: 100,
+                        onBegin: onBeginEdit,
+                        identifier: "editor.slider.maskDepthNear"
+                    )
+                    GradeSlider(
+                        id: "maskDepthFalloff",
+                        name: "Falloff",
+                        range: 2...50,
+                        value: Binding(
+                            get: { masks.indices.contains(idx) ? (masks[idx].depth ?? DepthMask()).falloff : 18 },
+                            set: { v in
+                                guard masks.indices.contains(idx) else { return }
+                                var d = masks[idx].depth ?? DepthMask()
+                                d.falloff = v
+                                masks[idx].depth = d
+                            }
+                        ),
+                        defaultValue: 18,
+                        onBegin: onBeginEdit,
+                        identifier: "editor.slider.maskDepthFalloff"
+                    )
+                }
+                .padding(.horizontal, 20)
+            }
+        } else {
+            let mgr = MLModelManager.shared
+            let status = mgr.status(for: .depthAnythingV2)
+            VStack(alignment: .leading, spacing: 10) {
+                Text("This photo has no embedded depth map. Download Depth Anything V2 (~25 MB) to slice near vs. far depth on any photo.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.78))
+                    .fixedSize(horizontal: false, vertical: true)
+
+                HStack(spacing: 10) {
+                    switch status {
+                    case .downloading(let p):
+                        ProgressView(value: p)
+                            .tint(.tan)
+                        Text("\(Int(p * 100))%")
+                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(.white)
+                    case .compiling:
+                        ProgressView().tint(.tan)
+                        Text("Compiling model…")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.8))
+                    default:
+                        Button {
+                            mgr.download(.depthAnythingV2)
+                        } label: {
+                            Label("Download Depth AI (~25 MB)", systemImage: "arrow.down.circle.fill")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(.black)
+                                .padding(.horizontal, 14).padding(.vertical, 8)
+                                .background(Color.tan, in: Capsule())
+                        }
+                        .buttonStyle(PressScaleStyle(scale: 0.95))
+                        .accessibilityIdentifier("editor.mask.depth.download")
+                    }
+                    Spacer()
+                }
+            }
+            .padding(14)
+            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .padding(.horizontal, 16)
+        }
+    }
+
+    private func featherSlider(index idx: Int, mask: EditMask) -> some View {
+        GradeSlider(
+            id: "maskFeather",
+            name: "Feather",
+            range: 0...100,
+            value: Binding(
+                get: {
+                    guard masks.indices.contains(idx) else { return 20 }
+                    if masks[idx].kind == .radial, let r = masks[idx].radial { return r.feather }
+                    return masks[idx].feather
+                },
+                set: { v in
+                    guard masks.indices.contains(idx) else { return }
+                    if masks[idx].kind == .radial {
+                        var r = masks[idx].radial ?? RadialMask()
+                        r.feather = v
+                        masks[idx].radial = r
+                    } else {
+                        masks[idx].feather = v
+                    }
+                }
+            ),
+            defaultValue: mask.kind.defaultFeather,
+            onBegin: onBeginEdit,
+            identifier: "editor.slider.maskFeather"
+        )
+    }
+
+    // MARK: - Slider Helper
+
+    private func maskSlider(id: String, name: String, range: ClosedRange<Double>,
+                            format: ((Double) -> String)? = nil,
+                            index idx: Int,
+                            keyPath: WritableKeyPath<MaskAdjustments, Double>) -> some View {
+        GradeSlider(
+            id: id,
+            name: name,
+            range: range,
+            format: format,
+            value: Binding(
+                get: { masks.indices.contains(idx) ? masks[idx].adjustments[keyPath: keyPath] : 0 },
+                set: { v in
+                    guard masks.indices.contains(idx) else { return }
+                    onSliderTouch()
+                    masks[idx].adjustments[keyPath: keyPath] = v
+                }
+            ),
+            defaultValue: 0,
+            onBegin: {
+                onSliderTouch()
+                onBeginEdit()
+            },
+            identifier: "editor.slider.\(id)"
+        )
+    }
+}
+
+/// Settings sheet to A/B test segmentation engines (SAM 2.1 Tiny CoreML, Apple Vision Instances,
+/// Classic OKLab Edge, GPU Edge-Preserve Upsample) and manage on-device CoreML model weights.
+struct MaskEngineSheet: View {
+    @Binding var options: MaskEngineOptions
+    var onChanged: (_ clearAssets: Bool) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    private let manager = MLModelManager.shared
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Picker("Selection Engine", selection: Binding(
+                        get: { options.selectBackend },
+                        set: { next in
+                            options.selectBackend = next
+                            options.save()
+                            onChanged(false)
+                        }
+                    )) {
+                        ForEach(MaskSelectBackend.allCases) { b in
+                            Text(b.label).tag(b)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("editor.mask.engine.backend")
+
+                    Text(options.selectBackend.detail)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+
+                    if options.selectBackend == .sam2 && (!options.samEnabled || !MLModelStorage.isInstalled(.sam2Tiny)) {
+                        Label("SAM 2.1 Tiny isn't active yet — enable & download it below (falling back to Classic Edge).",
+                              systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(Color.tan)
+                    }
+                } header: {
+                    Text("Tap & Box Backend")
+                }
+
+                Section {
+                    pipelineRow(task: "Tap & Box Select", engine: activeTapBoxEngineDescription)
+                    pipelineRow(task: "All Similar Match", engine: "OKLab Color + Texture")
+                    pipelineRow(task: "Depth & Edge Barrier", engine: activeDepthEngineDescription)
+                    pipelineRow(task: "People & Subject", engine: options.visionInstances ? "Apple Vision Instances (iOS 17)" : "Apple Vision Standard")
+                    pipelineRow(task: "Edge Upsampling", engine: options.gpuEdgeUpsample ? "GPU Edge-Preserve (Metal)" : "Bilinear")
+                } header: {
+                    Text(options.selectBackend == .auto ? "What Auto Uses Right Now" : "Active Pipeline")
+                }
+
+                Section {
+                    modelRow(
+                        id: .sam2Tiny,
+                        isEnabled: Binding(
+                            get: { options.samEnabled },
+                            set: { v in
+                                options.samEnabled = v
+                                options.save()
+                                onChanged(false)
+                            }
+                        ),
+                        toggleID: "editor.mask.engine.sam"
+                    )
+                    modelRow(
+                        id: .depthAnythingV2,
+                        isEnabled: Binding(
+                            get: { options.depthMLEnabled },
+                            set: { v in
+                                options.depthMLEnabled = v
+                                options.save()
+                                onChanged(true)
+                            }
+                        ),
+                        toggleID: "editor.mask.engine.depth"
+                    )
+                } header: {
+                    Text("On-Device CoreML Models")
+                } footer: {
+                    Text("Downloaded once from Apple's official HuggingFace CoreML repos and compiled for Neural Engine & Metal. Turn off or delete anytime to compare against Apple Vision and Classic Edge.")
+                }
+
+                Section {
+                    Toggle(isOn: Binding(
+                        get: { options.visionInstances },
+                        set: { v in
+                            options.visionInstances = v
+                            options.save()
+                            onChanged(true)
+                        }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Apple Vision Instances")
+                                .font(.subheadline.weight(.semibold))
+                            Text("Individual people & foreground objects (iOS 17 Person/Foreground Instance masks).")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .tint(.tan)
+                    .accessibilityIdentifier("editor.mask.engine.vision")
+
+                    Toggle(isOn: Binding(
+                        get: { options.gpuEdgeUpsample },
+                        set: { v in
+                            options.gpuEdgeUpsample = v
+                            options.save()
+                            onChanged(false)
+                        }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("GPU Edge-Preserve Upsample")
+                                .font(.subheadline.weight(.semibold))
+                            Text("Snaps 512 px masks to full-resolution hair, foliage, and architectural edges on Metal.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .tint(.tan)
+                    .accessibilityIdentifier("editor.mask.engine.gpu")
+
+                    if MLMaskRuntime.isAnyModelLoaded {
+                        Button {
+                            MLMaskRuntime.unloadAll(reason: "manual release")
+                            MaskEngine.clearMaskImages()
+                        } label: {
+                            Label("Release Loaded ML Memory", systemImage: "memorychip")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(Color.tan)
+                        }
+                        .accessibilityIdentifier("editor.mask.engine.freeMemory")
+                    }
+                } header: {
+                    Text("Apple Vision & GPU")
+                }
+            }
+            .navigationTitle("Mask Engines & ML")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                        .accessibilityIdentifier("editor.mask.engine.done")
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .preferredColorScheme(.dark)
+        .onAppear { manager.refreshStatuses() }
+    }
+
+    private var activeTapBoxEngineDescription: String {
+        let samReady = options.samEnabled && MLModelStorage.isInstalled(.sam2Tiny)
+        let depthReady = options.depthMLEnabled && MLModelStorage.isInstalled(.depthAnythingV2)
+        let edgeLabel = depthReady ? "Classic + Depth" : "Classic Edge"
+        switch options.selectBackend {
+        case .auto:
+            var chain: [String] = []
+            if samReady { chain.append("SAM 2.1") }
+            if options.visionInstances { chain.append("Vision") }
+            chain.append(edgeLabel)
+            return chain.joined(separator: " → ")
+        case .sam2:
+            return samReady ? "SAM 2.1 (CPU/GPU)" : "Fallback: \(edgeLabel)"
+        case .vision:
+            return options.visionInstances ? "Vision → \(edgeLabel)" : edgeLabel
+        case .classic:
+            return edgeLabel
+        }
+    }
+
+    private var activeDepthEngineDescription: String {
+        if options.depthMLEnabled && MLModelStorage.isInstalled(.depthAnythingV2) {
+            return "Depth Anything V2 (ANE)"
+        }
+        return "ProRAW / Portrait Depth only"
+    }
+
+    private func pipelineRow(task: String, engine: String) -> some View {
+        HStack {
+            Text(task)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Text(engine)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.primary)
+                .multilineTextAlignment(.trailing)
+        }
+    }
+
+    @ViewBuilder
+    private func modelRow(id: MLModelID, isEnabled: Binding<Bool>, toggleID: String) -> some View {
+        let status = manager.status(for: id)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(id.title)
+                            .font(.subheadline.weight(.semibold))
+                        Text(id.sizeLabel)
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    Text(id.subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Toggle(id.title, isOn: isEnabled)
+                    .labelsHidden()
+                    .tint(.tan)
+                    .accessibilityIdentifier(toggleID)
+            }
+
+            HStack(spacing: 10) {
+                switch status {
+                case .notInstalled:
+                    Button {
+                        manager.download(id)
+                    } label: {
+                        Label("Download \(id.sizeLabel)", systemImage: "arrow.down.circle.fill")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 12).padding(.vertical, 6)
+                            .background(Color.tan, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("editor.mask.engine.download.\(id.rawValue)")
+
+                case .downloading(let progress):
+                    ProgressView(value: progress)
+                        .tint(.tan)
+                    Text("\(Int(progress * 100))%")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    Button("Cancel") { manager.cancel(id) }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .buttonStyle(.plain)
+
+                case .compiling:
+                    ProgressView().controlSize(.small).tint(.tan)
+                    Text("Compiling for Neural Engine…")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                case .ready:
+                    Label("Installed · \(manager.installedSizes[id] ?? id.sizeLabel)", systemImage: "checkmark.circle.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.tan)
+                    Spacer()
+                    Button(role: .destructive) {
+                        manager.delete(id)
+                        onChanged(true)
+                    } label: {
+                        Label("Delete", systemImage: "trash")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityIdentifier("editor.mask.engine.delete.\(id.rawValue)")
+
+                case .failed(let message):
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(message)
+                            .font(.caption2)
+                            .foregroundStyle(.red)
+                        Button {
+                            manager.download(id)
+                        } label: {
+                            Label("Retry Download", systemImage: "arrow.clockwise")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.tan)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            if let runtimeErr = manager.runtimeErrors[id], status == .ready {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                    Text(runtimeErr)
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                    Spacer()
+                    Button("Re-download") {
+                        manager.delete(id)
+                        manager.download(id)
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(Color.tan)
+                    .buttonStyle(.borderless)
+                }
+            }
+        }
+        .padding(.vertical, 4)
+    }
+}
+#endif
