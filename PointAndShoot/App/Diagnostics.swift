@@ -12,8 +12,12 @@ import UIKit
 ///
 /// Log events, never per-frame work. Lines are kept in memory (last 3000) and appended to
 /// `Application Support/diagnostics.log`, so the run before a crash is still there on the
-/// next launch. Uncaught Objective-C exceptions (AVFoundation's instant crashes) are written
-/// synchronously before the app dies, and MetricKit's crash reports arrive on a later launch.
+/// next launch. Crashes are written before the app dies: uncaught Objective-C exceptions
+/// (AVFoundation's instant crashes) and, from C (`CrashSignals.c`), Swift traps and bad memory
+/// access with a backtrace. A run that ended while open with no crash caught (iOS killing it
+/// for memory or a hang) is noted on the next launch, and MetricKit's crash reports and exit
+/// counts arrive a day or so later. `scripts/iphone-logs.sh` pulls all of it, and iOS's own
+/// crash reports, from a connected iPhone, or streams the log live.
 enum Diag {
     enum Area: String {
         case app, perms, session, capture, save, bake, roll, viewer, delete, editor, ui, crash, perf
@@ -87,10 +91,14 @@ enum Diag {
         return f
     }()
 
+    /// `scripts/iphone-logs.sh live` launches the app with this set and shows its stderr.
+    private static let mirrorsToConsole = ProcessInfo.processInfo.environment["PS_LOG_CONSOLE"] == "1"
+
     private static func record(_ area: Area, _ message: String, isError: Bool) {
         let now = Date()
         queue.async {
             let line = "\(stampFormatter.string(from: now)) [\(area.rawValue)] \(isError ? "⚠︎ " : "")\(message)"
+            if mirrorsToConsole { FileHandle.standardError.write(Data((line + "\n").utf8)) }
             lines.append(line)
             if lines.count > maxLines { lines.removeFirst(lines.count - maxLines) }
             appendToFile(line + "\n")
@@ -135,6 +143,27 @@ enum Diag {
         }
     }
 
+    /// How the app was running, kept current for the next launch ("foreground", "background",
+    /// or "crashed", written by the crash handler).
+    static let runStateURL = fileURL.deletingLastPathComponent().appendingPathComponent("diagnostics.state")
+    private static let lastBuildKey = "diagnostics.lastBuild"
+
+    /// What to say on launch about how the previous run ended, or nil when it ended normally.
+    /// Suspended apps are closed by iOS all the time, so only a run that ended while open counts.
+    /// A new build ended it too (reinstalling closes the open app), so that's no surprise.
+    static func previousRunNote(state: String?, sameBuild: Bool) -> String? {
+        switch state {
+        case "crashed":
+            return "the last run crashed (its stack is just before this launch)"
+        case "foreground" where sameBuild:
+            return "the last run ended while the app was open, with no crash caught: iOS most likely "
+                + "closed it for using too much memory or for freezing (a watchdog kill). "
+                + "MetricKit's exit counts arrive within a day; scripts/iphone-logs.sh pulls iOS's own report"
+        default:
+            return nil
+        }
+    }
+
     static func clear() {
         queue.async {
             lines.removeAll()
@@ -170,6 +199,25 @@ enum Diag {
                     try? handle.write(contentsOf: data)
                     try? handle.close()
                 }
+            }
+            // How the last run ended, then catch this one's crashes.
+            let state = (try? String(contentsOf: runStateURL, encoding: .utf8))?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let defaults = UserDefaults.standard
+            let sameBuild = defaults.string(forKey: lastBuildKey) == buildDescription
+            defaults.set(buildDescription, forKey: lastBuildKey)
+            if let note = previousRunNote(state: state, sameBuild: sameBuild) { error(.crash, note) }
+            PSInstallCrashHandlers(fileURL.path, runStateURL.path, "build \(buildDescription)")
+            PSSetRunState("foreground")
+            let nc = NotificationCenter.default
+            nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil) { _ in
+                PSSetRunState("background")
+            }
+            nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: nil) { _ in
+                PSSetRunState("foreground")
+            }
+            nc.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: nil) { _ in
+                PSSetRunState("exited")
             }
             MXMetricManager.shared.add(metrics)
         }
@@ -279,6 +327,25 @@ final class DiagnosticPayloads: NSObject, MXMetricManagerSubscriber {
             for hang in payload.hangDiagnostics ?? [] {
                 Diag.error(.crash, "hang of \(hang.hangDuration) (build \(hang.metaData.applicationBuildVersion))")
             }
+        }
+    }
+
+    /// The day's exit counts: how often iOS ended the app while it was open, and why. Kills
+    /// for memory or a hang leave no crash report of their own, so this is where they show.
+    func didReceive(_ payloads: [MXMetricPayload]) {
+        for payload in payloads {
+            guard let exits = payload.applicationExitMetrics?.foregroundExitData else { continue }
+            let counts: [(String, Int)] = [
+                ("out of memory", exits.cumulativeMemoryResourceLimitExitCount),
+                ("froze (watchdog)", exits.cumulativeAppWatchdogExitCount),
+                ("bad memory access", exits.cumulativeBadAccessExitCount),
+                ("illegal instruction (Swift trap)", exits.cumulativeIllegalInstructionExitCount),
+                ("other abnormal", exits.cumulativeAbnormalExitCount),
+            ].filter { $0.1 > 0 }
+            guard !counts.isEmpty else { continue }
+            let list = counts.map { "\($0.0) ×\($0.1)" }.joined(separator: ", ")
+            Diag.error(.crash, "iOS ended the app while open, \(payload.timeStampBegin.formatted(date: .abbreviated, time: .omitted)) to "
+                       + "\(payload.timeStampEnd.formatted(date: .abbreviated, time: .omitted)): \(list)")
         }
     }
 }

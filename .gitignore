@@ -16,3 +16,6 @@ Chromagraph RAW*/
 
 # Stack-look investigation photos (personal; never commit)
 Stack look */
+
+# Logs pulled from an iPhone (scripts/iphone-logs.sh): personal; never commit
+logs/

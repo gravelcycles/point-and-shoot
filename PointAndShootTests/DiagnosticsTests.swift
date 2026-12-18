@@ -34,4 +34,17 @@ final class DiagnosticsTests: XCTestCase {
         Diag.flush()
         XCTAssertTrue(try String(contentsOf: Diag.fileURL, encoding: .utf8).contains(marker))
     }
+
+    /// How the last run ended, on launch. iOS closes suspended apps all the time, and a
+    /// reinstall closes the open one, so only an open run of the same build that just stopped
+    /// (memory, a hang) is worth a line; a caught crash always is.
+    func testPreviousRunNote() {
+        XCTAssertNotNil(Diag.previousRunNote(state: "crashed", sameBuild: true))
+        XCTAssertNotNil(Diag.previousRunNote(state: "crashed", sameBuild: false))
+        XCTAssertNotNil(Diag.previousRunNote(state: "foreground", sameBuild: true))
+        XCTAssertNil(Diag.previousRunNote(state: "foreground", sameBuild: false), "a redeploy closed it")
+        XCTAssertNil(Diag.previousRunNote(state: "background", sameBuild: true), "suspended, then closed by iOS")
+        XCTAssertNil(Diag.previousRunNote(state: "exited", sameBuild: true))
+        XCTAssertNil(Diag.previousRunNote(state: nil, sameBuild: true), "first launch")
+    }
 }
