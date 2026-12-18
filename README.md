@@ -296,6 +296,14 @@ Start a local session from there.
 phone, builds, signs, installs and launches. If the bundle ID is taken:
 `BUNDLE_ID=com.yourname.pointandshoot scripts/deploy-iphone.sh`.
 
+**Logs and crashes.** Each redeploy first saves the installed build's diagnostics log and any
+new iOS crash reports for the app to `logs/iphone/` (gitignored: logs hold places and times).
+`scripts/iphone-logs.sh` does the same any time; `scripts/iphone-logs.sh live` (or
+`CONSOLE=1 scripts/deploy-iphone.sh`) relaunches the app and streams its log in the terminal.
+The log catches crashes as they happen (Swift errors and bad memory access, with a stack, and
+Objective-C exceptions) and notes on the next launch when iOS closed the app while it was open
+(usually memory or a freeze). Without a Mac: Preferences → Diagnostics → Share.
+
 **Or in Xcode:**
 1. Open `PointAndShoot.xcodeproj` in **Xcode 16 or newer**.
 2. Choose your team under *Signing & Capabilities* for all three targets (*PointAndShoot*,
@@ -322,7 +330,7 @@ PointAndShoot/
   Editor/         EditorView, EditSession, EditPipeline (Core Image graph), EditRecipe,
                   CropGeometry + CropController + CropOverlay (the crop tool),
                   MetalImageView, FilmModel + FilmPipeline (the Print look)
-scripts/          deploy-iphone.sh; print-look.py (preview, fit and export the Print look)
+scripts/          deploy-iphone.sh, iphone-logs.sh; print-look.py (preview, fit and export the Print look)
   Library/        ShotStore (the in-app library: shots, trash, develop queue, retention),
                   ShotRenderer, ShotExporter, ShotArchive (import/zip), PhotoViewer,
                   LibraryView (grid + Trash), PhotoLibrary (export to Photos)

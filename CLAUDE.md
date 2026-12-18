@@ -136,7 +136,10 @@ See `docs/film-looks.md` for calibration math, stock fits, and the tuning loop. 
 - **UI & unit tests:**
   - UI tests launch with `-uitest` (`TestHooks`: skips camera/permissions/intro, supports `-uitest-seed N` and `-uitest-intro`). Add accessibility identifiers to new controls and off-center tap tests for custom buttons.
   - **Simulator limitation:** `CIRAWFilter` cannot decode RAW in the simulator (returns 0×0) and there is no camera. Keep capture/edit logic pure and unit-tested (`PhotoPlanner`, `RollLogic`, `ZoomMath`, `CropGeometry`, `FilmModel`, `ExtraGrades`, `BayerStack`, `DNGPatcher`). Every device bug gets a simulator-reproducible test where possible.
-- **Diagnostics & Energy (`Diag`, `EnergyLog`):** log meaningful lifecycle, capture, develop, and error events (`Diag.log`/`Diag.error`), never per frame. Logs persist to `Application Support/diagnostics.log` with synchronous ObjC exception capture and MetricKit reports. `DiagnosticsView` uses `UITextView` (SwiftUI `Text` stalled on 3,000 lines). GPS uses 10 m accuracy / 10 m distance / 5° heading filter to limit battery drain.
+- **Diagnostics & Energy (`Diag`, `EnergyLog`):** log meaningful lifecycle, capture, develop, and error events (`Diag.log`/`Diag.error`), never per frame. Logs persist to `Application Support/diagnostics.log`:
+  - **Crashes are written as they happen:** ObjC exceptions (`NSSetUncaughtExceptionHandler`) and signals (Swift traps, bad access, abort) via `App/CrashSignals.c`, plain C using only async-signal-safe calls. Never add Swift, allocation, locks or `printf` to that handler.
+  - **`diagnostics.state`** records foreground/background/crashed, so the next launch notes an iOS kill while open (memory, watchdog). A new build is ignored, because a redeploy closes the app. MetricKit adds crash stacks and daily exit counts later.
+  - **Pulling logs from a phone:** `scripts/iphone-logs.sh` (devicectl copy of the log plus iOS `.ips` reports into gitignored `logs/iphone/`; `live` streams via `PS_LOG_CONSOLE=1`). `deploy-iphone.sh` pulls before each install. The owner can paste or attach a pulled log in chat; never commit one. `DiagnosticsView` uses `UITextView` (SwiftUI `Text` stalled on 3,000 lines). GPS uses 10 m accuracy / 10 m distance / 5° heading filter to limit battery drain.
 
 ---
 
