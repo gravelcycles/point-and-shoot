@@ -146,7 +146,8 @@ Responsive capture and zero shutter lag are turned on wherever the hardware supp
   sun slider.
 - **Lenses by zoom, like the Camera app:** 0.5, 1×, 2, 3 or 5 (relative to the main lens,
   depending on the phone), including the 2× crop from a 48 MP main sensor. The chosen lens
-  shows the live zoom as you pinch (1.4×). Within the same glass the zoom ramps smoothly.
+  shows the live zoom as you pinch (1.4×); tap it to go back to that lens (1.5× → 1×).
+  The numbers turn upright with the phone. Within the same glass the zoom ramps smoothly.
   Between lenses the preview blurs and settles instead of freezing.
 
 ## Assists

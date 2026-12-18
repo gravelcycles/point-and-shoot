@@ -267,7 +267,8 @@ struct CameraView: View {
             if camera.allLensesActive {
                 // Where the 1× and 2× photos land in the 0.5 view the viewfinder shows.
                 AllLensesGuides(guides: AllLenses.guides(relativeZooms: camera.lenses
-                    .filter { $0.position == .back && $0.zoom == 1 }.map(\.relativeZoom)))
+                    .filter { $0.position == .back && $0.zoom == 1 }.map(\.relativeZoom)),
+                                rotation: motion.iconRotation)
             }
             if s.showGrid { GridOverlay() }
             if let ratio = s.frameLines.ratio { FrameLinesOverlay(ratio: ratio, landscape: motion.isLandscape) }
@@ -929,6 +930,8 @@ private struct LockedHandoffModifier: ViewModifier {
 /// narrower lens will capture, labelled with its zoom (1×, 2).
 struct AllLensesGuides: View {
     let guides: [(zoom: CGFloat, fraction: CGFloat)]
+    /// The labels turn with the phone, like every other number on the camera screen.
+    let rotation: Angle
 
     var body: some View {
         GeometryReader { geo in
@@ -942,6 +945,7 @@ struct AllLensesGuides: View {
                         .foregroundStyle(.white)
                         .padding(.horizontal, 4).padding(.vertical, 1)
                         .background(Color.black.opacity(0.45), in: Capsule())
+                        .rotationEffect(rotation)
                         .padding(4)
                 }
                 .frame(width: w, height: h)

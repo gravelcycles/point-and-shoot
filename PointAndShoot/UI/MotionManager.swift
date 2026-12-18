@@ -7,7 +7,9 @@ import SwiftUI
 @Observable
 final class MotionManager {
     /// Smoothed angle of the device in the screen plane, radians. 0 = upright portrait,
-    /// +π/2 = rotated counter-clockwise into landscape.
+    /// +π/2 = rotated counter-clockwise into landscape (top to the left, side button up).
+    /// Positive matches SwiftUI's `rotationEffect` (clockwise on screen), which is what
+    /// keeps icons upright: turn the phone left and the icons turn right by the same amount.
     private(set) var angle: Double = 0
     /// The nearest upright orientation, in degrees (0, 90, -90).
     private(set) var bucket: Double = 0
@@ -62,7 +64,12 @@ final class MotionManager {
         var out = s
         out.isFlat = abs(g.z) > 0.88
         guard !out.isFlat else { return out }
-        let raw = atan2(g.x, -g.y)
+        // Core Motion's device frame: x toward the right edge, y toward the top. Turned
+        // counter-clockwise, the right edge points up, so gravity runs along −x. This had
+        // the sign flipped (atan2(g.x, …)): in landscape every icon and the zoom chips'
+        // numbers turned the wrong way and read upside down (the owner: "it's still not
+        // rotating the numbers of the zoom correctly").
+        let raw = atan2(-g.x, -g.y)
         // Low-pass, handling wrap-around.
         out.angle = wrap(s.angle + wrap(raw - s.angle) * 0.25)
         let degrees = out.angle * 180 / .pi
@@ -84,8 +91,8 @@ final class MotionManager {
 
     static func name(_ bucket: Double) -> String {
         switch bucket {
-        case 90: "landscape (left)"
-        case -90: "landscape (right)"
+        case 90: "landscape (top to the left)"
+        case -90: "landscape (top to the right)"
         default: "portrait"
         }
     }

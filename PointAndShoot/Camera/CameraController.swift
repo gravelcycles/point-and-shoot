@@ -907,23 +907,35 @@ final class CameraController: NSObject {
     // MARK: - Lens & zoom
 
     func select(lens: Lens) {
-        guard lens != currentLens else { return }
+        guard lens != currentLens else {
+            // Tapping the chosen chip while pinched (1.5×) goes back to its own zoom (1×),
+            // like the Camera app.
+            guard LensZoom.tapResets(zoomFactor: zoomFactor, lensZoom: lens.zoom), !allLensesActive else { return }
+            haptic(.light)
+            rampZoom(to: lens.zoom)
+            return
+        }
         haptic(.light)
         if let current = currentLens, current.device == lens.device {
             // Same glass, different crop — ramp the zoom so it glides.
             currentLens = lens
-            zoomFactor = lens.zoom
-            sessionQueue.async {
-                self.withLockedDevice { d in
-                    d.ramp(toVideoZoomFactor: max(d.minAvailableVideoZoomFactor, min(lens.zoom, d.maxAvailableVideoZoomFactor)), withRate: 12)
-                }
-            }
+            rampZoom(to: lens.zoom)
             return
         }
         // Manual focus position doesn't translate across lenses.
         if focusMode != .auto { focusMode = .auto }
         aeafLocked = false
         reconfigure(settings, lens: lens)
+    }
+
+    /// Glides the current device's zoom to `zoom` (a lens chip), rather than jumping.
+    private func rampZoom(to zoom: CGFloat) {
+        zoomFactor = zoom
+        sessionQueue.async {
+            self.withLockedDevice { d in
+                d.ramp(toVideoZoomFactor: max(d.minAvailableVideoZoomFactor, min(zoom, d.maxAvailableVideoZoomFactor)), withRate: 12)
+            }
+        }
     }
 
     func flipCamera() {
