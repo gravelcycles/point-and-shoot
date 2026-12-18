@@ -28,6 +28,28 @@ enum LensZoom {
         abs(zoomFactor - lensZoom) > 0.01
     }
 
+    /// Which lens a pinch to `zoom` (relative to the main lens) belongs on, given the lenses'
+    /// own numbers (`lensZooms`, ascending) and the one in use: the longest lens at or below
+    /// `zoom`. Going up waits until 3% past a lens's number, so a pinch resting right at 2×
+    /// doesn't flip between the 1× crop and the telephoto; going down switches as soon as the
+    /// lens in use can't zoom out that far.
+    static func lensIndex(for zoom: CGFloat, lensZooms: [CGFloat], current: Int) -> Int {
+        guard !lensZooms.isEmpty else { return 0 }
+        let current = min(max(current, 0), lensZooms.count - 1)
+        if zoom < lensZooms[current] - 0.001 {
+            return lensZooms.lastIndex { $0 <= zoom + 0.001 } ?? 0
+        }
+        let up = lensZooms.lastIndex { $0 * 1.03 <= zoom } ?? current
+        return max(up, current)
+    }
+
+    /// A pinch's zoom kept between the widest lens and 5× past the longest (at least 10×).
+    static func clampPinch(_ zoom: CGFloat, lensZooms: [CGFloat]) -> CGFloat {
+        let low = lensZooms.min() ?? 1
+        let high = max(10, (lensZooms.max() ?? 1) * 5)
+        return min(max(zoom, low), high)
+    }
+
     /// "0.5", "1", "2.5", "1.4": no trailing zeros, one decimal at most.
     static func label(_ zoom: CGFloat) -> String {
         let tenths = (zoom * 10).rounded() / 10
