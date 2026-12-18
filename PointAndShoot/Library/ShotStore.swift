@@ -41,6 +41,9 @@ final class ShotStore {
     /// safe 1-tap recovery (retry without ML or cancel) without risking the RAW or saved grade.
     private(set) var stuckDeveloping: Set<UUID> = []
     @ObservationIgnored private var developGeneration: [UUID: Int] = [:]
+    /// Bumped by `recoverStuckDevelop`: develops started before it were abandoned (their
+    /// `pendingRenders` count was dropped), so when one finishes late it mustn't count down.
+    @ObservationIgnored private var developEpoch: [UUID: Int] = [:]
     @ObservationIgnored private var developWatchdogs: [UUID: Task<Void, Never>] = [:]
     /// Dedicated escape-hatch queue for recovering a stuck shot if `BakeQueue` is wedged.
     nonisolated private static let recoveryQueue = DispatchQueue(label: "io.github.gravelcycles.pointandshoot.bakeRecovery", qos: .userInitiated)
@@ -807,11 +810,21 @@ final class ShotStore {
         let gen = (developGeneration[id] ?? 0) &+ 1
         developGeneration[id] = gen
         armDevelopWatchdog(id, generation: gen)
+        let epoch = developEpoch[id] ?? 0
         let dir = self.dir(id)
         let recipe = recipe(for: id)
         Task {
             let result = await Self.renderPreviews(shot: shot, dir: dir, recipe: recipe)
-            guard self.developGeneration[id] == gen else { return }
+            // Abandoned by a recovery: its preview is still a fresh one, but the spinner and
+            // the count belong to whatever ran since.
+            guard (self.developEpoch[id] ?? 0) == epoch else {
+                bumpRevision(id)
+                return
+            }
+            // Only if the grade hasn't changed meanwhile: an edit saved while this shot was
+            // still developing must never be overwritten by the capture's own settle. A newer
+            // develop of the same shot still counts down here: returning early left the count
+            // above zero and the photo on "Developing…" for good.
             if let settled = result, settled != recipe, recipes[id] == recipe {
                 recipes[id] = settled
                 let url = dir.appendingPathComponent("recipe.json")
@@ -850,6 +863,7 @@ final class ShotStore {
     func recoverStuckDevelop(_ id: UUID, retryWithoutML: Bool) {
         let gen = (developGeneration[id] ?? 0) &+ 1
         developGeneration[id] = gen
+        developEpoch[id] = (developEpoch[id] ?? 0) &+ 1
         developWatchdogs[id]?.cancel()
         developWatchdogs[id] = nil
         pendingRenders[id] = nil
@@ -875,7 +889,7 @@ final class ShotStore {
         safeOpts.visionInstances = false
 
         Task {
-            let ok = await withCheckedContinuation { cont in
+            let (ok, settled) = await withCheckedContinuation { (cont: CheckedContinuation<(Bool, EditRecipe), Never>) in
                 Self.recoveryQueue.async {
                     let start = Date()
                     let r = ShotRenderer.prepare(recipe, shot: shot, in: dir)
@@ -883,7 +897,7 @@ final class ShotStore {
                                                             maxSide: ShotRenderer.previewSide,
                                                             maskOptions: safeOpts) else {
                         Diag.error(.bake, "recovery render failed for \(id.uuidString.prefix(8))")
-                        cont.resume(returning: false)
+                        cont.resume(returning: (false, r))
                         return
                     }
                     do {
@@ -891,14 +905,25 @@ final class ShotStore {
                         let thumb = ShotRenderer.scaled(preview, maxSide: ShotRenderer.thumbSide)
                         try ShotRenderer.writeJPEG(thumb, to: dir.appendingPathComponent("thumb.jpg"), quality: 0.85)
                         Diag.log(.bake, "recovered \(id.uuidString.prefix(8)) in \(Int(Date().timeIntervalSince(start) * 1000)) ms (non-ML fallback)")
-                        cont.resume(returning: true)
+                        cont.resume(returning: (true, r))
                     } catch {
                         Diag.error(.bake, "recovery write failed for \(id.uuidString.prefix(8))", error)
-                        cont.resume(returning: false)
+                        cont.resume(returning: (false, r))
                     }
                 }
             }
             guard self.developGeneration[id] == gen else { return }
+            // The abandoned develop's settle never got saved: save this one, as `develop`
+            // would (only if the grade wasn't edited meanwhile), so the editor and later
+            // renders start from the grade this preview shows.
+            if settled != recipe, self.recipes[id] == recipe {
+                self.recipes[id] = settled
+                do {
+                    try JSONEncoder().encode(settled).write(to: dir.appendingPathComponent("recipe.json"), options: .atomic)
+                } catch {
+                    Diag.error(.editor, "couldn't save the settled grade of \(id.uuidString.prefix(8))", error)
+                }
+            }
             self.developWatchdogs[id]?.cancel()
             self.developWatchdogs[id] = nil
             self.developing.remove(id)
@@ -1202,10 +1227,20 @@ final class ShotStore {
             // other shot's file or leak a migrated RAW.
             let recordURL = target.sidecarDir.appendingPathComponent("shot.json")
             let diskShot = (try? Data(contentsOf: recordURL)).flatMap { try? JSONDecoder().decode(Shot.self, from: $0) }
-            if let shot = diskShot ?? target.shot,
-               let visible = resolveVisibleURL(for: shot, documentsRoot: documentsRoot, fm: fm) {
-                try? fm.removeItem(at: visible)
+            // Only the file at the shot's own path: `shot.json` is rewritten after every move,
+            // so that's where the app put it. A same-named file somewhere else is one the person
+            // moved in the Files app (say, rescued from Recently Deleted into Permanent before
+            // the app noticed): deleting it would destroy the RAW they just chose to keep.
+            if let shot = diskShot ?? target.shot, let rel = shot.storedPath, !rel.isEmpty {
+                let own = documentsRoot.appendingPathComponent(rel)
+                if fm.fileExists(atPath: own.path) {
+                    try? fm.removeItem(at: own)
+                } else if let moved = resolveVisibleURL(for: shot, documentsRoot: documentsRoot, fm: fm) {
+                    Diag.log(.delete, "kept \(moved.deletingLastPathComponent().lastPathComponent)/\(moved.lastPathComponent): "
+                             + "moved in Files since \(shot.id.uuidString.prefix(8)) was deleted")
+                }
             }
+            // A legacy shot's original is inside its sidecar folder.
             try? fm.removeItem(at: target.sidecarDir)
         }
     }

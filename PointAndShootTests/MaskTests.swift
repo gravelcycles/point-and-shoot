@@ -46,6 +46,50 @@ final class MaskTests: XCTestCase {
         XCTAssertEqual(switched.masks, withMasks.masks)
     }
 
+    /// A mask saved without a field a later version adds (here: every field but the kind, the
+    /// name and one slider) still loads, and so does the rest of the recipe. A mask of a kind
+    /// this version doesn't know is left out on its own. The mask array used to bypass the
+    /// tolerant decoding, so one missing mask key reset every slider of the photo.
+    func testMasksMissingKeysOrUnknownKindsNeverLoseTheRecipe() throws {
+        var recipe = EditRecipe()
+        recipe.exposure = 30
+        var sky = EditMask.make(.radial, existing: [])
+        sky.adjustments.exposure = -40
+        recipe.maskList = [sky]
+        var json = try XCTUnwrap(try JSONSerialization.jsonObject(with: JSONEncoder().encode(recipe)) as? [String: Any])
+        json["masks"] = [
+            ["kind": "radial", "name": "Old", "adjustments": ["exposure": -40]],
+            ["kind": "someFutureKind", "name": "New"],
+        ]
+        let decoded = try XCTUnwrap(EditRecipe.decodeSaved(JSONSerialization.data(withJSONObject: json)))
+        XCTAssertEqual(decoded.exposure, 30, "the rest of the recipe survives")
+        XCTAssertEqual(decoded.maskList.count, 1, "the unknown kind is left out alone")
+        let mask = try XCTUnwrap(decoded.maskList.first)
+        XCTAssertEqual(mask.kind, .radial)
+        XCTAssertEqual(mask.adjustments.exposure, -40)
+        XCTAssertEqual(mask.adjustments.shadows, 0)
+        XCTAssertTrue(mask.enabled)
+        XCTAssertNotNil(mask.radial, "a radial mask gets its default shape")
+    }
+
+    /// Model downloads come from a pinned commit and every file is checked against its
+    /// SHA-256 before CoreML compiles it: each file the downloader fetches has a hash.
+    func testEveryModelFileIsPinnedAndHashed() throws {
+        for id in MLModelID.allCases {
+            XCTAssertEqual(id.revision.count, 40, "\(id) pins a full commit id, not a branch")
+            for pkg in id.packageNames {
+                for sub in MLModelID.packageSubpaths {
+                    let hash = try XCTUnwrap(MLModelID.sha256["\(pkg).mlpackage/\(sub)"], "\(pkg)/\(sub) has no hash")
+                    XCTAssertEqual(hash.count, 64)
+                }
+            }
+        }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("sha-\(UUID().uuidString)")
+        try Data("abc".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        XCTAssertEqual(MLModelID.sha256Hex(of: file), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    }
+
     func testDarkeningMaskTriggersFilmHighlightHeadroom() {
         var r = Look.named("phromagraph")!.recipe
         r.rawFilmExposure = 1.6

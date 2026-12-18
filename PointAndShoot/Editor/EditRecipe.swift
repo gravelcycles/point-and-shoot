@@ -590,6 +590,12 @@ struct EditRecipe: Codable, Equatable {
                 }
                 saved["film"] = TolerantJSON.merging(film, over: base)
             }
+            // Masks are an array, which `TolerantJSON.merging` doesn't look inside: fill each
+            // mask's missing keys from its own defaults, so a mask field added later can't
+            // fail the whole recipe (every slider, look and crop of the photo).
+            if let masks = saved["masks"] as? [[String: Any]] {
+                saved["masks"] = EditMask.tolerant(masks)
+            }
             return saved
         }
     }

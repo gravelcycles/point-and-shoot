@@ -233,6 +233,10 @@ final class ToneCurveAndOrderTests: XCTestCase {
         XCTAssertTrue(tabs.contains("blackPoint"))
         XCTAssertTrue(tabs.contains("toneCurve"))
         XCTAssertFalse(tabs.contains("sky"), "Sky moved into the dedicated Mask tool")
+        // …except on a photo edited with the old global Sky sliders: it still renders, so
+        // its sliders stay reachable there (or the only way back would be Reset).
+        let legacy = EditorView.toneSubTabs(isFilm: true, hasRAW: true, hidden: [], legacySky: true)
+        XCTAssertEqual(legacy.last?.id, "sky")
         XCTAssertFalse(tabs.contains("light"), "Light tab was removed")
         XCTAssertFalse(tabs.contains("whitesBlacks"), "Whites/Blacks was removed in favour of Curve")
         XCTAssertFalse(tabs.contains("fade"), "Fade lives in Film")

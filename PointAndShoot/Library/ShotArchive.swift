@@ -52,16 +52,30 @@ enum ShotArchive {
     static func makeZip(_ shots: [Shot], store: ShotStore,
                         progress: @escaping (Int, Int) -> Void = { _, _ in }) async throws -> URL {
         await store.flushIO()
+        // Originals live in the Files app now, where one can be deleted or renamed: leave that
+        // shot out (an archive without its RAW couldn't be imported anyway) rather than fail
+        // the whole batch. Only when none is left is there nothing to archive.
+        var present: [(shot: Shot, original: URL)] = []
+        var missing: URL?
+        for shot in shots {
+            let current = store.shot(shot.id) ?? shot
+            let url = ShotRenderer.originalURL(for: current, in: store.dir(current.id))
+            if FileManager.default.fileExists(atPath: url.path) {
+                present.append((current, url))
+            } else {
+                missing = url
+                Diag.error(.save, "archive: left out \(current.id.uuidString.prefix(8)), its original is gone (\(current.storedPath ?? current.original))")
+            }
+        }
+        if present.isEmpty, let missing {
+            throw CocoaError(.fileReadNoSuchFile, userInfo: [NSFilePathErrorKey: missing.path])
+        }
         var files: [(path: String, source: URL)] = []
         var shotOfFile: [Int] = []      // how many shots are complete once each file is written
-        for (i, shot) in shots.enumerated() {
-            let current = store.shot(shot.id) ?? shot
+        for (i, item) in present.enumerated() {
+            let current = item.shot
             let dir = store.dir(current.id)
-            let originalURL = ShotRenderer.originalURL(for: current, in: dir)
-            guard FileManager.default.fileExists(atPath: originalURL.path) else {
-                throw CocoaError(.fileReadNoSuchFile, userInfo: [NSFilePathErrorKey: originalURL.path])
-            }
-            files.append(("\(current.id.uuidString)/\(current.original)", originalURL))
+            files.append(("\(current.id.uuidString)/\(current.original)", item.original))
             shotOfFile.append(i)
             for name in archivedFiles
             where FileManager.default.fileExists(atPath: dir.appendingPathComponent(name).path) {
@@ -70,7 +84,7 @@ enum ShotArchive {
             }
             if !shotOfFile.isEmpty, shotOfFile.last == i { shotOfFile[shotOfFile.count - 1] = i + 1 }
         }
-        progress(0, shots.count)
+        progress(0, present.count)
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd-HHmm"
@@ -81,18 +95,18 @@ enum ShotArchive {
             try? FileManager.default.removeItem(at: old)
         }
         let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("Point & Shoot RAW \(formatter.string(from: Date())) (\(shots.count)).zip")
+            .appendingPathComponent("Point & Shoot RAW \(formatter.string(from: Date())) (\(present.count)).zip")
         try? FileManager.default.removeItem(at: url)
         let entries = files
         let done = shotOfFile
-        let total = shots.count
+        let total = present.count
         try await Task.detached(priority: .userInitiated) {
             try ZipArchive.write(entries, to: url) { n in
                 let shotsDone = done[n - 1]
                 Task { @MainActor in progress(shotsDone, total) }
             }
         }.value
-        Diag.log(.save, "archived \(shots.count) to a zip")
+        Diag.log(.save, "archived \(present.count) to a zip")
         return url
     }
 
@@ -166,7 +180,9 @@ enum ShotArchive {
                 _ = try await store.add(original: parsed.original, fileExtension: ext.isEmpty ? "dng" : ext,
                                         kind: record.kind, capturePreview: parsed.preview,
                                         recipe: parsed.recipe ?? EditRecipe(), captured: record.captured,
-                                        id: record.id, keep: record.keep,
+                                        id: record.id,
+                                        // Kept in the archive stays kept; otherwise Store New Photos Forever decides.
+                                        keep: record.keep ? true : nil,
                                         stackFrames: record.stackFrames,
                                         group: record.groupID.map { (id: $0, zoom: record.groupZoom ?? 1) },
                                         compareOf: record.compareOf,

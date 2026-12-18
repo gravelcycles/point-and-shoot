@@ -540,6 +540,21 @@ struct EditMask: Codable, Equatable, Hashable, Identifiable {
         enabled && !adjustments.isIdentity
     }
 
+    /// Saved masks made decodable by today's `EditMask`, for `EditRecipe.decodeSaved`: each
+    /// one's missing keys (including inside `adjustments` and its shape) come from a fresh
+    /// mask of its kind. A mask that still can't be read, such as a kind from a newer
+    /// version, is left out on its own instead of failing the whole recipe.
+    static func tolerant(_ saved: [[String: Any]]) -> [[String: Any]] {
+        saved.compactMap { mask in
+            guard let raw = mask["kind"] as? String, let kind = MaskKind(rawValue: raw),
+                  let defaults = TolerantJSON.object(EditMask.make(kind, existing: [])) else { return nil }
+            let merged = TolerantJSON.merging(mask, over: defaults)
+            guard let data = try? JSONSerialization.data(withJSONObject: merged),
+                  (try? JSONDecoder().decode(EditMask.self, from: data)) != nil else { return nil }
+            return merged
+        }
+    }
+
     /// Creates a new mask with sensible defaults and a unique name among `existing`.
     static func make(_ kind: MaskKind, existing: [EditMask],
                      defaultCenter: MaskPoint = MaskPoint(x: 0.5, y: 0.5),
