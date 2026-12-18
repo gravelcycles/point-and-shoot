@@ -238,8 +238,9 @@ final class MLModelManager {
             object: nil,
             queue: .main
         ) { _ in
+            EditPipeline.context.clearCaches()
             MLMaskRuntime.unloadAll(reason: "iOS memory warning")
-            MaskEngine.clearAllCaches()
+            MaskEngine.handleMemoryWarning()
         }
         #endif
     }
@@ -969,6 +970,28 @@ enum DepthAnythingRunner {
 /// releases its source image reference immediately to save RAM, and answers interactive `Tap`,
 /// `Swipe`, and `Box` prompts in ~15–35 ms on device.
 final class SAM2Session: @unchecked Sendable {
+    private struct PromptKey: Hashable {
+        struct Item: Hashable {
+            let x: Int
+            let y: Int
+            let label: Int32
+        }
+        let items: [Item]
+        init(_ prompts: [(point: MaskPoint, label: Int32)]) {
+            self.items = prompts.map {
+                Item(x: Int(($0.point.x * 2000).rounded()),
+                     y: Int(($0.point.y * 2000).rounded()),
+                     label: $0.label)
+            }
+        }
+    }
+
+    private struct DecodedMaskSet {
+        let mw: Int
+        let mh: Int
+        let candidates: [(idx: Int, score: Float, area: Float, logits: [Float])]
+    }
+
     private let lock = NSLock()
     private let encodeLock = NSLock()
     private let predictLock = NSLock()
@@ -977,6 +1000,11 @@ final class SAM2Session: @unchecked Sendable {
     private var encodeFailed = false
     private var encodedScaleW: Float = 1024
     private var encodedScaleH: Float = 1024
+    /// Caches raw 256×256 decoded candidate logits keyed by prompt points+labels so dragging
+    /// Range (`tolerance`) or Tighten/Grow (`expand`) applies the scalar logitBias in <1 ms
+    /// without re-running CoreML PromptEncoder + MaskDecoder (~80 ms/tick) on the main thread.
+    private var decodedCache: [PromptKey: DecodedMaskSet] = [:]
+    private var decodedCacheOrder: [PromptKey] = []
 
     init(sourceImage: CIImage) {
         self.sourceImage = sourceImage
@@ -1089,12 +1117,29 @@ final class SAM2Session: @unchecked Sendable {
                  width: Int, height: Int, allowBlockingEncode: Bool = true,
                  isWarmup: Bool = false) -> [Float]? {
         guard !prompts.isEmpty else { return nil }
+        let promptKey = PromptKey(prompts)
+
+        // Fast path: if these exact prompts were already decoded on this shot, reuse their
+        // 3 candidate logit maps directly (0 ms CoreML!) so dragging Range / Tighten-Grow stays 60 FPS.
+        if !isWarmup {
+            predictLock.lock()
+            let cached = decodedCache[promptKey]
+            predictLock.unlock()
+            if let cached {
+                return Self.materialize(cached, expand: expand, width: width, height: height)
+            }
+        }
+
         if !allowBlockingEncode && !isReady { return nil }
         guard let models = MLMaskRuntime.loadSAM2() else { return nil }
         guard let encOut = ensureEncoded(encoder: models.encoder) else { return nil }
 
         predictLock.lock()
         defer { predictLock.unlock() }
+
+        if !isWarmup, let cached = decodedCache[promptKey] {
+            return Self.materialize(cached, expand: expand, width: width, height: height)
+        }
 
         let start = Date()
         lock.lock()
@@ -1177,29 +1222,17 @@ final class SAM2Session: @unchecked Sendable {
                 candidates.append((m, score, Float(pos) / Float(max(logits.count, 1)), logits))
             }
 
-            let bestScore = candidates.max(by: { $0.score < $1.score })?.idx ?? 0
-            let chosenIdx: Int
-            let clampedExpand = min(max(expand, -1), 1)
-            let confident = candidates.filter { $0.score >= 0.48 }
-            if clampedExpand <= -0.42, let tight = confident.min(by: { $0.area < $1.area }) {
-                chosenIdx = tight.idx
-            } else if clampedExpand >= 0.42, let broad = confident.max(by: { $0.area < $1.area }) {
-                chosenIdx = broad.idx
-            } else {
-                chosenIdx = bestScore
+            let decoded = DecodedMaskSet(mw: mw, mh: mh, candidates: candidates)
+            if !isWarmup {
+                decodedCache[promptKey] = decoded
+                decodedCacheOrder.append(promptKey)
+                if decodedCacheOrder.count > 12 {
+                    let evicted = decodedCacheOrder.removeFirst()
+                    decodedCache.removeValue(forKey: evicted)
+                }
             }
 
-            let logitBias = Float(-clampedExpand) * 1.45
-            let chosenLogits = candidates[chosenIdx].logits
-            var lowRes = [Float](repeating: 0, count: mw * mh)
-            for i in 0..<lowRes.count {
-                let logit = chosenLogits[i] - logitBias
-                // Steeper sigmoid (2.2 vs 1.35) preserves crisp architectural/subject boundaries
-                // instead of smearing a wide grey halo across edges before RGB guided refinement.
-                lowRes[i] = 1.0 / (1.0 + exp(-logit * 2.2))
-            }
-
-            let upsampled = MaskEngine.bilinearUpsample(lowRes, srcW: mw, srcH: mh, dstW: width, dstH: height)
+            let (chosenIdx, upsampled) = Self.materializeWithChoice(decoded, expand: expand, width: width, height: height)
             MLMaskRuntime.markSAMDecoderWarmed()
             MLMaskRuntime.reportRuntimeSuccess(.sam2Tiny)
             let ms = Int(Date().timeIntervalSince(start) * 1000)
@@ -1221,5 +1254,36 @@ final class SAM2Session: @unchecked Sendable {
                                                error: error)
             return nil
         }
+    }
+
+    private static func materialize(_ set: DecodedMaskSet, expand: Double, width: Int, height: Int) -> [Float] {
+        materializeWithChoice(set, expand: expand, width: width, height: height).mask
+    }
+
+    private static func materializeWithChoice(_ set: DecodedMaskSet, expand: Double, width: Int, height: Int) -> (idx: Int, mask: [Float]) {
+        let candidates = set.candidates
+        let bestScore = candidates.max(by: { $0.score < $1.score })?.idx ?? 0
+        let chosenIdx: Int
+        let clampedExpand = min(max(expand, -1), 1)
+        let confident = candidates.filter { $0.score >= 0.48 }
+        if clampedExpand <= -0.42, let tight = confident.min(by: { $0.area < $1.area }) {
+            chosenIdx = tight.idx
+        } else if clampedExpand >= 0.42, let broad = confident.max(by: { $0.area < $1.area }) {
+            chosenIdx = broad.idx
+        } else {
+            chosenIdx = bestScore
+        }
+
+        let logitBias = Float(-clampedExpand) * 1.45
+        let chosenLogits = candidates[chosenIdx].logits
+        let mw = set.mw, mh = set.mh
+        var lowRes = [Float](repeating: 0, count: mw * mh)
+        for i in 0..<lowRes.count {
+            let logit = chosenLogits[i] - logitBias
+            // Steeper sigmoid (2.2 vs 1.35) preserves crisp architectural/subject boundaries
+            // instead of smearing a wide grey halo across edges before RGB guided refinement.
+            lowRes[i] = 1.0 / (1.0 + exp(-logit * 2.2))
+        }
+        return (chosenIdx, MaskEngine.bilinearUpsample(lowRes, srcW: mw, srcH: mh, dstW: width, dstH: height))
     }
 }

@@ -485,17 +485,30 @@ final class EditSession {
         isLoadingMaskAssets = true
         let shot = self.shot
         let dir = self.dir
+        let shotID = shot.id.uuidString
         let fallbackSource = previewBase.map { CIImageBox(image: $0) }
         maskAssetsTask = Task {
+            // Seed lightweight guide assets off the main thread immediately (~15 ms) if none are
+            // loaded yet so slider moves never fall back to synchronous main-thread rendering while
+            // Vision + Depth Anything V2 (~2–3 s) run in the background.
+            if self.maskAssets == nil, let src = fallbackSource {
+                let quick: MaskEngine.Assets? = await withCheckedContinuation { cont in
+                    MaskEngine.assetQueue.async {
+                        cont.resume(returning: MaskEngine.quickAssets(from: src.image, cacheID: shotID))
+                    }
+                }
+                guard !Task.isCancelled, self.maskAssetsGeneration == gen else { return }
+                if let quick, self.maskAssets == nil {
+                    self.maskAssets = quick
+                    self.previewGraphCache = nil
+                    self.overlayRevision &+= 1
+                }
+            }
             let assets: MaskEngine.Assets?
             if let full = await MaskEngine.loadAssetsAsync(for: shot, in: dir) {
                 assets = full
             } else {
-                assets = await withCheckedContinuation { cont in
-                    MaskEngine.assetQueue.async {
-                        cont.resume(returning: fallbackSource.flatMap { MaskEngine.quickAssets(from: $0.image) })
-                    }
-                }
+                assets = self.maskAssets
             }
             guard !Task.isCancelled, self.maskAssetsGeneration == gen else { return }
             isLoadingMaskAssets = false
@@ -553,6 +566,8 @@ final class EditSession {
         samPrewarmTask = nil
         isPreparingSAM = false
         MLMaskRuntime.unloadAll(reason: "editor closed")
+        MaskEngine.clearMaskImages()
+        EditPipeline.context.clearCaches()
     }
 
     /// Aspect (w/h) of the upright, uncropped develop (`base`) frame.

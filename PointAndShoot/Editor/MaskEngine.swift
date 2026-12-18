@@ -29,7 +29,7 @@ enum MaskEngine {
     ])
     /// Caps the bilateral guide resolution for `CIEdgePreserveUpsampleFilter` so zoomed-in 12–48 MP
     /// frames stay fast (~12 ms) and low-RAM (~16 MB) instead of allocating multi-hundred-MB pyramids.
-    static let maxEdgePreserveGuideSide: CGFloat = 1280
+    static let maxEdgePreserveGuideSide: CGFloat = 896
     /// Color-similarity sigma (in 0…1 sRGB Euclidean distance) for Edge-Aware Brush auto-mask.
     static let edgeAwareColorSigma: Float = 0.16
     /// Guided filter radius (per mille of long side) for snapping edge-aware brush strokes.
@@ -1922,22 +1922,47 @@ enum MaskEngine {
     /// or box #7 computes ONLY the new op instead of re-solving all prior ops (~15 ms vs 500 ms).
     private static let opCache: NSCache<NSString, OpFieldBox> = {
         let c = NSCache<NSString, OpFieldBox>()
-        c.countLimit = 64
+        c.countLimit = 32
         return c
     }()
 
+    /// Caches baked `.L8` GPU edge-preserved masks (≤ 896 px, ~0.6 MB each) keyed by mask shape +
+    /// geometry so dragging Exposure / Curve / Color / Detail sliders never re-runs
+    /// `CIEdgePreserveUpsampleFilter` bilateral pyramids on Metal every frame (~18 ms vs 190 ms!).
+    private static let framedMaskCache: NSCache<NSString, MaskImageBox> = {
+        let c = NSCache<NSString, MaskImageBox>()
+        c.countLimit = 16
+        return c
+    }()
+
+    /// Serializes `assets(for:in:options:)` so concurrent Editor + Save BakeQueue callers share
+    /// the cached `Assets` instead of running Vision + Depth AI + SAM 2 twice in parallel.
+    private static let assetBuildLock = NSLock()
+
     static func clearMaskImages() {
         imageCache.removeAllObjects()
+        framedMaskCache.removeAllObjects()
         opCache.removeAllObjects()
         engineLogLock.lock()
         lastSelectionEngine.removeAll()
         engineLogLock.unlock()
     }
 
+    /// Frees rebuildable GPU masks and other-shot assets on iOS memory warnings while preserving
+    /// tiny in-session `opCache` / `imageCache` entries so an active editor never stalls in a
+    /// repeated Classic Geodesic re-solve loop.
+    static func handleMemoryWarning() {
+        framedMaskCache.removeAllObjects()
+        assetCache.removeAllObjects()
+        quickAssetCache.removeAllObjects()
+    }
+
     static func clearAllCaches() {
         imageCache.removeAllObjects()
+        framedMaskCache.removeAllObjects()
         opCache.removeAllObjects()
         assetCache.removeAllObjects()
+        quickAssetCache.removeAllObjects()
         engineLogLock.lock()
         lastSelectionEngine.removeAll()
         engineLogLock.unlock()
@@ -2037,19 +2062,83 @@ enum MaskEngine {
 
     // MARK: - Core Image Rendering (Pre-Film Scene Light & Post-Tone)
 
+    /// Returns a framed mask in `guide.extent`, baking and caching the GPU `CIEdgePreserveUpsampleFilter`
+    /// result into a compact `.L8` bitmap (~0.6 MB at ≤ 896 px) once per mask shape + geometry so
+    /// every Pre-Film, Post-Tone, Overlay, and slider-drag frame reuses it in 0 ms.
+    static func cachedFramedMask(for mask: EditMask, assets: Assets, guide: CIImage, cacheID: String,
+                                 base: CGRect, recipe: EditRecipe, applyCrop: Bool,
+                                 liveStroke: MaskStroke? = nil, liveRegion: MaskRegionTap? = nil,
+                                 edgePreserve: Bool,
+                                 options: MaskEngineOptions = .load()) -> CIImage {
+        let e = guide.extent
+        let rawMask = maskImage(for: mask, assets: assets, cacheID: cacheID,
+                                liveStroke: liveStroke, liveRegion: liveRegion, options: options)
+        let wantsEdge = edgePreserve && !mask.kind.hasCanvasHandles && liveStroke == nil && liveRegion == nil
+        guard wantsEdge, e.width > 1, e.height > 1, !e.isInfinite else {
+            return PeopleMask.framed(rawMask, base: base, recipe: recipe, applyCrop: applyCrop).cropped(to: e)
+        }
+        guard !cacheID.isEmpty else {
+            return framedMask(rawMask, guide: guide, base: base, recipe: recipe, applyCrop: applyCrop, edgePreserve: true)
+        }
+
+        let longE = max(e.width, e.height)
+        let capScale = longE > maxEdgePreserveGuideSide ? (maxEdgePreserveGuideSide / longE) : 1.0
+        let targetW = max(2, Int((e.width * capScale).rounded()))
+        let targetH = max(2, Int((e.height * capScale).rounded()))
+
+        let samReady = (assets.sam2?.isReady == true) ? 1 : 0
+        let cropTag = applyCrop ? "\(Int((recipe.crop.minX * 1000).rounded())),\(Int((recipe.crop.minY * 1000).rounded())),\(Int((recipe.crop.width * 1000).rounded())),\(Int((recipe.crop.height * 1000).rounded()))" : "full"
+        let geomTag = "\(recipe.quarterTurns)|\(recipe.flipped ? 1 : 0)|\(Int((recipe.straighten * 10).rounded()))|\(cropTag)|\(targetW)x\(targetH)"
+        let optTag = "\(options.selectBackend.rawValue)|\(options.samEnabled ? 1 : 0)|\(options.visionInstances ? 1 : 0)|\(MLModelStorage.isInstalled(.sam2Tiny) ? 1 : 0)|\(samReady)"
+        let key = "fm|\(cacheID)|\(assets.hasSemantic ? 1 : 0)|\(optTag)|\(mask.shapeKey.hashValue)|\(geomTag)" as NSString
+
+        func fitCached(_ smallL8: CIImage) -> CIImage {
+            let sw = smallL8.extent.width, sh = smallL8.extent.height
+            guard sw > 0, sh > 0 else { return smallL8 }
+            return smallL8.clampedToExtent()
+                .transformed(by: CGAffineTransform(scaleX: e.width / sw, y: e.height / sh))
+                .transformed(by: CGAffineTransform(translationX: e.minX, y: e.minY))
+                .cropped(to: e)
+        }
+
+        if let hit = framedMaskCache.object(forKey: key) {
+            return fitCached(hit.image)
+        }
+
+        let upsampled = framedMask(rawMask, guide: guide, base: base, recipe: recipe,
+                                   applyCrop: applyCrop, edgePreserve: true)
+        let bakeBounds = CGRect(x: 0, y: 0, width: targetW, height: targetH)
+        let scaledToBake = upsampled
+            .transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY))
+            .transformed(by: CGAffineTransform(scaleX: CGFloat(targetW) / e.width, y: CGFloat(targetH) / e.height))
+            .cropped(to: bakeBounds)
+        var rgba = [UInt8](repeating: 0, count: targetW * targetH * 4)
+        assetContext.render(scaledToBake, toBitmap: &rgba, rowBytes: targetW * 4,
+                            bounds: bakeBounds, format: .RGBA8, colorSpace: nil)
+        var l8 = [UInt8](repeating: 0, count: targetW * targetH)
+        for i in 0..<(targetW * targetH) { l8[i] = rgba[4 * i] }
+        let baked = CIImage(bitmapData: Data(l8), bytesPerRow: targetW,
+                            size: CGSize(width: targetW, height: targetH), format: .L8, colorSpace: nil)
+            .samplingLinear()
+        framedMaskCache.setObject(MaskImageBox(baked), forKey: key)
+        return fitCached(baked)
+    }
+
     /// Applies local Exposure, Highlights, Shadows and Warmth/Tint in linear scene light
     /// *before* `FilmPipeline.apply`. Positive lifts use `PeopleMask.weight` shadow-taper so
     /// blacks stay deep and never wash out grey.
     static func applyPreFilm(_ image: CIImage, masks: [EditMask], assets: Assets, cacheID: String,
                              base: CGRect, recipe: EditRecipe, applyCrop: Bool,
+                             guide: CIImage? = nil,
                              edgePreserve: Bool = MaskEngineOptions.load().gpuEdgeUpsample) -> CIImage {
         var out = image
         let e = image.extent
+        let maskGuide = guide ?? image
         for mask in masks where mask.isActive && mask.adjustments.hasPreFilmChanges {
             let a = mask.adjustments
-            let rawMask = maskImage(for: mask, assets: assets, cacheID: cacheID)
-            let framed = framedMask(rawMask, guide: image, base: base, recipe: recipe,
-                                    applyCrop: applyCrop, edgePreserve: edgePreserve && !mask.kind.hasCanvasHandles)
+            let framed = cachedFramedMask(for: mask, assets: assets, guide: maskGuide, cacheID: cacheID,
+                                          base: base, recipe: recipe, applyCrop: applyCrop,
+                                          edgePreserve: edgePreserve)
 
             // 1. Local Warmth / Tint in linear scene light (proportional RGB white-balance shift).
             if a.warmth != 0 || a.tint != 0 {
@@ -2120,15 +2209,17 @@ enum MaskEngine {
     static func applyPostTone(_ image: CIImage, masks: [EditMask], assets: Assets, cacheID: String,
                               base: CGRect, recipe: EditRecipe, applyCrop: Bool,
                               isFilm: Bool, unit: CGFloat,
+                              guide: CIImage? = nil,
                               edgePreserve: Bool = MaskEngineOptions.load().gpuEdgeUpsample) -> CIImage {
         var out = image
         let e = image.extent
+        let maskGuide = guide ?? image
         for mask in masks where mask.isActive {
             let a = mask.adjustments
             if isFilm && !a.hasPostFilmChanges { continue }
-            let rawMask = maskImage(for: mask, assets: assets, cacheID: cacheID)
-            let framed = framedMask(rawMask, guide: image, base: base, recipe: recipe,
-                                    applyCrop: applyCrop, edgePreserve: edgePreserve && !mask.kind.hasCanvasHandles)
+            let framed = cachedFramedMask(for: mask, assets: assets, guide: maskGuide, cacheID: cacheID,
+                                          base: base, recipe: recipe, applyCrop: applyCrop,
+                                          edgePreserve: edgePreserve)
 
             var adjusted = out
             if !isFilm {
@@ -2222,15 +2313,14 @@ enum MaskEngine {
                              base: CGRect, recipe: EditRecipe, applyCrop: Bool,
                              liveStroke: MaskStroke? = nil, liveRegion: MaskRegionTap? = nil,
                              opacity: Double = 0.48,
+                             guide: CIImage? = nil,
                              edgePreserve: Bool = MaskEngineOptions.load().gpuEdgeUpsample) -> CIImage {
         let e = image.extent
-        let rawMask = maskImage(for: mask, assets: assets, cacheID: cacheID,
-                                liveStroke: liveStroke, liveRegion: liveRegion)
-        // Keep GPU edge-preserve upsampling active on zoomed-in overlays too (`framedMask` already
-        // caps its internal bilateral guide to 1280 px so RAM stays low while edges stay razor-sharp).
-        let useEdge = edgePreserve && liveStroke == nil && !mask.kind.hasCanvasHandles
-        let framed = framedMask(rawMask, guide: image, base: base, recipe: recipe,
-                                applyCrop: applyCrop, edgePreserve: useEdge)
+        let maskGuide = guide ?? image
+        let framed = cachedFramedMask(for: mask, assets: assets, guide: maskGuide, cacheID: cacheID,
+                                      base: base, recipe: recipe, applyCrop: applyCrop,
+                                      liveStroke: liveStroke, liveRegion: liveRegion,
+                                      edgePreserve: edgePreserve)
         let alpha = CGFloat(min(max(opacity, 0), 1))
         let scaledMask = framed.applyingFilter("CIColorMatrix", parameters: [
             "inputRVector": CIVector(x: alpha, y: 0, z: 0, w: 0),
@@ -2339,16 +2429,27 @@ enum MaskEngine {
         return c
     }()
 
-    /// Builds lightweight guide + colour-based sky assets directly from a `CIImage` (fast,
-    /// ~15 ms; used in unit tests and as an immediate fallback before Vision finishes).
-    static func quickAssets(from image: CIImage) -> Assets? {
+    private static let quickAssetCache: NSCache<NSString, Assets> = {
+        let c = NSCache<NSString, Assets>()
+        c.countLimit = 2
+        return c
+    }()
+
+    /// Builds (and caches per `cacheID`) lightweight guide + colour-based sky assets directly
+    /// from a `CIImage` (~15 ms once; prevents main-thread re-rendering on every slider tick
+    /// while full Vision + Depth assets finish loading in the background).
+    static func quickAssets(from image: CIImage, cacheID: String = "") -> Assets? {
         let e = image.extent
         guard e.width > 1, e.height > 1, !e.isInfinite else { return nil }
+        let key: NSString? = cacheID.isEmpty ? nil : "\(cacheID)|\(Int(e.width))x\(Int(e.height))" as NSString
+        if let key, let hit = quickAssetCache.object(forKey: key) { return hit }
         let size = PeopleMask.mapSize(width: Double(e.width), height: Double(e.height))
         guard let (rgb, luma) = renderGuide(of: image, width: size.width, height: size.height) else { return nil }
         let sky = renderSkyFallback(of: image, width: size.width, height: size.height)
-        return Assets(width: size.width, height: size.height, guideLuma: luma, guideRGB: rgb,
-                      appleSky: nil, skyFallback: sky, people: nil, subject: nil, hasSemantic: false)
+        let built = Assets(width: size.width, height: size.height, guideLuma: luma, guideRGB: rgb,
+                           appleSky: nil, skyFallback: sky, people: nil, subject: nil, hasSemantic: false)
+        if let key { quickAssetCache.setObject(built, forKey: key) }
+        return built
     }
 
     /// Full semantic + depth + ML assets directly from an upright `CIImage` (and optional raw/HEIF
@@ -2546,12 +2647,16 @@ enum MaskEngine {
     }
 
     /// Full semantic + depth + ML + edge-guide assets for a shot, cached in memory per shot.
-    /// Blocking: call off main.
+    /// Serialized so concurrent Editor + Save BakeQueue callers share one build. Blocking: call off main.
     static func assets(for shot: Shot, in dir: URL, options: MaskEngineOptions = .load()) -> Assets? {
         let original = ShotRenderer.originalURL(for: shot, in: dir)
         let stamp = AppleToneMap.fileStamp(original)
         let mlKey = "\(options.depthMLEnabled && MLModelStorage.isInstalled(.depthAnythingV2) ? 1 : 0)|\(options.visionInstances ? 1 : 0)"
         let key = "\(shot.id.uuidString)|\(stamp.size)|\(stamp.date)|\(mlKey)" as NSString
+        if let hit = assetCache.object(forKey: key) { return hit }
+
+        assetBuildLock.lock()
+        defer { assetBuildLock.unlock() }
         if let hit = assetCache.object(forKey: key) { return hit }
 
         let name = String(shot.id.uuidString.prefix(8))

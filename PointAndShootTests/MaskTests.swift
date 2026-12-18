@@ -671,5 +671,26 @@ final class MaskTests: XCTestCase {
 
         fgMask.foregroundRangeValue = 50
         XCTAssertNil(fgMask.foregroundRange, "setting foregroundRangeValue back to 50 resets to nil (Auto)")
+
+        // 5. cachedFramedMask bakes & reuses GPU edge-preserved masks across Pre-Film/Post-Tone/Overlay,
+        //    and handleMemoryWarning preserves opCache without breaking rasterization.
+        let guide = CIImage(color: CIColor(red: 0.5, green: 0.5, blue: 0.5)).cropped(to: CGRect(x: 0, y: 0, width: 320, height: 320))
+        let fm1 = MaskEngine.cachedFramedMask(for: fgMask, assets: bimodalAssets, guide: guide,
+                                              cacheID: "test-shot", base: guide.extent,
+                                              recipe: EditRecipe(), applyCrop: false, edgePreserve: true)
+        let fm2 = MaskEngine.cachedFramedMask(for: fgMask, assets: bimodalAssets, guide: guide,
+                                              cacheID: "test-shot", base: guide.extent,
+                                              recipe: EditRecipe(), applyCrop: false, edgePreserve: true)
+        XCTAssertEqual(fm1.extent, guide.extent)
+        XCTAssertEqual(fm2.extent, guide.extent)
+        XCTAssertGreaterThan(sampleLuma(fm2, at: 160, y: 30), 0.85, "cached framed mask preserves near bottom foreground")
+        XCTAssertLessThan(sampleLuma(fm2, at: 160, y: 290), 0.15, "cached framed mask excludes top sky")
+        MaskEngine.handleMemoryWarning()
+        XCTAssertEqual(MaskEngine.foregroundChannel(assets: bimodalAssets, range: 50, options: noSAM), autoFG)
+
+        // 6. quickAssets(from:cacheID:) caches per shot+size so slider moves never re-render 512 px guide on main.
+        let qa1 = try XCTUnwrap(MaskEngine.quickAssets(from: guide, cacheID: "quick-test"))
+        let qa2 = try XCTUnwrap(MaskEngine.quickAssets(from: guide, cacheID: "quick-test"))
+        XCTAssertEqual(qa1.id, qa2.id, "quickAssets must return cached instance for identical cacheID + size")
     }
 }

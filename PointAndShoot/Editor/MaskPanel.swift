@@ -150,11 +150,22 @@ struct MaskPanel: View {
 
     // MARK: - 2. Mask Lighting, Curve, Color & Detail Panel
 
+    private func deleteMask(id: UUID) {
+        guard let i = masks.firstIndex(where: { $0.id == id }) else { return }
+        Haptics.impact(.medium)
+        onBeginEdit()
+        var next = masks
+        next.remove(at: i)
+        masks = next
+        selectedMaskID = next.indices.contains(i) ? next[i].id : next.last?.id
+    }
+
     private func adjustPanel(index idx: Int) -> some View {
         let mask = masks[idx]
-        return VStack(alignment: .leading, spacing: 8) {
-            // Row 1: Mask pills + Refine + More + Info
-            HStack(spacing: 0) {
+        let maskID = mask.id
+        return VStack(alignment: .leading, spacing: 6) {
+            // Row 1: Mask pills + Refine + More + 1-tap Delete
+            HStack(spacing: 2) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         ForEach(Array(masks.enumerated()), id: \.element.id) { i, item in
@@ -179,8 +190,48 @@ struct MaskPanel: View {
                                                      lineWidth: selected ? 1.5 : 1.25)
                                 )
                                 .opacity(item.enabled ? 1 : 0.6)
+                                .frame(minHeight: 36)
+                                .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .contextMenu {
+                                Button {
+                                    Haptics.selectionChanged()
+                                    guard let k = masks.firstIndex(where: { $0.id == item.id }) else { return }
+                                    onBeginEdit()
+                                    masks[k].inverted.toggle()
+                                    onSelectMask(item.id)
+                                } label: {
+                                    Label(item.inverted ? "Un-invert Mask" : "Invert Mask",
+                                          systemImage: "circle.lefthalf.filled")
+                                }
+                                Button {
+                                    Haptics.selectionChanged()
+                                    guard let k = masks.firstIndex(where: { $0.id == item.id }) else { return }
+                                    onBeginEdit()
+                                    masks[k].enabled.toggle()
+                                } label: {
+                                    Label(item.enabled ? "Hide Mask Effect" : "Show Mask Effect",
+                                          systemImage: item.enabled ? "eye.slash" : "eye")
+                                }
+                                Button {
+                                    Haptics.selectionChanged()
+                                    onBeginEdit()
+                                    var copy = item
+                                    copy.id = UUID()
+                                    copy.name = "\(item.name) Copy"
+                                    masks.append(copy)
+                                    onSelectMask(copy.id)
+                                } label: {
+                                    Label("Duplicate Mask", systemImage: "plus.square.on.square")
+                                }
+                                Divider()
+                                Button(role: .destructive) {
+                                    deleteMask(id: item.id)
+                                } label: {
+                                    Label("Delete Mask", systemImage: "trash")
+                                }
+                            }
                             .accessibilityIdentifier("editor.mask.pill.\(i)")
                         }
 
@@ -195,16 +246,18 @@ struct MaskPanel: View {
                                 .padding(.horizontal, 10).padding(.vertical, 6)
                                 .background(Color.white.opacity(0.08), in: Capsule())
                                 .overlay(Capsule().stroke(Color.white.opacity(0.18), lineWidth: 0.75))
+                                .frame(minHeight: 36)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Add mask")
                         .accessibilityIdentifier("editor.mask.add")
                     }
                     .padding(.leading, 16)
-                    .padding(.trailing, 6)
+                    .padding(.trailing, 4)
                 }
 
-                // Refine (Depth Range, Smart tap/swipe + Edge-aware Brush + Feather)
+                // Refine (Depth Range, Foreground Range, Smart tap/swipe + Edge-aware Brush + Feather)
                 Button {
                     selectionTick += 1
                     depthShowTools = false
@@ -221,30 +274,32 @@ struct MaskPanel: View {
                         Text(mask.kind == .depth ? "Depth" : "Refine")
                             .font(.system(size: 11, weight: .semibold))
                     }
-                    .padding(.horizontal, 9).padding(.vertical, 6)
+                    .padding(.horizontal, 9).padding(.vertical, 7)
                     .foregroundStyle(mask.hasRefinements ? Color.tan : Color.white.opacity(0.9))
                     .background(mask.hasRefinements ? Color.tan.opacity(0.16) : Color.white.opacity(0.12), in: Capsule())
-                    .frame(minHeight: 36)
+                    .frame(minHeight: 44)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(PressScaleStyle(scale: 0.95))
                 .accessibilityIdentifier("editor.mask.refine")
 
-                // Mask actions menu
+                // Mask actions menu (44 pt tap target with visible circular pill)
                 Menu {
                     Button {
                         Haptics.selectionChanged()
+                        guard let k = masks.firstIndex(where: { $0.id == maskID }) else { return }
                         onBeginEdit()
-                        masks[idx].inverted.toggle()
-                        onSelectMask(mask.id)
+                        masks[k].inverted.toggle()
+                        onSelectMask(maskID)
                     } label: {
                         Label(mask.inverted ? "Un-invert Mask" : "Invert Mask",
                               systemImage: "circle.lefthalf.filled")
                     }
                     Button {
                         Haptics.selectionChanged()
+                        guard let k = masks.firstIndex(where: { $0.id == maskID }) else { return }
                         onBeginEdit()
-                        masks[idx].enabled.toggle()
+                        masks[k].enabled.toggle()
                     } label: {
                         Label(mask.enabled ? "Hide Mask Effect" : "Show Mask Effect",
                               systemImage: mask.enabled ? "eye.slash" : "eye")
@@ -263,8 +318,9 @@ struct MaskPanel: View {
                     if !mask.adjustments.isIdentity {
                         Button {
                             Haptics.impact(.medium)
+                            guard let k = masks.firstIndex(where: { $0.id == maskID }) else { return }
                             onBeginEdit()
-                            masks[idx].adjustments = MaskAdjustments()
+                            masks[k].adjustments = MaskAdjustments()
                         } label: {
                             Label("Reset Lighting", systemImage: "arrow.counterclockwise")
                         }
@@ -275,39 +331,46 @@ struct MaskPanel: View {
                     } label: {
                         Label("Mask Engines & ML…", systemImage: "cpu")
                     }
+                    Button {
+                        Haptics.selectionChanged()
+                        onShowHelp()
+                    } label: {
+                        Label("About Masks…", systemImage: "info.circle")
+                    }
                     Divider()
                     Button(role: .destructive) {
-                        Haptics.impact(.medium)
-                        onBeginEdit()
-                        masks.remove(at: idx)
-                        selectedMaskID = masks.indices.contains(idx) ? masks[idx].id : masks.last?.id
+                        deleteMask(id: maskID)
                     } label: {
                         Label("Delete Mask", systemImage: "trash")
                     }
                 } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .font(.system(size: 17, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.8))
-                        .frame(width: 34, height: 34)
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.88))
+                        .frame(width: 32, height: 32)
+                        .background(Color.white.opacity(0.12), in: Circle())
+                        .frame(width: 40, height: 44)
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("Mask options")
                 .accessibilityIdentifier("editor.mask.more")
 
+                // Direct 1-tap Delete button (Undo restores immediately)
                 Button {
-                    Haptics.selectionChanged()
-                    onShowHelp()
+                    deleteMask(id: maskID)
                 } label: {
-                    Image(systemName: "info.circle")
-                        .font(.system(size: 17, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.75))
-                        .frame(width: 34, height: 34)
+                    Image(systemName: "trash")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.82))
+                        .frame(width: 32, height: 32)
+                        .background(Color.white.opacity(0.10), in: Circle())
+                        .frame(width: 40, height: 44)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(PressScaleStyle())
+                .buttonStyle(PressScaleStyle(scale: 0.92))
                 .padding(.trailing, 8)
-                .accessibilityIdentifier("editor.info")
-                .accessibilityLabel("About masks")
+                .accessibilityLabel("Delete mask")
+                .accessibilityIdentifier("editor.mask.delete")
             }
 
             // Row 2: Light / Curve / Color / Detail switch (spacious SwiftUI capsule buttons)
@@ -396,7 +459,7 @@ struct MaskPanel: View {
 
             Spacer(minLength: 0)
         }
-        .padding(.top, 6)
+        .padding(.top, 4)
     }
 
     private func isGroupEdited(_ group: MaskAdjustmentGroup, in a: MaskAdjustments) -> Bool {

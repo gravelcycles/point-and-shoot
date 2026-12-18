@@ -334,12 +334,19 @@ final class LibraryFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["editor.mask.refine.clear"].waitForExistence(timeout: 3), "Painting a brush stroke didn't add strokes")
         app.buttons["editor.mask.refine.done"].tap()
 
-        // Add a second mask (Sky).
+        // Add a second mask (Sky), then verify 1-tap Delete removes it and Undo restores it.
         app.buttons["editor.mask.add"].tap()
         let skyBtn = app.buttons["editor.mask.add.sky"]
         XCTAssertTrue(skyBtn.waitForExistence(timeout: 3))
         skyBtn.tap()
         XCTAssertTrue(app.buttons["editor.mask.pill.1"].waitForExistence(timeout: 3), "Second mask pill didn't appear")
+
+        let deleteBtn = app.buttons["editor.mask.delete"]
+        XCTAssertTrue(deleteBtn.waitForExistence(timeout: 2), "1-tap mask Delete button missing")
+        deleteBtn.tap()
+        XCTAssertFalse(app.buttons["editor.mask.pill.1"].waitForExistence(timeout: 1.5), "1-tap Delete didn't remove second mask")
+        app.buttons["editor.undo"].tap()
+        XCTAssertTrue(app.buttons["editor.mask.pill.1"].waitForExistence(timeout: 2), "Undo didn't restore deleted mask")
 
         save.tap()
         XCTAssertTrue(app.buttons["viewer.edit"].waitForExistence(timeout: 6), "✓ didn't close the editor")

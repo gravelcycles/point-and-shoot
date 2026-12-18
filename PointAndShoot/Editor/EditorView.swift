@@ -334,8 +334,8 @@ struct EditorView: View {
         if isCurveTab { return 266 }
         if tool == .mask {
             if session.recipe.maskList.isEmpty || showingMaskCreator { return 190 }
-            if isRefiningMask || maskGroup == .light || maskGroup == .curve { return 302 }
-            return 264
+            if isRefiningMask || maskGroup == .light || maskGroup == .curve { return 308 }
+            return 270
         }
         guard tool != .looks && tool != .crop else { return 190 }
         let count = currentSubTab?.controls.count ?? 0
