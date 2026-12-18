@@ -21,6 +21,13 @@ enum LensZoom {
         return (ratio * 10).rounded() / 10
     }
 
+    /// Tapping the chosen lens chip goes back to that lens's own zoom when a pinch moved
+    /// it (1.5× on the 1× lens → 1×, 2.5 on the 2 → 2), like the Camera app. At the lens's
+    /// own zoom already, the tap does nothing.
+    static func tapResets(zoomFactor: CGFloat, lensZoom: CGFloat) -> Bool {
+        abs(zoomFactor - lensZoom) > 0.01
+    }
+
     /// "0.5", "1", "2.5", "1.4": no trailing zeros, one decimal at most.
     static func label(_ zoom: CGFloat) -> String {
         let tenths = (zoom * 10).rounded() / 10

@@ -22,6 +22,17 @@ final class LensZoomTests: XCTestCase {
         XCTAssertEqual(LensZoom.relative(focalLength: 26, mainFocalLength: 0), 1, "no main lens: 1")
     }
 
+    /// The owner: "when I'm zoomed into like 1.5, I want to be able to tap the 1.5 to go back
+    /// to the 1x". The chip's device zoom is `lens.zoom` (1 on a physical lens, 2 on the
+    /// main lens's 2× crop).
+    func testTappingTheChosenChipResetsAPinch() {
+        XCTAssertTrue(LensZoom.tapResets(zoomFactor: 1.5, lensZoom: 1))
+        XCTAssertTrue(LensZoom.tapResets(zoomFactor: 2.5, lensZoom: 2))
+        XCTAssertTrue(LensZoom.tapResets(zoomFactor: 1.04, lensZoom: 1))
+        XCTAssertFalse(LensZoom.tapResets(zoomFactor: 1, lensZoom: 1), "already at the lens's zoom")
+        XCTAssertFalse(LensZoom.tapResets(zoomFactor: 2.005, lensZoom: 2))
+    }
+
     func testLabels() {
         XCTAssertEqual(LensZoom.label(0.5), "0.5")
         XCTAssertEqual(LensZoom.label(1), "1")

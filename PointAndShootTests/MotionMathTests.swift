@@ -4,11 +4,35 @@ import XCTest
 /// The held orientation from gravity (`MotionManager.step`).
 final class MotionMathTests: XCTestCase {
     private func settle(_ s: MotionManager.State, at degrees: Double, samples: Int = 40) -> MotionManager.State {
-        // Gravity in the screen plane for the phone rotated `degrees` (counter-clockwise).
+        // Gravity in Core Motion's device frame (x toward the right edge, y toward the top)
+        // for the phone turned `degrees` counter-clockwise: the right edge rises, so gravity
+        // runs along −x.
         let a = degrees * .pi / 180
         var out = s
-        for _ in 0..<samples { out = MotionManager.step(out, gravity: (x: sin(a), y: -cos(a), z: 0)) }
+        for _ in 0..<samples { out = MotionManager.step(out, gravity: (x: -sin(a), y: -cos(a), z: 0)) }
         return out
+    }
+
+    /// The real sensor, not the helper above: turned counter-clockwise (top to the left),
+    /// Core Motion reads gravity x ≈ −1. The bucket must be +90, so `rotationEffect(+90°)`
+    /// turns icons clockwise on screen and they read upright, and the back camera's photo
+    /// rotation is 0° (AVFoundation's landscape with the top to the left). The sign was
+    /// flipped before, and the zoom chips' numbers read upside down in landscape.
+    func testTopToTheLeftIsPlus90() {
+        var s = MotionManager.State(angle: 0, bucket: 0, isFlat: false)
+        for _ in 0..<40 { s = MotionManager.step(s, gravity: (x: -1, y: 0, z: 0)) }
+        XCTAssertEqual(s.bucket, 90)
+        XCTAssertEqual(CameraController.captureRotation(coordinator: nil, held: s.bucket, front: false), 0)
+        for _ in 0..<40 { s = MotionManager.step(s, gravity: (x: 1, y: 0, z: 0)) }
+        XCTAssertEqual(s.bucket, -90)
+        XCTAssertEqual(CameraController.captureRotation(coordinator: nil, held: s.bucket, front: false), 180)
+        // Upright portrait: gravity along −y.
+        for _ in 0..<40 { s = MotionManager.step(s, gravity: (x: 0, y: -1, z: 0)) }
+        XCTAssertEqual(s.bucket, 0)
+        // A small tilt counter-clockwise is a positive angle, so the level's horizon line
+        // (`rotationEffect(angle)`) turns clockwise on screen and stays level with the world.
+        for _ in 0..<40 { s = MotionManager.step(s, gravity: (x: -sin(0.1), y: -cos(0.1), z: 0)) }
+        XCTAssertEqual(s.angle, 0.1, accuracy: 0.01)
     }
 
     func testRotatingThroughTheOrientations() {
