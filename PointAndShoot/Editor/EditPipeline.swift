@@ -25,9 +25,12 @@ struct RAWDefaults {
 enum EditPipeline {
     static let device: MTLDevice = MTLCreateSystemDefaultDevice()!
     static let queue: MTLCommandQueue = device.makeCommandQueue()!
+    /// Keeps `cacheIntermediates: true` (default) so `CIRAWFilter`'s DNG demosaic stays cached
+    /// across slider moves (~16 ms vs ~145 ms per frame). Heavy `CIEdgePreserveUpsampleFilter`
+    /// pyramids run on `MaskEngine.assetContext` (`cacheIntermediates: false`), and caches are
+    /// explicitly purged on zoom-out, memory warnings, and editor close.
     static let context = CIContext(mtlCommandQueue: queue, options: [
         .workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!,
-        .cacheIntermediates: false,
         .name: "editor",
     ])
     static let displayColorSpace = CGColorSpace(name: CGColorSpace.displayP3)!

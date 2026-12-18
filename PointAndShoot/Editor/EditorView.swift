@@ -168,6 +168,7 @@ struct EditorView: View {
     @State private var showMaskEngineSheet = false
     @State private var depthShowTools = false
     @State private var maskEngineOptions = MaskEngineOptions.load()
+    @State private var actionNotice: (id: UUID, message: String)? = nil
     /// The named set of looks the Looks tool shows (`LookSet` id, "all" = every look).
     @AppStorage("editor.lookSet") private var lookSet = "all"
     /// Optional live histogram overlay on the editor canvas (with shadow/highlight clipping triangles).
@@ -471,6 +472,13 @@ struct EditorView: View {
             try? await Task.sleep(for: .seconds(6))
             if !Task.isCancelled { MLModelManager.shared.dismissNotice() }
         }
+        .task(id: actionNotice?.id) {
+            guard actionNotice != nil else { return }
+            try? await Task.sleep(for: .milliseconds(1200))
+            if !Task.isCancelled {
+                withAnimation(.easeOut(duration: 0.2)) { actionNotice = nil }
+            }
+        }
     }
 
     // MARK: Header
@@ -499,6 +507,7 @@ struct EditorView: View {
                     .frame(width: 38, height: 44)
                     .contentShape(Rectangle())
             }
+            .buttonStyle(PressScaleStyle(scale: 0.90))
             .disabled(undoStack.isEmpty)
             .opacity(undoStack.isEmpty ? 0.35 : 1)
             .accessibilityIdentifier("editor.undo")
@@ -522,9 +531,12 @@ struct EditorView: View {
             Image(systemName: showOriginal ? "square.split.2x1.fill" : "square.split.2x1")
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(showOriginal ? Color.tan : Color.white)
+                .scaleEffect(showOriginal ? 0.88 : 1)
+                .animation(.spring(response: 0.2, dampingFraction: 0.65), value: showOriginal)
                 .frame(width: 36, height: 44)
                 .contentShape(Rectangle())
                 .onLongPressGesture(minimumDuration: 0, maximumDistance: 60, pressing: { pressing in
+                    if pressing && !showOriginal { Haptics.selectionChanged() }
                     showOriginal = pressing
                 }, perform: {})
                 .accessibilityLabel("Hold to compare")
@@ -533,29 +545,42 @@ struct EditorView: View {
                 Button {
                     Haptics.selectionChanged()
                     EditClipboard.recipe = session.recipe
+                    showActionNotice("Grade Copied")
                 } label: { Label("Copy Grade", systemImage: "doc.on.doc") }
                 Button {
                     guard let copied = EditClipboard.recipe else { return }
                     Haptics.selectionChanged()
-                    pushUndo()
-                    withAnimation(.snappy) { session.paste(copied) }
+                    // Yield one runloop tick so UIKit finishes the menu-item highlight & dismiss
+                    // animation cleanly before CIRAWFilter reconfigures on the main thread.
+                    DispatchQueue.main.async {
+                        pushUndo()
+                        withAnimation(.snappy) { session.paste(copied) }
+                        showActionNotice("Grade Pasted")
+                    }
                 } label: { Label("Paste Grade", systemImage: "doc.on.clipboard") }
                 .disabled(EditClipboard.recipe == nil)
                 Button {
                     onSetDefault(session.recipe.asDefaultGrade)
                     Haptics.success()
+                    showActionNotice("Saved as Default")
                 } label: { Label("Set as Default Grade", systemImage: "star") }
                 .disabled(session.recipe.look != nil && Look.named(session.recipe.look) == nil)
                 Divider()
                 Button(role: .destructive) {
                     Haptics.impact(.medium)
-                    pushUndo()
-                    withAnimation(.snappy) { session.resetToGrade(defaultGrade) }
+                    DispatchQueue.main.async {
+                        pushUndo()
+                        withAnimation(.snappy) { session.resetToGrade(defaultGrade) }
+                        showActionNotice("Reset Image")
+                    }
                 } label: { Label("Reset This Image", systemImage: "arrow.counterclockwise") }
                 Button(role: .destructive) {
                     Haptics.impact(.medium)
-                    pushUndo()
-                    withAnimation(.snappy) { session.resetToGrade(nil) }
+                    DispatchQueue.main.async {
+                        pushUndo()
+                        withAnimation(.snappy) { session.resetToGrade(nil) }
+                        showActionNotice("Reset to Original")
+                    }
                 } label: { Label("Reset to Original", systemImage: "arrow.uturn.backward.circle") }
             } label: {
                 Image(systemName: "ellipsis")
@@ -563,6 +588,7 @@ struct EditorView: View {
                     .frame(width: 36, height: 36)
                     .background(Color.white.opacity(0.12), in: Circle())
                     .frame(width: 40, height: 44)
+                    .contentShape(Rectangle())
             }
             .disabled(session.isLoading || session.isSaving)
             .accessibilityIdentifier("editor.more")
@@ -814,6 +840,21 @@ struct EditorView: View {
                     .transition(.opacity)
                 }
 
+                if let notice = actionNotice {
+                    VStack {
+                        Text(notice.message)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14).padding(.vertical, 7)
+                            .background(.black.opacity(0.78), in: Capsule())
+                            .overlay(Capsule().stroke(Color.white.opacity(0.18), lineWidth: 0.75))
+                            .padding(.top, 12)
+                        Spacer()
+                    }
+                    .allowsHitTesting(false)
+                    .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                }
+
                 if session.isLoading || session.isSaving {
                     ProgressView()
                         .controlSize(.large)
@@ -826,10 +867,23 @@ struct EditorView: View {
     }
 
     /// Zoomed in: render from the sharper source (loaded the first time).
+    /// Zoomed back out: purge cached 12–48 MP Core Image intermediates so RAM stays low.
     private func zoomChanged(_ scale: CGFloat) {
         let zoomed = scale > 1.01
-        if session.zoomedIn != zoomed { session.zoomedIn = zoomed }
+        let wasZoomed = session.zoomedIn
+        if wasZoomed != zoomed {
+            session.zoomedIn = zoomed
+            if wasZoomed && !zoomed {
+                EditPipeline.context.clearCaches()
+            }
+        }
         if zoomed && !session.detailReady { Task { await session.loadDetail() } }
+    }
+
+    private func showActionNotice(_ message: String) {
+        withAnimation(.snappy(duration: 0.18)) {
+            actionNotice = (UUID(), message)
+        }
     }
 
     // MARK: Panels
@@ -878,7 +932,7 @@ struct EditorView: View {
                                                      lineWidth: selected ? 1.5 : 1.25)
                                 )
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(PressScaleStyle(scale: 0.94))
                         .accessibilityIdentifier("editor.sub.\(tab.id)")
                     }
                     // Per-panel `+ More` / `- Less` toggle (only shown on tools with extra controls;
@@ -1548,7 +1602,7 @@ struct EditorView: View {
                     .foregroundStyle(tool == t ? Color.white : Color.white.opacity(unavailable ? 0.24 : 0.42))
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressScaleStyle(scale: 0.93))
                 .accessibilityIdentifier("editor.tool.\(t.rawValue)")
             }
         }

@@ -91,7 +91,7 @@ struct MaskPanel: View {
                     .foregroundStyle(Color.tan)
                     .padding(.horizontal, 8).padding(.vertical, 6)
                     .contentShape(Rectangle())
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressScaleStyle(scale: 0.93))
                     .accessibilityIdentifier("editor.mask.creator.cancel")
                 }
                 enginePillButton
@@ -193,7 +193,7 @@ struct MaskPanel: View {
                                 .frame(minHeight: 36)
                                 .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(PressScaleStyle(scale: 0.95))
                             .contextMenu {
                                 Button {
                                     Haptics.selectionChanged()
@@ -249,7 +249,7 @@ struct MaskPanel: View {
                                 .frame(minHeight: 36)
                                 .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(PressScaleStyle(scale: 0.93))
                         .accessibilityLabel("Add mask")
                         .accessibilityIdentifier("editor.mask.add")
                     }
@@ -399,7 +399,7 @@ struct MaskPanel: View {
                         )
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressScaleStyle(scale: 0.95))
                     .accessibilityIdentifier("editor.mask.group.\(group.rawValue)")
                 }
             }
@@ -567,7 +567,7 @@ struct MaskPanel: View {
                     .foregroundStyle(.white.opacity(0.75))
                     .padding(.horizontal, 4).padding(.vertical, 6)
                     .contentShape(Rectangle())
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressScaleStyle(scale: 0.93))
                     .accessibilityIdentifier("editor.mask.refine.clear")
                 }
 
@@ -615,7 +615,7 @@ struct MaskPanel: View {
                         .background(selected ? Color.white : Color.white.opacity(0.1), in: Capsule())
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressScaleStyle(scale: 0.95))
                     .accessibilityIdentifier("editor.mask.refine.tool.\(t.rawValue)")
                 }
             }
@@ -802,7 +802,7 @@ struct MaskPanel: View {
                             .background(Color.tan.opacity(0.16), in: Capsule())
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressScaleStyle(scale: 0.93))
                     .accessibilityIdentifier("editor.mask.foreground.auto")
                 } else {
                     Text("Auto · Drag to adjust")
