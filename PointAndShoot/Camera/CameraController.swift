@@ -589,7 +589,8 @@ final class CameraController: NSObject {
 
     // MARK: - Session configuration (sessionQueue)
 
-    private func reconfigure(_ s: CameraSettings, lens: Lens?) {
+    /// `zoom`: the new lens's zoom factor when a pinch carried on past its number (else its own).
+    private func reconfigure(_ s: CameraSettings, lens: Lens?, zoom: CGFloat? = nil) {
         DispatchQueue.main.async { self.isSwitchingLens = true }
         renderer.update { $0.transitionBlur = true }
         let exposureState = (exposureMode, iso, shutter, exposureBias)
@@ -649,7 +650,7 @@ final class CameraController: NSObject {
 
             // Restore the photographer's exposure/focus/WB choices on the new lens.
             self.withLockedDevice { d in
-                d.videoZoomFactor = max(d.minAvailableVideoZoomFactor, min(lens.zoom, d.maxAvailableVideoZoomFactor))
+                d.videoZoomFactor = max(d.minAvailableVideoZoomFactor, min(zoom ?? lens.zoom, d.maxAvailableVideoZoomFactor))
                 d.isSubjectAreaChangeMonitoringEnabled = true
                 if d.isSmoothAutoFocusSupported { d.isSmoothAutoFocusEnabled = false }
                 if d.isLowLightBoostSupported { d.automaticallyEnablesLowLightBoostWhenAvailable = false }
@@ -671,7 +672,7 @@ final class CameraController: NSObject {
                     self.settings.lastLensID = lens.id
                     self.settings.save()
                 }
-                self.zoomFactor = lens.zoom
+                self.zoomFactor = zoom ?? lens.zoom
                 self.apply(capabilities: caps)
                 self.pushRendererConfig()
                 if isMainCamera { self.learnProRAWSupport(caps.proRAW) }
@@ -680,6 +681,11 @@ final class CameraController: NSObject {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
                 self.renderer.update { $0.transitionBlur = false }
                 self.isSwitchingLens = false
+                // The pinch carried on while the lens switched.
+                if let pending = self.pendingRelativeZoom {
+                    self.pendingRelativeZoom = nil
+                    self.setRelativeZoom(pending)
+                }
             }
         }
     }
@@ -689,6 +695,7 @@ final class CameraController: NSObject {
         DispatchQueue.main.async {
             self.renderer.update { $0.transitionBlur = false }
             self.isSwitchingLens = false
+            self.pendingRelativeZoom = nil
         }
     }
 
@@ -946,9 +953,49 @@ final class CameraController: NSObject {
         if let target { select(lens: target) }
     }
 
-    /// Continuous pinch zoom on the current physical lens.
-    func setZoom(_ factor: CGFloat) {
-        guard !settings.zoomLocked, !allLensesActive else { return }
+    /// The zoom the chosen chip shows, relative to the main lens (1.4 on the 1× lens, 2.5 on the 2).
+    var relativeZoom: CGFloat {
+        guard let lens = currentLens else { return 1 }
+        return lens.relativeZoom / lens.zoom * zoomFactor
+    }
+
+    /// A pinch asked for while the last one was switching lenses, applied once it's done.
+    @ObservationIgnored private var pendingRelativeZoom: CGFloat?
+
+    /// Pinch zoom, relative to the main lens, like the Camera app: pinching past a lens's number
+    /// moves to that lens (1× → 2 at 2×, back to 1× below 2, to 0.5 below 1) instead of only
+    /// cropping the one you're on, so 2× is the real telephoto. Switching glass blurs for a
+    /// moment like tapping its chip; Apple's own app hides that by running every lens at once,
+    /// which costs the per-lens manual controls and Bayer RAW (see CLAUDE.md).
+    func setRelativeZoom(_ requested: CGFloat) {
+        guard !settings.zoomLocked, !allLensesActive, let current = currentLens else { return }
+        let glass = lenses.filter { $0.position == current.position && !$0.device.isVirtualDevice }
+            .sorted { $0.relativeZoom < $1.relativeZoom }
+        guard let currentIndex = glass.firstIndex(of: current) else { return }
+        let zooms = glass.map(\.relativeZoom)
+        let z = LensZoom.clampPinch(requested, lensZooms: zooms)
+        if isSwitchingLens {
+            pendingRelativeZoom = z
+            return
+        }
+        let target = glass[LensZoom.lensIndex(for: z, lensZooms: zooms, current: currentIndex)]
+        let factor = z / target.relativeZoom * target.zoom
+        if target == current {
+            setDeviceZoom(factor)
+        } else if target.device == current.device {
+            // The main lens's 2× crop: same glass, so only the chip changes.
+            currentLens = target
+            setDeviceZoom(factor)
+        } else {
+            haptic(.light)
+            if focusMode != .auto { focusMode = .auto }
+            aeafLocked = false
+            Diag.log(.session, String(format: "pinch to %.1f× switches to the %@ lens", z, LensZoom.label(target.relativeZoom)))
+            reconfigure(settings, lens: target, zoom: factor)
+        }
+    }
+
+    private func setDeviceZoom(_ factor: CGFloat) {
         zoomFactor = factor
         sessionQueue.async {
             self.withLockedDevice { d in
@@ -956,8 +1003,6 @@ final class CameraController: NSObject {
             }
         }
     }
-
-    var zoomRange: ClosedRange<CGFloat> { 1...10 }
 
     /// The back camera is running as all lenses at once.
     var allLensesActive: Bool { currentLens?.device.isVirtualDevice == true }

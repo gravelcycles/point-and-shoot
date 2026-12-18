@@ -259,8 +259,8 @@ struct CameraView: View {
                         }
                         return
                     }
-                    if state == .began { pinchStart = camera.zoomFactor }
-                    camera.setZoom(min(max(pinchStart * scale, 1), 10))
+                    if state == .began { pinchStart = camera.relativeZoom }
+                    camera.setRelativeZoom(pinchStart * scale)
                 },
                 onPan: handlePan)
 
@@ -713,7 +713,7 @@ struct LensPicker: View {
                 let selected = lens == camera.currentLens
                 // Relative to the main lens, like the Camera app: 0.5, 1×, 2, 3. The chosen
                 // lens follows a pinch (1.4×).
-                let zoom = selected ? lens.relativeZoom / lens.zoom * camera.zoomFactor : lens.relativeZoom
+                let zoom = selected ? camera.relativeZoom : lens.relativeZoom
                 let label = LensZoom.label(zoom)
                 Button {
                     camera.select(lens: lens)

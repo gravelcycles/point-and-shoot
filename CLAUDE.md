@@ -85,7 +85,7 @@ Treat this as pointers for how to think, not a rigid checklist. Every change sho
 - **`SWIFT_VERSION = 5.0`** is intentional; don't flip to Swift 6 strict concurrency casually.
 
 ### Camera & capture
-- **Physical lenses, not virtual multi-cam** (except All-lenses mode): manual controls and Bayer RAW are reliable per physical lens; labels are relative zoom (`LensZoom`: 0.5 / 1× / 2 / 3 / 5).
+- **Physical lenses, not virtual multi-cam** (except All-lenses mode): manual controls and Bayer RAW are reliable per physical lens; labels are relative zoom (`LensZoom`: 0.5 / 1× / 2 / 3 / 5). Pinch works in relative zoom (`setRelativeZoom`) and switches glass at each lens's number (`LensZoom.lensIndex`: up 3% past it, down as soon as the lens can't zoom out), with a reconfigure blur instead of Apple's seamless virtual-device switch; a pinch during the switch is applied after it.
 - **Custom Metal preview** (`PreviewRenderer`) is portrait-fixed (back `.right`, front `.leftMirrored`); `devicePoint(fromViewPoint:)` must stay consistent with that orientation.
 - **Orientation under Rotation Lock:** `CameraController.captureRotation` falls back to gravity (`MotionManager.bucket`, swapped for front camera) when iOS's rotation coordinator disagrees. Sign: `bucket` +90 = phone turned counter-clockwise (top to the left, Core Motion gravity x ≈ −1), which is SwiftUI's clockwise `rotationEffect(+90°)` for upright icons and the back camera's 0° (`testTopToTheLeftIsPlus90`; it was flipped until Dec 2026 and numbers read upside down). Restart `motion.start()` whenever the app becomes active (even while the library is open) and when the library closes.
 - **RAW-only capture (`PhotoPlanner.decide`):**

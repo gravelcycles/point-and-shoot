@@ -33,6 +33,38 @@ final class LensZoomTests: XCTestCase {
         XCTAssertFalse(LensZoom.tapResets(zoomFactor: 2.005, lensZoom: 2))
     }
 
+    /// The owner: "when I am on 1x and zoom to 2x or more, auto switch to 2x lens". Lenses of
+    /// an iPhone 12 Pro: 0.5, 1, 2.
+    func testPinchMovesToTheLensForItsZoom() {
+        let lenses: [CGFloat] = [0.5, 1, 2]
+        func lens(_ zoom: CGFloat, from current: Int) -> CGFloat { lenses[LensZoom.lensIndex(for: zoom, lensZooms: lenses, current: current)] }
+        // Up from 1×: the 1× crop until just past 2, then the telephoto.
+        XCTAssertEqual(lens(1.5, from: 1), 1)
+        XCTAssertEqual(lens(2.02, from: 1), 1, "resting at 2× doesn't flip lenses")
+        XCTAssertEqual(lens(2.1, from: 1), 2)
+        XCTAssertEqual(lens(6, from: 1), 2, "past the longest lens: its digital zoom")
+        // Down from the telephoto: back to 1× as soon as it can't zoom out further.
+        XCTAssertEqual(lens(2.02, from: 2), 2)
+        XCTAssertEqual(lens(1.9, from: 2), 1)
+        XCTAssertEqual(lens(0.9, from: 1), 0.5)
+        XCTAssertEqual(lens(0.7, from: 2), 0.5, "a fast pinch can skip a lens")
+        // Up from 0.5 skips straight to the right lens too.
+        XCTAssertEqual(lens(3, from: 0), 2)
+        // One lens (the front camera): always it.
+        XCTAssertEqual(LensZoom.lensIndex(for: 3, lensZooms: [1], current: 0), 0)
+        // Main lens with a 2× crop and a 5× telephoto (16 Pro): the crop at 2, the tele past 5.
+        let pro: [CGFloat] = [0.5, 1, 2, 5]
+        XCTAssertEqual(pro[LensZoom.lensIndex(for: 2.2, lensZooms: pro, current: 1)], 2)
+        XCTAssertEqual(pro[LensZoom.lensIndex(for: 5.5, lensZooms: pro, current: 2)], 5)
+    }
+
+    func testPinchRange() {
+        XCTAssertEqual(LensZoom.clampPinch(0.2, lensZooms: [0.5, 1, 2]), 0.5)
+        XCTAssertEqual(LensZoom.clampPinch(40, lensZooms: [0.5, 1, 2]), 10)
+        XCTAssertEqual(LensZoom.clampPinch(40, lensZooms: [0.5, 1, 5]), 25)
+        XCTAssertEqual(LensZoom.clampPinch(40, lensZooms: [1]), 10, "the front camera")
+    }
+
     func testLabels() {
         XCTAssertEqual(LensZoom.label(0.5), "0.5")
         XCTAssertEqual(LensZoom.label(1), "1")
