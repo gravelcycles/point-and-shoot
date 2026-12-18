@@ -84,17 +84,21 @@ struct MaskPanel: View {
                 Spacer()
                 if !masks.isEmpty {
                     Button("Cancel") {
+                        Haptics.selectionChanged()
                         withAnimation(.snappy(duration: 0.2)) { showingCreator = false }
                     }
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(Color.tan)
                     .padding(.horizontal, 8).padding(.vertical, 6)
                     .contentShape(Rectangle())
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressScaleStyle(scale: 0.93))
                     .accessibilityIdentifier("editor.mask.creator.cancel")
                 }
                 enginePillButton
-                Button(action: onShowHelp) {
+                Button {
+                    Haptics.selectionChanged()
+                    onShowHelp()
+                } label: {
                     Image(systemName: "info.circle")
                         .font(.system(size: 17, weight: .medium))
                         .foregroundStyle(.white.opacity(0.75))
@@ -146,11 +150,22 @@ struct MaskPanel: View {
 
     // MARK: - 2. Mask Lighting, Curve, Color & Detail Panel
 
+    private func deleteMask(id: UUID) {
+        guard let i = masks.firstIndex(where: { $0.id == id }) else { return }
+        Haptics.impact(.medium)
+        onBeginEdit()
+        var next = masks
+        next.remove(at: i)
+        masks = next
+        selectedMaskID = next.indices.contains(i) ? next[i].id : next.last?.id
+    }
+
     private func adjustPanel(index idx: Int) -> some View {
         let mask = masks[idx]
-        return VStack(alignment: .leading, spacing: 8) {
-            // Row 1: Mask pills + Refine + More + Info
-            HStack(spacing: 0) {
+        let maskID = mask.id
+        return VStack(alignment: .leading, spacing: 6) {
+            // Row 1: Mask pills + Refine + More + 1-tap Delete
+            HStack(spacing: 2) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         ForEach(Array(masks.enumerated()), id: \.element.id) { i, item in
@@ -175,8 +190,48 @@ struct MaskPanel: View {
                                                      lineWidth: selected ? 1.5 : 1.25)
                                 )
                                 .opacity(item.enabled ? 1 : 0.6)
+                                .frame(minHeight: 36)
+                                .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(PressScaleStyle(scale: 0.95))
+                            .contextMenu {
+                                Button {
+                                    Haptics.selectionChanged()
+                                    guard let k = masks.firstIndex(where: { $0.id == item.id }) else { return }
+                                    onBeginEdit()
+                                    masks[k].inverted.toggle()
+                                    onSelectMask(item.id)
+                                } label: {
+                                    Label(item.inverted ? "Un-invert Mask" : "Invert Mask",
+                                          systemImage: "circle.lefthalf.filled")
+                                }
+                                Button {
+                                    Haptics.selectionChanged()
+                                    guard let k = masks.firstIndex(where: { $0.id == item.id }) else { return }
+                                    onBeginEdit()
+                                    masks[k].enabled.toggle()
+                                } label: {
+                                    Label(item.enabled ? "Hide Mask Effect" : "Show Mask Effect",
+                                          systemImage: item.enabled ? "eye.slash" : "eye")
+                                }
+                                Button {
+                                    Haptics.selectionChanged()
+                                    onBeginEdit()
+                                    var copy = item
+                                    copy.id = UUID()
+                                    copy.name = "\(item.name) Copy"
+                                    masks.append(copy)
+                                    onSelectMask(copy.id)
+                                } label: {
+                                    Label("Duplicate Mask", systemImage: "plus.square.on.square")
+                                }
+                                Divider()
+                                Button(role: .destructive) {
+                                    deleteMask(id: item.id)
+                                } label: {
+                                    Label("Delete Mask", systemImage: "trash")
+                                }
+                            }
                             .accessibilityIdentifier("editor.mask.pill.\(i)")
                         }
 
@@ -191,16 +246,18 @@ struct MaskPanel: View {
                                 .padding(.horizontal, 10).padding(.vertical, 6)
                                 .background(Color.white.opacity(0.08), in: Capsule())
                                 .overlay(Capsule().stroke(Color.white.opacity(0.18), lineWidth: 0.75))
+                                .frame(minHeight: 36)
+                                .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(PressScaleStyle(scale: 0.93))
                         .accessibilityLabel("Add mask")
                         .accessibilityIdentifier("editor.mask.add")
                     }
                     .padding(.leading, 16)
-                    .padding(.trailing, 6)
+                    .padding(.trailing, 4)
                 }
 
-                // Refine (Depth Range, Smart tap/swipe + Edge-aware Brush + Feather)
+                // Refine (Depth Range, Foreground Range, Smart tap/swipe + Edge-aware Brush + Feather)
                 Button {
                     selectionTick += 1
                     depthShowTools = false
@@ -217,33 +274,38 @@ struct MaskPanel: View {
                         Text(mask.kind == .depth ? "Depth" : "Refine")
                             .font(.system(size: 11, weight: .semibold))
                     }
-                    .padding(.horizontal, 9).padding(.vertical, 6)
+                    .padding(.horizontal, 9).padding(.vertical, 7)
                     .foregroundStyle(mask.hasRefinements ? Color.tan : Color.white.opacity(0.9))
                     .background(mask.hasRefinements ? Color.tan.opacity(0.16) : Color.white.opacity(0.12), in: Capsule())
-                    .frame(minHeight: 36)
+                    .frame(minHeight: 44)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(PressScaleStyle(scale: 0.95))
                 .accessibilityIdentifier("editor.mask.refine")
 
-                // Mask actions menu
+                // Mask actions menu (44 pt tap target with visible circular pill)
                 Menu {
                     Button {
+                        Haptics.selectionChanged()
+                        guard let k = masks.firstIndex(where: { $0.id == maskID }) else { return }
                         onBeginEdit()
-                        masks[idx].inverted.toggle()
-                        onSelectMask(mask.id)
+                        masks[k].inverted.toggle()
+                        onSelectMask(maskID)
                     } label: {
                         Label(mask.inverted ? "Un-invert Mask" : "Invert Mask",
                               systemImage: "circle.lefthalf.filled")
                     }
                     Button {
+                        Haptics.selectionChanged()
+                        guard let k = masks.firstIndex(where: { $0.id == maskID }) else { return }
                         onBeginEdit()
-                        masks[idx].enabled.toggle()
+                        masks[k].enabled.toggle()
                     } label: {
                         Label(mask.enabled ? "Hide Mask Effect" : "Show Mask Effect",
                               systemImage: mask.enabled ? "eye.slash" : "eye")
                     }
                     Button {
+                        Haptics.selectionChanged()
                         onBeginEdit()
                         var copy = mask
                         copy.id = UUID()
@@ -255,57 +317,93 @@ struct MaskPanel: View {
                     }
                     if !mask.adjustments.isIdentity {
                         Button {
+                            Haptics.impact(.medium)
+                            guard let k = masks.firstIndex(where: { $0.id == maskID }) else { return }
                             onBeginEdit()
-                            masks[idx].adjustments = MaskAdjustments()
+                            masks[k].adjustments = MaskAdjustments()
                         } label: {
                             Label("Reset Lighting", systemImage: "arrow.counterclockwise")
                         }
                     }
                     Button {
+                        Haptics.selectionChanged()
                         onShowEngineSheet()
                     } label: {
                         Label("Mask Engines & ML…", systemImage: "cpu")
                     }
+                    Button {
+                        Haptics.selectionChanged()
+                        onShowHelp()
+                    } label: {
+                        Label("About Masks…", systemImage: "info.circle")
+                    }
                     Divider()
                     Button(role: .destructive) {
-                        onBeginEdit()
-                        masks.remove(at: idx)
-                        selectedMaskID = masks.indices.contains(idx) ? masks[idx].id : masks.last?.id
+                        deleteMask(id: maskID)
                     } label: {
                         Label("Delete Mask", systemImage: "trash")
                     }
                 } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .font(.system(size: 17, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.8))
-                        .frame(width: 34, height: 34)
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.88))
+                        .frame(width: 32, height: 32)
+                        .background(Color.white.opacity(0.12), in: Circle())
+                        .frame(width: 40, height: 44)
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("Mask options")
                 .accessibilityIdentifier("editor.mask.more")
 
-                Button(action: onShowHelp) {
-                    Image(systemName: "info.circle")
-                        .font(.system(size: 17, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.75))
-                        .frame(width: 34, height: 34)
+                // Direct 1-tap Delete button (Undo restores immediately)
+                Button {
+                    deleteMask(id: maskID)
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.82))
+                        .frame(width: 32, height: 32)
+                        .background(Color.white.opacity(0.10), in: Circle())
+                        .frame(width: 40, height: 44)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(PressScaleStyle())
+                .buttonStyle(PressScaleStyle(scale: 0.92))
                 .padding(.trailing, 8)
-                .accessibilityIdentifier("editor.info")
-                .accessibilityLabel("About masks")
+                .accessibilityLabel("Delete mask")
+                .accessibilityIdentifier("editor.mask.delete")
             }
 
-            // Row 2: Light / Curve / Color / Detail switch
-            Picker("Adjustments", selection: $adjustmentGroup) {
+            // Row 2: Light / Curve / Color / Detail switch (spacious SwiftUI capsule buttons)
+            HStack(spacing: 6) {
                 ForEach(MaskAdjustmentGroup.allCases) { group in
-                    Text(group.label).tag(group)
+                    let selected = adjustmentGroup == group
+                    let edited = isGroupEdited(group, in: mask.adjustments)
+                    Button {
+                        selectionTick += 1
+                        withAnimation(.snappy(duration: 0.18)) { adjustmentGroup = group }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(group.label)
+                                .font(.system(size: 12, weight: .semibold))
+                            if edited {
+                                Circle()
+                                    .fill(selected ? Color.black.opacity(0.65) : Color.tan)
+                                    .frame(width: 4, height: 4)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 32)
+                        .foregroundStyle(selected ? Color.black : (edited ? Color.tan : Color.white.opacity(0.85)))
+                        .background(selected ? Color.white : (edited ? Color.tan.opacity(0.14) : Color.white.opacity(0.1)), in: Capsule())
+                        .overlay(
+                            Capsule().stroke(edited && !selected ? Color.tan.opacity(0.55) : Color.clear, lineWidth: 1)
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressScaleStyle(scale: 0.95))
+                    .accessibilityIdentifier("editor.mask.group.\(group.rawValue)")
                 }
             }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, 20)
-            .accessibilityIdentifier("editor.mask.group")
+            .padding(.horizontal, 16)
 
             // Row 3: Controls for the active category
             switch adjustmentGroup {
@@ -335,6 +433,7 @@ struct MaskPanel: View {
                         onSliderTouch()
                         onBeginEdit()
                     })
+                .id(mask.id)
                 .padding(.horizontal, 16)
             case .color:
                 VStack(spacing: 8) {
@@ -360,11 +459,27 @@ struct MaskPanel: View {
 
             Spacer(minLength: 0)
         }
-        .padding(.top, 6)
+        .padding(.top, 4)
+    }
+
+    private func isGroupEdited(_ group: MaskAdjustmentGroup, in a: MaskAdjustments) -> Bool {
+        switch group {
+        case .light:
+            a.exposure != 0 || a.highlights != 0 || a.shadows != 0 || a.blackPointValue != 0
+        case .curve:
+            a.hasAnyCurve
+        case .color:
+            a.warmth != 0 || a.tint != 0 || a.saturation != 0
+        case .detail:
+            a.contrast != 0 || a.structure != 0 || a.dehaze != 0
+        }
     }
 
     private var enginePillButton: some View {
-        Button(action: onShowEngineSheet) {
+        Button {
+            Haptics.selectionChanged()
+            onShowEngineSheet()
+        } label: {
             HStack(spacing: 4) {
                 Image(systemName: "cpu")
                     .font(.system(size: 11, weight: .semibold))
@@ -387,20 +502,35 @@ struct MaskPanel: View {
 
     private func refinePanel(index idx: Int) -> some View {
         let mask = masks[idx]
+        let hasForegroundRange = mask.kind == .foreground && depthSource != nil
         let showingDepthRange = mask.kind == .depth && !depthShowTools
+        let showingForegroundRange = hasForegroundRange && !depthShowTools
+        let showingRangeView = showingDepthRange || showingForegroundRange
         return VStack(alignment: .leading, spacing: 8) {
-            // Row 1: Mode / Depth toggle + Invert + Clear + Engine + Done
+            // Row 1: Mode / Depth / Foreground Range toggle + Invert + Clear + Engine + Done
             HStack(spacing: 6) {
-                if mask.kind == .depth {
-                    Picker("Depth Mode", selection: $depthShowTools) {
+                if mask.kind == .depth || hasForegroundRange {
+                    Picker("Range Mode", selection: Binding(
+                        get: { depthShowTools },
+                        set: { next in
+                            depthShowTools = next
+                            Haptics.selectionChanged()
+                        }
+                    )) {
                         Text("Range").tag(false)
                         Text("Refine").tag(true)
                     }
                     .pickerStyle(.segmented)
                     .frame(width: 138)
-                    .accessibilityIdentifier("editor.mask.depth.mode")
+                    .accessibilityIdentifier(mask.kind == .depth ? "editor.mask.depth.mode" : "editor.mask.foreground.mode")
                 } else {
-                    Picker("Mode", selection: $brushSubtract) {
+                    Picker("Mode", selection: Binding(
+                        get: { brushSubtract },
+                        set: { next in
+                            brushSubtract = next
+                            Haptics.selectionChanged()
+                        }
+                    )) {
                         Text("Add").tag(false)
                         Text("Subtract").tag(true)
                     }
@@ -425,19 +555,19 @@ struct MaskPanel: View {
                 .accessibilityLabel("Invert mask")
                 .accessibilityIdentifier("editor.mask.refine.invert")
 
-                if mask.hasRefinements && !showingDepthRange {
+                if mask.hasRefinements && !showingRangeView {
                     Button("Clear") {
+                        Haptics.impact(.medium)
                         onBeginEdit()
                         masks[idx].strokes = nil
                         masks[idx].regions = nil
                         masks[idx].shapes = nil
-                        selectionTick += 1
                     }
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.75))
                     .padding(.horizontal, 4).padding(.vertical, 6)
                     .contentShape(Rectangle())
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressScaleStyle(scale: 0.93))
                     .accessibilityIdentifier("editor.mask.refine.clear")
                 }
 
@@ -463,6 +593,8 @@ struct MaskPanel: View {
 
             if showingDepthRange {
                 depthRangeControls(index: idx, mask: mask)
+            } else if showingForegroundRange {
+                foregroundRangeControls(index: idx, mask: mask)
             } else {
             // Row 2: 4 spacious tool pills (Tap · Box · Lasso · Brush)
             HStack(spacing: 6) {
@@ -483,7 +615,7 @@ struct MaskPanel: View {
                         .background(selected ? Color.white : Color.white.opacity(0.1), in: Capsule())
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressScaleStyle(scale: 0.95))
                     .accessibilityIdentifier("editor.mask.refine.tool.\(t.rawValue)")
                 }
             }
@@ -517,23 +649,34 @@ struct MaskPanel: View {
                 .accessibilityIdentifier("editor.mask.refine.similar")
 
                 VStack(spacing: 6) {
+                    let bindsForegroundRange = mask.kind == .foreground && mask.regionList.isEmpty && depthSource != nil
                     GradeSlider(
                         id: "maskSmartRange",
-                        name: "Range",
+                        name: bindsForegroundRange ? "Foreground Range" : "Range",
                         range: 5...100,
                         value: Binding(
-                            get: { smartTolerance },
+                            get: {
+                                if bindsForegroundRange {
+                                    return masks.indices.contains(idx) ? masks[idx].foregroundRangeValue : 50
+                                }
+                                return smartTolerance
+                            },
                             set: { v in
-                                smartTolerance = v
-                                if masks.indices.contains(idx), !masks[idx].regionList.isEmpty {
-                                    let last = masks[idx].regionList.count - 1
-                                    masks[idx].regionList[last].tolerance = v
+                                if bindsForegroundRange {
+                                    guard masks.indices.contains(idx) else { return }
+                                    masks[idx].foregroundRangeValue = v
+                                } else {
+                                    smartTolerance = v
+                                    if masks.indices.contains(idx), !masks[idx].regionList.isEmpty {
+                                        let last = masks[idx].regionList.count - 1
+                                        masks[idx].regionList[last].tolerance = v
+                                    }
                                 }
                             }
                         ),
                         defaultValue: 50,
                         onBegin: {
-                            if masks.indices.contains(idx), !masks[idx].regionList.isEmpty {
+                            if bindsForegroundRange || (masks.indices.contains(idx) && !masks[idx].regionList.isEmpty) {
                                 onBeginEdit()
                             }
                         },
@@ -635,6 +778,63 @@ struct MaskPanel: View {
     }
 
     @ViewBuilder
+    private func foregroundRangeControls(index idx: Int, mask: EditMask) -> some View {
+        let isCustomRange = masks.indices.contains(idx) && masks[idx].foregroundRange != nil
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "square.stack.3d.up.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color.tan)
+                Text(depthSource ?? "Depth Foreground")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.78))
+                Spacer()
+                if isCustomRange {
+                    Button {
+                        Haptics.selectionChanged()
+                        onBeginEdit()
+                        masks[idx].foregroundRange = nil
+                    } label: {
+                        Text("Auto")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Color.tan)
+                            .padding(.horizontal, 10).padding(.vertical, 4)
+                            .background(Color.tan.opacity(0.16), in: Capsule())
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressScaleStyle(scale: 0.93))
+                    .accessibilityIdentifier("editor.mask.foreground.auto")
+                } else {
+                    Text("Auto · Drag to adjust")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.45))
+                }
+            }
+            .padding(.horizontal, 20)
+
+            VStack(spacing: 6) {
+                GradeSlider(
+                    id: "maskForegroundRange",
+                    name: "Foreground Range",
+                    range: 5...100,
+                    value: Binding(
+                        get: { masks.indices.contains(idx) ? masks[idx].foregroundRangeValue : 50 },
+                        set: { v in
+                            guard masks.indices.contains(idx) else { return }
+                            masks[idx].foregroundRangeValue = v
+                        }
+                    ),
+                    defaultValue: 50,
+                    onBegin: onBeginEdit,
+                    identifier: "editor.slider.maskForegroundRange"
+                )
+                featherSlider(index: idx, mask: mask)
+            }
+            .padding(.horizontal, 20)
+        }
+    }
+
+    @ViewBuilder
     private func depthRangeControls(index idx: Int, mask: EditMask) -> some View {
         if let source = depthSource {
             VStack(alignment: .leading, spacing: 6) {
@@ -731,6 +931,7 @@ struct MaskPanel: View {
                             .foregroundStyle(.white.opacity(0.8))
                     default:
                         Button {
+                            Haptics.selectionChanged()
                             mgr.download(.depthAnythingV2)
                         } label: {
                             Label("Download Depth AI (~25 MB)", systemImage: "arrow.down.circle.fill")
@@ -824,6 +1025,7 @@ struct MaskEngineSheet: View {
                     Picker("Selection Engine", selection: Binding(
                         get: { options.selectBackend },
                         set: { next in
+                            Haptics.selectionChanged()
                             options.selectBackend = next
                             options.save()
                             onChanged(false)
@@ -932,6 +1134,7 @@ struct MaskEngineSheet: View {
 
                     if MLMaskRuntime.isAnyModelLoaded {
                         Button {
+                            Haptics.impact(.light)
                             MLMaskRuntime.unloadAll(reason: "manual release")
                             MaskEngine.clearMaskImages()
                         } label: {
@@ -949,7 +1152,10 @@ struct MaskEngineSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                    Button("Done") {
+                        Haptics.selectionChanged()
+                        dismiss()
+                    }
                         .accessibilityIdentifier("editor.mask.engine.done")
                 }
             }
@@ -981,7 +1187,7 @@ struct MaskEngineSheet: View {
 
     private var activeDepthEngineDescription: String {
         if options.depthMLEnabled && MLModelStorage.isInstalled(.depthAnythingV2) {
-            return "Depth Anything V2 (ANE)"
+            return "Depth Anything V2 (CPU/AMX)"
         }
         return "ProRAW / Portrait Depth only"
     }
@@ -1027,6 +1233,7 @@ struct MaskEngineSheet: View {
                 switch status {
                 case .notInstalled:
                     Button {
+                        Haptics.selectionChanged()
                         manager.download(id)
                     } label: {
                         Label("Download \(id.sizeLabel)", systemImage: "arrow.down.circle.fill")
@@ -1044,14 +1251,17 @@ struct MaskEngineSheet: View {
                     Text("\(Int(progress * 100))%")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
-                    Button("Cancel") { manager.cancel(id) }
+                    Button("Cancel") {
+                        Haptics.selectionChanged()
+                        manager.cancel(id)
+                    }
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                         .buttonStyle(.plain)
 
                 case .compiling:
                     ProgressView().controlSize(.small).tint(.tan)
-                    Text("Compiling for Neural Engine…")
+                    Text("Compiling model…")
                         .font(.caption)
                         .foregroundStyle(.secondary)
 
@@ -1061,6 +1271,7 @@ struct MaskEngineSheet: View {
                         .foregroundStyle(Color.tan)
                     Spacer()
                     Button(role: .destructive) {
+                        Haptics.impact(.medium)
                         manager.delete(id)
                         onChanged(true)
                     } label: {
@@ -1076,6 +1287,7 @@ struct MaskEngineSheet: View {
                             .font(.caption2)
                             .foregroundStyle(.red)
                         Button {
+                            Haptics.selectionChanged()
                             manager.download(id)
                         } label: {
                             Label("Retry Download", systemImage: "arrow.clockwise")
@@ -1097,6 +1309,7 @@ struct MaskEngineSheet: View {
                         .foregroundStyle(.orange)
                     Spacer()
                     Button("Re-download") {
+                        Haptics.selectionChanged()
                         manager.delete(id)
                         manager.download(id)
                     }

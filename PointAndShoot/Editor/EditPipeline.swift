@@ -25,6 +25,10 @@ struct RAWDefaults {
 enum EditPipeline {
     static let device: MTLDevice = MTLCreateSystemDefaultDevice()!
     static let queue: MTLCommandQueue = device.makeCommandQueue()!
+    /// Keeps `cacheIntermediates: true` (default) so `CIRAWFilter`'s DNG demosaic stays cached
+    /// across slider moves (~16 ms vs ~145 ms per frame). Heavy `CIEdgePreserveUpsampleFilter`
+    /// pyramids run on `MaskEngine.assetContext` (`cacheIntermediates: false`), and caches are
+    /// explicitly purged on zoom-out, memory warnings, and editor close.
     static let context = CIContext(mtlCommandQueue: queue, options: [
         .workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!,
         .name: "editor",
@@ -306,7 +310,7 @@ enum EditPipeline {
                 ]).cropped(to: onPhoto.extent)
             }
             if let overlayMask, !animateGrain,
-               let assets = maskAssets ?? MaskEngine.quickAssets(from: base) {
+               let assets = maskAssets ?? MaskEngine.quickAssets(from: base, cacheID: maskCacheID) {
                 blended = MaskEngine.applyOverlay(blended, mask: overlayMask, assets: assets, cacheID: maskCacheID,
                                                   base: base.extent, recipe: r, applyCrop: applyCrop,
                                                   liveStroke: liveMaskStroke, liveRegion: liveMaskRegion,
@@ -361,7 +365,7 @@ enum EditPipeline {
         let framedPeople = lights ? people.map { PeopleMask.framed($0, base: base.extent, recipe: r, applyCrop: applyCrop) } : nil
         // Local adjustment masks: resolve once if any mask is active or showing an overlay.
         let needsMasks = !animateGrain && (r.hasActiveMasks || overlayMask != nil)
-        let effectiveMaskAssets = needsMasks ? (maskAssets ?? MaskEngine.quickAssets(from: base)) : nil
+        let effectiveMaskAssets = needsMasks ? (maskAssets ?? MaskEngine.quickAssets(from: base, cacheID: maskCacheID)) : nil
         // A ProRAW's own sky matte (in the people masks) beats our colour-based one for Foreground.
         let ownSky = framedPeople?.sky != nil
         if lights && r.film == nil {
@@ -406,7 +410,8 @@ enum EditPipeline {
             }
             if let assets = effectiveMaskAssets, r.hasActiveMasks {
                 image = MaskEngine.applyPreFilm(image, masks: r.maskList, assets: assets, cacheID: maskCacheID,
-                                                base: base.extent, recipe: r, applyCrop: applyCrop)
+                                                base: base.extent, recipe: r, applyCrop: applyCrop,
+                                                guide: framed)
             }
             image = FilmPipeline.apply(image, settings: fs, unit: unit)
             // Whites, blacks and fade still apply on top, as a curve.
@@ -442,7 +447,7 @@ enum EditPipeline {
         if let assets = effectiveMaskAssets, r.hasActiveMasks {
             image = MaskEngine.applyPostTone(image, masks: r.maskList, assets: assets, cacheID: maskCacheID,
                                              base: base.extent, recipe: r, applyCrop: applyCrop,
-                                             isFilm: r.film != nil, unit: unit)
+                                             isFilm: r.film != nil, unit: unit, guide: framed)
         }
         image = ExtraGrades.dehaze(image, amount: r.dehazeValue / 100, unit: unit)
         // Under a film look Sky Exposure already acted before the film; saturation stays here.
@@ -518,7 +523,7 @@ enum EditPipeline {
             image = MaskEngine.applyOverlay(image, mask: overlayMask, assets: assets, cacheID: maskCacheID,
                                             base: base.extent, recipe: r, applyCrop: applyCrop,
                                             liveStroke: liveMaskStroke, liveRegion: liveMaskRegion,
-                                            opacity: overlayOpacity)
+                                            opacity: overlayOpacity, guide: framed)
         }
 
         return image.cropped(to: bounds)

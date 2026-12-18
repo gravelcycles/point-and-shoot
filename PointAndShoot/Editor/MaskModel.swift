@@ -61,15 +61,13 @@ enum MaskKind: String, Codable, CaseIterable, Identifiable, Hashable {
     }
 
     /// Default feather (0…100) when a new mask of this kind is created.
+    /// Edge-snapped masks default to 0 (crisp RGB-guided & GPU edge-preserved boundaries);
+    /// gradients and brush keep smooth feathering. Users can still dial up Feather anytime.
     var defaultFeather: Double {
         switch self {
-        case .select: 12
-        case .sky: 18
-        case .subject, .foreground, .background: 15
-        case .people: 22
-        case .depth: 20
+        case .select, .sky, .subject, .people, .foreground, .background, .depth: 0
         case .radial, .linear: 50
-        case .brush: 25
+        case .brush: 20
         }
     }
 }
@@ -476,6 +474,8 @@ struct EditMask: Codable, Equatable, Hashable, Identifiable {
     var linear: LinearMask? = nil
     var radial: RadialMask? = nil
     var depth: DepthMask? = nil
+    /// Foreground depth reach override (5…100; nil = 50 Auto Otsu split).
+    var foregroundRange: Double? = nil
     /// Interactive smart region selections (tap-to-select / swipe-to-select, nil when empty).
     var regions: [MaskRegionTap]? = nil
     /// Rough Box or freehand Lasso shapes snapped to real photo edges (nil when empty).
@@ -494,6 +494,7 @@ struct EditMask: Codable, Equatable, Hashable, Identifiable {
         let linear: LinearMask?
         let radial: RadialMask?
         let depth: DepthMask?
+        let foregroundRange: Double?
         let regions: [MaskRegionTap]?
         let shapes: [MaskShapeSnap]?
         let strokes: [MaskStroke]?
@@ -501,7 +502,13 @@ struct EditMask: Codable, Equatable, Hashable, Identifiable {
 
     var shapeKey: ShapeKey {
         ShapeKey(id: id, kind: kind, inverted: inverted, feather: feather,
-                 linear: linear, radial: radial, depth: depth, regions: regions, shapes: shapes, strokes: strokes)
+                 linear: linear, radial: radial, depth: depth, foregroundRange: foregroundRange,
+                 regions: regions, shapes: shapes, strokes: strokes)
+    }
+
+    var foregroundRangeValue: Double {
+        get { foregroundRange ?? 50 }
+        set { foregroundRange = abs(newValue - 50) < 0.5 ? nil : min(max(newValue, 5), 100) }
     }
 
     var regionList: [MaskRegionTap] {

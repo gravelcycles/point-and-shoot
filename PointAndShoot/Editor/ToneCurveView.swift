@@ -201,7 +201,7 @@ struct ToneCurveView: View {
                     .foregroundStyle(isSelected ? Color.black : Color.white.opacity(0.85))
                     .background(isSelected ? Color.white : Color.white.opacity(0.1), in: Capsule())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressScaleStyle(scale: 0.93))
                 .accessibilityIdentifier("editor.curve.channel.\(ch.rawValue)")
             }
 
@@ -223,7 +223,7 @@ struct ToneCurveView: View {
                 .foregroundStyle(mode == .parametric ? Color.black : Color.white.opacity(0.8))
                 .background(mode == .parametric ? Color.white : Color.white.opacity(0.1), in: Capsule())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressScaleStyle(scale: 0.93))
             .accessibilityLabel("Parametric sliders")
             .accessibilityIdentifier("editor.curve.parametric")
 
@@ -264,8 +264,8 @@ struct ToneCurveView: View {
                     }
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(Color.tan)
-                    .padding(.vertical, 4)
-                    .buttonStyle(.plain)
+                    .padding(.horizontal, 6).padding(.vertical, 4)
+                    .buttonStyle(PressScaleStyle(scale: 0.92))
                     .accessibilityIdentifier("editor.curve.reset")
                 }
             } else if recipe.hasParametricCurve {
@@ -279,8 +279,8 @@ struct ToneCurveView: View {
                 }
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(Color.tan)
-                .padding(.vertical, 4)
-                .buttonStyle(.plain)
+                .padding(.horizontal, 6).padding(.vertical, 4)
+                .buttonStyle(PressScaleStyle(scale: 0.92))
             }
         }
     }

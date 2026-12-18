@@ -480,6 +480,7 @@ final class MaskTests: XCTestCase {
         let dummy = CIImage(color: CIColor(red: 0.5, green: 0.5, blue: 0.5)).cropped(to: CGRect(x: 0, y: 0, width: 64, height: 64))
         let session = SAM2Session(sourceImage: dummy)
         XCTAssertFalse(session.isEncoded)
+        XCTAssertFalse(session.isReady)
         let t0 = Date()
         let nonBlocking = session.predict(prompts: [(MaskPoint(x: 0.5, y: 0.5), 1)], expand: 0,
                                           width: 64, height: 64, allowBlockingEncode: false)
@@ -487,5 +488,209 @@ final class MaskTests: XCTestCase {
         XCTAssertLessThan(Date().timeIntervalSince(t0), 0.1)
         MLMaskRuntime.unloadAll(reason: "unit test")
         XCTAssertFalse(MLMaskRuntime.isAnyModelLoaded)
+        XCTAssertFalse(MLMaskRuntime.isSAMDecoderWarmed)
+    }
+
+    func testRGBGuidedFilterAndBimodalDepthForegroundWithSky() {
+        // 1. RGB Guided Filter snaps cleanly across equal-luminance color transitions
+        //    (e.g. blue pool water vs warm tan stone of identical brightness).
+        let w = 64, h = 64, n = w * h
+        var rgb = [Float](repeating: 0, count: n * 3)
+        var rough = [Float](repeating: 0, count: n)
+        for j in 0..<h {
+            for i in 0..<w {
+                let idx = j * w + i
+                if i < w / 2 {
+                    // Blue (exact Rec.709 luma = 0.3600)
+                    rgb[3 * idx] = 0.10; rgb[3 * idx + 1] = 0.3827; rgb[3 * idx + 2] = 0.90
+                } else {
+                    // Warm stone (exact Rec.709 luma = 0.3600)
+                    rgb[3 * idx] = 0.56; rgb[3 * idx + 1] = 0.3268; rgb[3 * idx + 2] = 0.10
+                }
+                // Deliberately blurry ramp centered symmetrically on the x = w/2 edge
+                rough[idx] = min(max((Float(i) + 0.5 - Float(w / 2) + 4.0) / 8.0, 0), 1)
+            }
+        }
+        var luma = [Float](repeating: 0, count: n)
+        for i in 0..<n {
+            luma[i] = Float(0.2126) * rgb[3 * i] + Float(0.7152) * rgb[3 * i + 1] + Float(0.0722) * rgb[3 * i + 2]
+        }
+        let lumaOnly = PeopleMask.guidedFilter(guide: luma, input: rough, width: w, height: h, radius: 6, eps: 2e-4)
+        let snapped = MaskEngine.rgbGuidedFilter(guideRGB: rgb, input: rough, width: w, height: h, radius: 6, eps: 2e-4)
+        let leftIdx = 32 * w + (w / 2 - 1)
+        let rightIdx = 32 * w + (w / 2)
+        XCTAssertLessThan(snapped[leftIdx], 0.20, "RGB guided filter snaps left equal-luma color edge sharply toward 0")
+        XCTAssertGreaterThan(snapped[rightIdx], 0.80, "RGB guided filter snaps right equal-luma color edge sharply toward 1")
+        XCTAssertLessThan(snapped[leftIdx], lumaOnly[leftIdx] - 0.15, "RGB guided filter beats luma-only on equal-luma color edge")
+        XCTAssertGreaterThan(snapped[rightIdx], lumaOnly[rightIdx] + 0.15, "RGB guided filter beats luma-only on equal-luma color edge")
+
+        // 2. Bimodal Depth Foreground isolates the close foreground plane (e.g. stone railing)
+        //    EVEN when sky is present at the top of the frame (never hijacked by 1 - sky).
+        var sky = [Float](repeating: 0, count: n)
+        var depth = [Float](repeating: 0.10, count: n)
+        for j in 0..<12 { for i in 0..<w { sky[j * w + i] = 1; depth[j * w + i] = 0.05 } }
+        for j in 48..<h { for i in 0..<w { depth[j * w + i] = 0.90 } } // bottom 25% railing
+        var sceneRGB = [Float](repeating: 0.5, count: n * 3)
+        for j in 48..<h {
+            for i in 0..<w {
+                let idx = j * w + i
+                sceneRGB[3 * idx] = 0.8; sceneRGB[3 * idx + 1] = 0.7; sceneRGB[3 * idx + 2] = 0.5
+            }
+        }
+        let assets = MaskEngine.Assets(
+            width: w, height: h,
+            guideLuma: [Float](repeating: 0.5, count: n),
+            guideRGB: sceneRGB,
+            appleSky: sky, skyFallback: sky,
+            people: nil, subject: nil,
+            depth: depth, depthSource: "Depth Anything V2", hasSemantic: true
+        )
+        var noSAM = MaskEngineOptions()
+        noSAM.samEnabled = false
+        let fg = MaskEngine.foregroundChannel(assets: assets, options: noSAM)
+        XCTAssertLessThan(fg[4 * w + 32], 0.05, "sky excluded")
+        XCTAssertLessThan(fg[30 * w + 32], 0.10, "midground building/pool excluded (not 1 - sky!)")
+        XCTAssertGreaterThan(fg[56 * w + 32], 0.90, "close foreground railing selected cleanly")
+
+        // 3. Edge-snapped masks default to 0 feather for crisp boundaries.
+        for kind in [MaskKind.select, .sky, .subject, .people, .foreground, .background, .depth] {
+            XCTAssertEqual(kind.defaultFeather, 0, "\(kind) must default to 0 feather")
+        }
+    }
+
+    func testForegroundRangeTightensExpandsRoundTripsAndFastRGBGuidedFilter() throws {
+        // 1. Fast 2x RGB Guided Filter (max(w, h) >= 256 && radius >= 3) preserves crisp full-res
+        //    equal-luminance color edges while running 4x fewer boxMean passes.
+        let fw = 256, fh = 128, fn = fw * fh
+        var fastRGB = [Float](repeating: 0, count: fn * 3)
+        var fastRough = [Float](repeating: 0, count: fn)
+        for j in 0..<fh {
+            for i in 0..<fw {
+                let idx = j * fw + i
+                if i < fw / 2 {
+                    fastRGB[3 * idx] = 0.10; fastRGB[3 * idx + 1] = 0.3827; fastRGB[3 * idx + 2] = 0.90
+                } else {
+                    fastRGB[3 * idx] = 0.56; fastRGB[3 * idx + 1] = 0.3268; fastRGB[3 * idx + 2] = 0.10
+                }
+                fastRough[idx] = min(max((Float(i) + 0.5 - Float(fw / 2) + 4.0) / 8.0, 0), 1)
+            }
+        }
+        let fastSnapped = MaskEngine.rgbGuidedFilter(guideRGB: fastRGB, input: fastRough, width: fw, height: fh, radius: 6, eps: 2e-4)
+        XCTAssertLessThan(fastSnapped[64 * fw + (fw / 2 - 1)], 0.20, "Fast 2x RGB guided filter snaps left edge sharply")
+        XCTAssertGreaterThan(fastSnapped[64 * fw + (fw / 2)], 0.80, "Fast 2x RGB guided filter snaps right edge sharply")
+
+        // 2. Bimodal depth scene with 4 distinct depth tiers:
+        //    sky (0.04), far/midground (0.35), medium-near railing (0.72), very-close ledge (0.96).
+        let w = 64, h = 64, n = w * h
+        var depth = [Float](repeating: 0.35, count: n)
+        var sceneRGB = [Float](repeating: 0.4, count: n * 3)
+        for j in 0..<h {
+            for i in 0..<w {
+                let idx = j * w + i
+                if j < 12 {
+                    depth[idx] = 0.04
+                    sceneRGB[3 * idx] = 0.45; sceneRGB[3 * idx + 1] = 0.65; sceneRGB[3 * idx + 2] = 0.95
+                } else if j < 40 {
+                    depth[idx] = 0.35
+                    sceneRGB[3 * idx] = 0.25; sceneRGB[3 * idx + 1] = 0.45; sceneRGB[3 * idx + 2] = 0.55
+                } else if j < 52 {
+                    depth[idx] = 0.72
+                    sceneRGB[3 * idx] = 0.72; sceneRGB[3 * idx + 1] = 0.65; sceneRGB[3 * idx + 2] = 0.52
+                } else {
+                    depth[idx] = 0.96
+                    sceneRGB[3 * idx] = 0.88; sceneRGB[3 * idx + 1] = 0.80; sceneRGB[3 * idx + 2] = 0.65
+                }
+            }
+        }
+        let bimodalAssets = MaskEngine.Assets(
+            width: w, height: h,
+            guideLuma: [Float](repeating: 0.5, count: n),
+            guideRGB: sceneRGB,
+            appleSky: nil, skyFallback: [Float](repeating: 0, count: n),
+            people: nil, subject: nil,
+            depth: depth, depthSource: "Depth Anything V2", hasSemantic: true
+        )
+        var noSAM = MaskEngineOptions()
+        noSAM.samEnabled = false
+
+        let autoFG = MaskEngine.foregroundChannel(assets: bimodalAssets, range: 50, options: noSAM)
+        let tightFG = MaskEngine.foregroundChannel(assets: bimodalAssets, range: 15, options: noSAM)
+        let wideFG = MaskEngine.foregroundChannel(assets: bimodalAssets, range: 85, options: noSAM)
+
+        // Auto selects both near tiers (0.72 & 0.96) and rejects midground (0.35) & sky (0.04).
+        XCTAssertGreaterThan(autoFG[58 * w + 32], 0.90, "Auto selects closest ledge")
+        XCTAssertGreaterThan(autoFG[46 * w + 32], 0.85, "Auto selects near railing")
+        XCTAssertLessThan(autoFG[26 * w + 32], 0.10, "Auto excludes midground")
+        XCTAssertLessThan(autoFG[4 * w + 32], 0.05, "Auto excludes sky")
+
+        // Tighter range (15) keeps only closest ledge (0.96) and drops the mid-near railing (0.72).
+        XCTAssertGreaterThan(tightFG[58 * w + 32], 0.90, "Tight range keeps closest ledge")
+        XCTAssertLessThan(tightFG[46 * w + 32], 0.15, "Tight range excludes farther railing tier")
+
+        // Wider range (85) expands into midground (0.35) while still excluding sky (0.04).
+        XCTAssertGreaterThan(wideFG[26 * w + 32], 0.85, "Wide range expands into midground")
+        XCTAssertLessThan(wideFG[4 * w + 32], 0.10, "Wide range still excludes sky")
+
+        // Repeating the same call hits opCache and returns identical values.
+        let cachedAuto = MaskEngine.foregroundChannel(assets: bimodalAssets, range: 50, options: noSAM)
+        XCTAssertEqual(cachedAuto, autoFG)
+
+        // 3. Non-bimodal smooth depth ramp still responds cleanly when Range moves away from 50.
+        var rampDepth = [Float](repeating: 0, count: n)
+        for j in 0..<h {
+            let d = Float(j) / Float(h - 1)
+            for i in 0..<w { rampDepth[j * w + i] = d }
+        }
+        let rampAssets = MaskEngine.Assets(
+            width: w, height: h,
+            guideLuma: rampDepth,
+            guideRGB: rampDepth.flatMap { [$0, $0, $0] },
+            appleSky: nil, skyFallback: [Float](repeating: 0, count: n),
+            people: nil, subject: nil,
+            depth: rampDepth, depthSource: "Depth Anything V2", hasSemantic: true
+        )
+        let rampTight = MaskEngine.foregroundChannel(assets: rampAssets, range: 25, options: noSAM)
+        let rampWide = MaskEngine.foregroundChannel(assets: rampAssets, range: 75, options: noSAM)
+        XCTAssertLessThan(rampTight[32 * w + 32], 0.10, "Range 25 excludes midpoint (depth 0.5)")
+        XCTAssertGreaterThan(rampWide[32 * w + 32], 0.90, "Range 75 includes midpoint (depth 0.5)")
+
+        // 4. EditMask.foregroundRange updates ShapeKey, clears to nil at 50, and round-trips through JSON.
+        var fgMask = EditMask.make(.foreground, existing: [])
+        XCTAssertNil(fgMask.foregroundRange)
+        XCTAssertEqual(fgMask.foregroundRangeValue, 50)
+        let keyAuto = fgMask.shapeKey
+
+        fgMask.foregroundRangeValue = 72
+        XCTAssertEqual(fgMask.foregroundRange, 72)
+        XCTAssertNotEqual(fgMask.shapeKey, keyAuto, "changing foregroundRange must invalidate ShapeKey")
+
+        var recipe = EditRecipe()
+        recipe.maskList = [fgMask]
+        let decoded = try XCTUnwrap(EditRecipe.decodeSaved(try JSONEncoder().encode(recipe)))
+        XCTAssertEqual(decoded.maskList.first?.foregroundRange, 72)
+
+        fgMask.foregroundRangeValue = 50
+        XCTAssertNil(fgMask.foregroundRange, "setting foregroundRangeValue back to 50 resets to nil (Auto)")
+
+        // 5. cachedFramedMask bakes & reuses GPU edge-preserved masks across Pre-Film/Post-Tone/Overlay,
+        //    and handleMemoryWarning preserves opCache without breaking rasterization.
+        let guide = CIImage(color: CIColor(red: 0.5, green: 0.5, blue: 0.5)).cropped(to: CGRect(x: 0, y: 0, width: 320, height: 320))
+        let fm1 = MaskEngine.cachedFramedMask(for: fgMask, assets: bimodalAssets, guide: guide,
+                                              cacheID: "test-shot", base: guide.extent,
+                                              recipe: EditRecipe(), applyCrop: false, edgePreserve: true)
+        let fm2 = MaskEngine.cachedFramedMask(for: fgMask, assets: bimodalAssets, guide: guide,
+                                              cacheID: "test-shot", base: guide.extent,
+                                              recipe: EditRecipe(), applyCrop: false, edgePreserve: true)
+        XCTAssertEqual(fm1.extent, guide.extent)
+        XCTAssertEqual(fm2.extent, guide.extent)
+        XCTAssertGreaterThan(sampleLuma(fm2, at: 160, y: 30), 0.85, "cached framed mask preserves near bottom foreground")
+        XCTAssertLessThan(sampleLuma(fm2, at: 160, y: 290), 0.15, "cached framed mask excludes top sky")
+        MaskEngine.handleMemoryWarning()
+        XCTAssertEqual(MaskEngine.foregroundChannel(assets: bimodalAssets, range: 50, options: noSAM), autoFG)
+
+        // 6. quickAssets(from:cacheID:) caches per shot+size so slider moves never re-render 512 px guide on main.
+        let qa1 = try XCTUnwrap(MaskEngine.quickAssets(from: guide, cacheID: "quick-test"))
+        let qa2 = try XCTUnwrap(MaskEngine.quickAssets(from: guide, cacheID: "quick-test"))
+        XCTAssertEqual(qa1.id, qa2.id, "quickAssets must return cached instance for identical cacheID + size")
     }
 }

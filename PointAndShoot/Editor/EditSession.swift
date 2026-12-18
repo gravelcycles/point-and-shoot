@@ -485,17 +485,30 @@ final class EditSession {
         isLoadingMaskAssets = true
         let shot = self.shot
         let dir = self.dir
+        let shotID = shot.id.uuidString
         let fallbackSource = previewBase.map { CIImageBox(image: $0) }
         maskAssetsTask = Task {
+            // Seed lightweight guide assets off the main thread immediately (~15 ms) if none are
+            // loaded yet so slider moves never fall back to synchronous main-thread rendering while
+            // Vision + Depth Anything V2 (~2–3 s) run in the background.
+            if self.maskAssets == nil, let src = fallbackSource {
+                let quick: MaskEngine.Assets? = await withCheckedContinuation { cont in
+                    MaskEngine.assetQueue.async {
+                        cont.resume(returning: MaskEngine.quickAssets(from: src.image, cacheID: shotID))
+                    }
+                }
+                guard !Task.isCancelled, self.maskAssetsGeneration == gen else { return }
+                if let quick, self.maskAssets == nil {
+                    self.maskAssets = quick
+                    self.previewGraphCache = nil
+                    self.overlayRevision &+= 1
+                }
+            }
             let assets: MaskEngine.Assets?
             if let full = await MaskEngine.loadAssetsAsync(for: shot, in: dir) {
                 assets = full
             } else {
-                assets = await withCheckedContinuation { cont in
-                    MaskEngine.assetQueue.async {
-                        cont.resume(returning: fallbackSource.flatMap { MaskEngine.quickAssets(from: $0.image) })
-                    }
-                }
+                assets = self.maskAssets
             }
             guard !Task.isCancelled, self.maskAssetsGeneration == gen else { return }
             isLoadingMaskAssets = false
@@ -505,7 +518,7 @@ final class EditSession {
             recipeRevision &+= 1
             overlayRevision &+= 1
             cropBaseRevision &+= 1
-            if recipe.maskList.contains(where: { $0.kind == .select || !$0.regionList.isEmpty || !$0.shapeList.isEmpty }) {
+            if recipe.maskList.contains(where: { $0.kind == .select || $0.kind == .foreground || !$0.regionList.isEmpty || !$0.shapeList.isEmpty }) {
                 prewarmSAMIfNeeded()
             }
         }
@@ -517,7 +530,7 @@ final class EditSession {
     func prewarmSAMIfNeeded() {
         let options = MaskEngineOptions.load()
         guard options.wantsSAM, MLModelStorage.isInstalled(.sam2Tiny),
-              let sam2 = maskAssets?.sam2, !sam2.isEncoded, !sam2.hasFailed else { return }
+              let sam2 = maskAssets?.sam2, !sam2.isReady, !sam2.hasFailed else { return }
         guard samPrewarmTask == nil else { return }
         isPreparingSAM = true
         samPrewarmTask = Task {
@@ -531,14 +544,14 @@ final class EditSession {
             self.overlayRevision &+= 1
             self.cropBaseRevision &+= 1
         }
-        // Watchdog: if SAM 2 hasn't finished within 15 s (e.g. heavy thermal throttling),
+        // Watchdog: if SAM 2 hasn't finished within 25 s (e.g. heavy thermal throttling + Low Power Mode),
         // hide the spinner and surface a clear fallback notice instead of appearing stuck.
         let startedTask = samPrewarmTask
         Task {
-            try? await Task.sleep(for: .seconds(15))
+            try? await Task.sleep(for: .seconds(25))
             guard !Task.isCancelled, self.samPrewarmTask == startedTask, self.isPreparingSAM else { return }
             self.isPreparingSAM = false
-            Diag.error(.editor, "SAM 2.1 prewarm exceeded 15 s — continuing with Classic Edge")
+            Diag.error(.editor, "SAM 2.1 prewarm exceeded 25 s — continuing with Classic Edge")
             MLModelManager.shared.recordRuntimeError(.sam2Tiny,
                                                      message: "SAM 2.1 took too long to prepare — using Classic Edge.")
         }
@@ -553,6 +566,8 @@ final class EditSession {
         samPrewarmTask = nil
         isPreparingSAM = false
         MLMaskRuntime.unloadAll(reason: "editor closed")
+        MaskEngine.clearMaskImages()
+        EditPipeline.context.clearCaches()
     }
 
     /// Aspect (w/h) of the upright, uncropped develop (`base`) frame.
