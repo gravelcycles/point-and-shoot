@@ -2,6 +2,8 @@ import SwiftUI
 
 @main
 struct PointAndShootApp: App {
+    /// Answers iOS with which way the screen may turn (`ScreenOrientation`).
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var camera = CameraController()
     @State private var store = ShotStore.shared
     /// UI tests: the library is ready (`roll.seeded` appears).

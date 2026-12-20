@@ -8,6 +8,8 @@ import SwiftUI
 private final class ViewerTracker {
     var lastIndex = 0
     var screenFrame: CGRect = .zero
+    /// The pager's size, to notice the screen turning.
+    var pagerSize: CGSize = .zero
     var dismissing = false
     var lastMultiTouch = Date.distantPast
     var pinchedDuringDrag = false
@@ -106,11 +108,14 @@ struct PhotoViewer: View {
     let camera: CameraController
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var selectedID: String?
     @State private var awaitingCapture: Bool
     @State private var chromeHidden = false
     @State private var dragY: CGFloat = 0
     @State private var editing: Shot?
+    /// Held sideways, Edit turns the screen upright before the editor opens over it.
+    @State private var editPending = false
     /// The library grid fills the screen in place of the photo (its own screen, with a way
     /// straight back to the camera).
     @State private var showGrid = false
@@ -195,6 +200,8 @@ struct PhotoViewer: View {
     /// A shot is still saving: show its page ("Developing…") at once, over the camera's
     /// preview when it has arrived, never the previous photo meanwhile.
     private var showPending: Bool { awaitingCapture }
+    /// The phone is held sideways (the viewer turns with it): each bar fits on one row.
+    private var sideways: Bool { verticalSizeClass == .compact }
     private var selectedShot: Shot? { store.shot(forStringID: selectedID) }
 
     var body: some View {
@@ -274,7 +281,8 @@ struct PhotoViewer: View {
         .overlay(alignment: .topTrailing) { zoomCropButton(currentShot) }
         .overlay(alignment: .topTrailing) {
             if TestHooks.isUITest {
-                let state = "zoomed=\(pageZoomed ? 1 : 0) pinched=\(uiTestPinched ? 1 : 0) dragY=\(Int(dragY)) last=\(zoomProbe)"
+                let sel = store.orderedShots.firstIndex { $0.id.uuidString == selectedID } ?? -1
+                let state = "zoomed=\(pageZoomed ? 1 : 0) pinched=\(uiTestPinched ? 1 : 0) dragY=\(Int(dragY)) last=\(zoomProbe) sel=\(sel)"
                 Text(state)
                     .font(.system(size: 6))
                     .foregroundStyle(.white.opacity(0.02))
@@ -308,7 +316,7 @@ struct PhotoViewer: View {
             reconcileSelection()
             if openEditorOnAppear, !didAutoOpenEditor, let shot = selectedShot {
                 didAutoOpenEditor = true
-                editing = shot
+                edit(shot)
             }
         }
         .onChange(of: store.membershipVersion) { _, _ in reconcileSelection() }
@@ -355,7 +363,10 @@ struct PhotoViewer: View {
                         .presentationDragIndicator(.visible)
                 }
             Color.clear
-                .fullScreenCover(item: $editing) { shot in
+                .fullScreenCover(item: $editing, onDismiss: {
+                    // Back on the photo: it turns with the phone again.
+                    if ScreenOrientation.screen == .editor { ScreenOrientation.screen = .viewer }
+                }) { shot in
                     EditorView(shot: shot, store: store, defaultGrade: camera.settings.savedDefaultGrade,
                                onSetDefault: { grade in
                                    camera.update {
@@ -424,77 +435,87 @@ struct PhotoViewer: View {
     // MARK: Pager
 
     private func pager(currentShot: Shot?) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            LazyHStack(spacing: 0) {
-                ForEach(store.orderedShots) { shot in
-                    let id = shot.id.uuidString
-                    ShotPage(shot: shot, store: store, isCurrent: id == selectedID,
-                             developing: store.developing.contains(shot.id),
-                             isStuck: store.stuckDeveloping.contains(shot.id),
-                             pinned: pinned?.shot == shot.id ? pinned : nil,
-                             cropHandle: zoomCropHandle,
-                             callbacks: pageCallbacks)
-                        .equatable()
-                        .containerRelativeFrame([.horizontal, .vertical])
-                        .id(id)
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 0) {
+                    ForEach(store.orderedShots) { shot in
+                        let id = shot.id.uuidString
+                        ShotPage(shot: shot, store: store, isCurrent: id == selectedID,
+                                 developing: store.developing.contains(shot.id),
+                                 isStuck: store.stuckDeveloping.contains(shot.id),
+                                 pinned: pinned?.shot == shot.id ? pinned : nil,
+                                 cropHandle: zoomCropHandle,
+                                 callbacks: pageCallbacks)
+                            .equatable()
+                            .containerRelativeFrame([.horizontal, .vertical])
+                            .id(id)
+                    }
+                    // The shot being saved goes where it will land: newest, on the right.
+                    if showPending {
+                        PendingPage(image: camera.lastThumbnail)
+                            .containerRelativeFrame([.horizontal, .vertical])
+                            .contentShape(Rectangle())
+                            .onTapGesture(perform: toggleChrome)
+                            .id(Self.pendingID)
+                    }
                 }
-                // The shot being saved goes where it will land: newest, on the right.
-                if showPending {
-                    PendingPage(image: camera.lastThumbnail)
-                        .containerRelativeFrame([.horizontal, .vertical])
-                        .contentShape(Rectangle())
-                        .onTapGesture(perform: toggleChrome)
-                        .id(Self.pendingID)
-                }
+                .scrollTargetLayout()
             }
-            .scrollTargetLayout()
+            // Opens at the newest end (the right).
+            .defaultScrollAnchor(.trailing)
+            .scrollTargetBehavior(.paging)
+            .scrollPosition(id: $selectedID)
+            .ignoresSafeArea()
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+                // Turned sideways or upright: every page changed width, so land squarely on
+                // the same photo (never between two).
+                let turned = tracker.pagerSize != .zero && size != tracker.pagerSize
+                tracker.pagerSize = size
+                guard turned, let id = selectedID else { return }
+                DispatchQueue.main.async { proxy.scrollTo(id) }
+            }
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 24, coordinateSpace: .global)
+                    .updating($dismissDragActive) { v, active, _ in
+                        // Only arm the cancel safety net on downward drags: flipping @GestureState
+                        // on horizontal swipes invalidated `PhotoViewer.body` mid-swipe.
+                        if !active, v.translation.height > 0, v.translation.height > abs(v.translation.width) * 1.4 {
+                            active = true
+                        }
+                    }
+                    .onChanged { v in
+                        // Zoomed in (or pinching), a drag pans the photo; it never dismisses.
+                        guard !pageZoomed, !tracker.pinchedDuringDrag, !tracker.recentlyPinched else { return }
+                        if v.translation.height > 0, v.translation.height > abs(v.translation.width) * 1.4 {
+                            if dragY == 0 {
+                                ViewerEventProbe.shared.add("d")
+                                // If returning to the grid, make sure its cell frame is ready before release.
+                                if cameFromGrid { gridBridge.flushFocusScroll(to: currentShot?.id) }
+                            }
+                            dragY = v.translation.height
+                        }
+                    }
+                    .onEnded { v in
+                        ViewerEventProbe.shared.add("e\(tracker.pinchedDuringDrag ? 1 : 0)\(pageZoomed ? 1 : 0)y\(Int(dragY))")
+                        if pageZoomed || tracker.pinchedDuringDrag || tracker.recentlyPinched {
+                            if dragY != 0 { withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { dragY = 0 } }
+                            return
+                        }
+                        if dragY > 130 || v.predictedEndTranslation.height > 420 && dragY > 40 {
+                            if cameFromGrid {
+                                cameFromGrid = false
+                                returnToGrid()
+                            } else {
+                                tracker.dismissing = true
+                                ViewerEventProbe.shared.add("X")
+                                dismiss()
+                            }
+                        } else if dragY != 0 {
+                            withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { dragY = 0 }
+                        }
+                    }
+            )
         }
-        // Opens at the newest end (the right).
-        .defaultScrollAnchor(.trailing)
-        .scrollTargetBehavior(.paging)
-        .scrollPosition(id: $selectedID)
-        .ignoresSafeArea()
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 24, coordinateSpace: .global)
-                .updating($dismissDragActive) { v, active, _ in
-                    // Only arm the cancel safety net on downward drags: flipping @GestureState
-                    // on horizontal swipes invalidated `PhotoViewer.body` mid-swipe.
-                    if !active, v.translation.height > 0, v.translation.height > abs(v.translation.width) * 1.4 {
-                        active = true
-                    }
-                }
-                .onChanged { v in
-                    // Zoomed in (or pinching), a drag pans the photo; it never dismisses.
-                    guard !pageZoomed, !tracker.pinchedDuringDrag, !tracker.recentlyPinched else { return }
-                    if v.translation.height > 0, v.translation.height > abs(v.translation.width) * 1.4 {
-                        if dragY == 0 {
-                            ViewerEventProbe.shared.add("d")
-                            // If returning to the grid, make sure its cell frame is ready before release.
-                            if cameFromGrid { gridBridge.flushFocusScroll(to: currentShot?.id) }
-                        }
-                        dragY = v.translation.height
-                    }
-                }
-                .onEnded { v in
-                    ViewerEventProbe.shared.add("e\(tracker.pinchedDuringDrag ? 1 : 0)\(pageZoomed ? 1 : 0)y\(Int(dragY))")
-                    if pageZoomed || tracker.pinchedDuringDrag || tracker.recentlyPinched {
-                        if dragY != 0 { withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { dragY = 0 } }
-                        return
-                    }
-                    if dragY > 130 || v.predictedEndTranslation.height > 420 && dragY > 40 {
-                        if cameFromGrid {
-                            cameFromGrid = false
-                            returnToGrid()
-                        } else {
-                            tracker.dismissing = true
-                            ViewerEventProbe.shared.add("X")
-                            dismiss()
-                        }
-                    } else if dragY != 0 {
-                        withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { dragY = 0 }
-                    }
-                }
-        )
     }
 
     /// Brings the grid back with the photo flying from where it is on screen into its cell,
@@ -551,7 +572,7 @@ struct PhotoViewer: View {
             .buttonStyle(PressScaleStyle(scale: 0.94))
             .padding(.trailing, 14)
             // Under the top bar and its info line when they show.
-            .padding(.top, chromeHidden ? 8 : 108)
+            .padding(.top, chromeHidden ? 8 : (sideways ? 64 : 108))
             .transition(.opacity)
             .accessibilityIdentifier("viewer.zoomCrop")
             .accessibilityLabel("Crop to what's on screen")
@@ -608,7 +629,12 @@ struct PhotoViewer: View {
                 }
                 circleButton(working ? "hourglass" : "square.and.arrow.up", id: "viewer.share") { share() }
                     .disabled(shot == nil || working)
-                Spacer()
+                Spacer(minLength: 0)
+                if sideways {
+                    // Sideways there's room for the photo's details between the buttons.
+                    infoLine(shot).frame(maxWidth: 440)
+                    Spacer(minLength: 0)
+                }
                 moreMenu(shot)
                 circleButton(shot?.keep == true ? "bookmark.fill" : "bookmark", id: "viewer.keep",
                              tint: shot?.keep == true ? .tan : .white) {
@@ -635,16 +661,12 @@ struct PhotoViewer: View {
                 }
                     .disabled(shot == nil)
             }
-            if shot != nil {
-                LiveInfoLine(store: store, scrubState: scrubState, fallbackShot: shot)
-            } else if selectedID == Self.pendingID {
-                Text("Saving…").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
-            }
+            if !sideways { infoLine(shot) }
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 14)
-        .padding(.top, 6)
-        .padding(.bottom, 14)
+        .padding(.top, sideways ? 4 : 6)
+        .padding(.bottom, sideways ? 10 : 14)
         .background(
             LinearGradient(colors: [.black.opacity(0.75), .clear], startPoint: .top, endPoint: .bottom)
                 .ignoresSafeArea()
@@ -652,53 +674,104 @@ struct PhotoViewer: View {
         )
     }
 
-    private func bottomBar(_ shot: Shot?) -> some View {
-        VStack(spacing: 10) {
-            HStack {
-                circleButton("square.grid.2x2", id: "viewer.grid") { returnToGrid() }
-                Spacer()
-                Button {
-                    if let shot { editing = shot }
-                } label: {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 18, weight: .semibold))
-                        .frame(width: 52, height: 44)
-                        .background(.ultraThinMaterial, in: Capsule())
-                }
-                .buttonStyle(PressScaleStyle(scale: 0.94))
-                // Not while its first develop is settling the grade (the editor would start
-                // from, and save, an unsettled one).
-                .disabled(shot == nil || shot.map(awaitingFirstSettle) == true)
-                .accessibilityIdentifier("viewer.edit")
-                Spacer()
-                Button { export() } label: {
-                    ZStack {
-                        Circle().fill(Color.tan)
-                        if working {
-                            ProgressView().tint(.black)
-                        } else {
-                            Image(systemName: "square.and.arrow.down")
-                                .font(.system(size: 17, weight: .bold))
-                                .foregroundStyle(.black)
-                        }
-                    }
-                    .frame(width: 44, height: 44)
-                }
-                .buttonStyle(PressScaleStyle(scale: 0.94))
-                .disabled(shot == nil || working)
-                .accessibilityIdentifier("viewer.export")
-            }
-            .padding(.horizontal, 20)
-            Filmstrip(store: store, selectedID: $selectedID, scrubState: scrubState)
-                .frame(height: 54)
+    @ViewBuilder
+    private func infoLine(_ shot: Shot?) -> some View {
+        if shot != nil {
+            LiveInfoLine(store: store, scrubState: scrubState, fallbackShot: shot)
+        } else if selectedID == Self.pendingID {
+            Text("Saving…").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
         }
-        .padding(.bottom, 6)
-        .padding(.top, 30)
+    }
+
+    /// Upright: grid · Edit · Export above the filmstrip. Sideways: one row, with the
+    /// filmstrip between them, so more of the photo shows.
+    private func bottomBar(_ shot: Shot?) -> some View {
+        Group {
+            if sideways {
+                HStack(spacing: 14) {
+                    circleButton("square.grid.2x2", id: "viewer.grid") { returnToGrid() }
+                    Filmstrip(store: store, selectedID: $selectedID, scrubState: scrubState)
+                        .frame(height: 54)
+                    editButton(shot)
+                    exportButton(shot)
+                }
+                .padding(.horizontal, 20)
+            } else {
+                VStack(spacing: 10) {
+                    HStack {
+                        circleButton("square.grid.2x2", id: "viewer.grid") { returnToGrid() }
+                        Spacer()
+                        editButton(shot)
+                        Spacer()
+                        exportButton(shot)
+                    }
+                    .padding(.horizontal, 20)
+                    Filmstrip(store: store, selectedID: $selectedID, scrubState: scrubState)
+                        .frame(height: 54)
+                }
+            }
+        }
+        .padding(.bottom, sideways ? 2 : 6)
+        .padding(.top, sideways ? 14 : 30)
         .background(
             LinearGradient(colors: [.clear, .black.opacity(0.8)], startPoint: .top, endPoint: .bottom)
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
         )
+    }
+
+    private func editButton(_ shot: Shot?) -> some View {
+        Button {
+            if let shot { edit(shot) }
+        } label: {
+            Image(systemName: "slider.horizontal.3")
+                .font(.system(size: 18, weight: .semibold))
+                .frame(width: 52, height: 44)
+                .background(.ultraThinMaterial, in: Capsule())
+        }
+        .buttonStyle(PressScaleStyle(scale: 0.94))
+        // Not while its first develop is settling the grade (the editor would start
+        // from, and save, an unsettled one), nor while the screen turns upright for it.
+        .disabled(shot == nil || shot.map(awaitingFirstSettle) == true || editPending)
+        .accessibilityIdentifier("viewer.edit")
+    }
+
+    private func exportButton(_ shot: Shot?) -> some View {
+        Button { export() } label: {
+            ZStack {
+                Circle().fill(Color.tan)
+                if working {
+                    ProgressView().tint(.black)
+                } else {
+                    Image(systemName: "square.and.arrow.down")
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundStyle(.black)
+                }
+            }
+            .frame(width: 44, height: 44)
+        }
+        .buttonStyle(PressScaleStyle(scale: 0.94))
+        .disabled(shot == nil || working)
+        .accessibilityIdentifier("viewer.export")
+    }
+
+    /// Opens the editor, which is always upright: held sideways, the screen turns upright
+    /// first, then the editor slides up (never laid out sideways, never turning under you).
+    private func edit(_ shot: Shot) {
+        guard editing == nil, !editPending else { return }
+        let turnFirst = ScreenOrientation.isSideways
+        ScreenOrientation.screen = .editor
+        guard turnFirst else {
+            editing = shot
+            return
+        }
+        editPending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + ScreenOrientation.turnUpright) {
+            editPending = false
+            // Not if the viewer was closed meanwhile.
+            guard ScreenOrientation.screen == .editor else { return }
+            editing = shot
+        }
     }
 
     /// A RAW shot whose first develop hasn't settled its grade yet (the editor would start
@@ -783,7 +856,7 @@ struct PhotoViewer: View {
         .background(.ultraThinMaterial, in: Capsule())
         .environment(\.colorScheme, .dark)
         .frame(maxHeight: .infinity, alignment: .top)
-        .padding(.top, 110)
+        .padding(.top, sideways ? 66 : 110)
     }
 
     // MARK: Actions

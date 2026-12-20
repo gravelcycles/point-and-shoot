@@ -52,11 +52,14 @@ enum TestHooks {
         }
     }
 
+    /// 4:3 wide, except every second one (the middle of three) is upright 3:4, so the
+    /// viewer is tested with both shapes held either way.
     static func solidJPEG(_ i: Int, of n: Int) -> Data? {
         let hue = CGFloat(i) / CGFloat(max(n, 1))
-        let image = UIGraphicsImageRenderer(size: CGSize(width: 400, height: 300)).image { ctx in
+        let size = i % 2 == 1 ? CGSize(width: 300, height: 400) : CGSize(width: 400, height: 300)
+        let image = UIGraphicsImageRenderer(size: size).image { ctx in
             UIColor(hue: hue, saturation: 0.7, brightness: 0.9, alpha: 1).setFill()
-            ctx.fill(CGRect(x: 0, y: 0, width: 400, height: 300))
+            ctx.fill(CGRect(origin: .zero, size: size))
         }
         return image.jpegData(compressionQuality: 0.8)
     }
