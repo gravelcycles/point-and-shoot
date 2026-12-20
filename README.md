@@ -190,6 +190,11 @@ clean `.dng` files. Nothing reaches your camera roll until you tap Export, or tu
 
 - **Viewer**: the newest shot on the right and older ones to the left, as in Photos, with a
   filmstrip of every shot underneath. Swipe down to get back to shooting.
+  - **Turn the phone sideways** and the viewer and grid turn with it (the camera and the
+    editor stay upright; the camera turns its icons instead). Sideways, the buttons and
+    the photo's details share one thin row at the top, and the grid, filmstrip, Edit and
+    Export one at the bottom; the grid shows about eight photos a row. Edit from a
+    sideways photo turns the screen upright first, then opens the editor.
   - **Zoom like Photos**: pinch (zoom and move at the same time), double-tap to zoom in on
     a spot or back out. Zoomed in, it re-renders from the RAW at full resolution.
   - **Crop to what you've zoomed in on** (like iOS 17 Photos): zoomed in, a **Crop** button

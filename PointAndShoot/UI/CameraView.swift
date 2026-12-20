@@ -147,7 +147,19 @@ struct CameraView: View {
             // developing has been saved.
             if open {
                 camera.suspendForBrowsing()
+                #if !APP_EXTENSION
+                // The viewer turns with the phone once it has slid up over the camera, so
+                // the camera underneath never turns sideways.
+                Task {
+                    try? await Task.sleep(for: ScreenOrientation.viewerSettle)
+                    if showLibrary, ScreenOrientation.screen == .camera { ScreenOrientation.screen = .viewer }
+                }
+                #endif
             } else {
+                #if !APP_EXTENSION
+                // Upright again as the viewer (and any editor over it) closes.
+                ScreenOrientation.screen = .camera
+                #endif
                 camera.resumeAfterBrowsing()
                 motion.start()
                 #if !APP_EXTENSION

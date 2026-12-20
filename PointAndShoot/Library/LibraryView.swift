@@ -93,7 +93,8 @@ struct RollGrid: View, Equatable {
     /// When the last long press ended: its finger lifting is not a tap.
     @State private var pressEnded = Date.distantPast
 
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 2), count: 4)
+    /// Four across held upright on every iPhone, about eight sideways (like Photos).
+    static let columns = [GridItem(.adaptive(minimum: 88), spacing: 2)]
 
     private var selectedShots: [Shot] { store.shots.filter { selected.contains($0.id) } }
 
@@ -104,7 +105,7 @@ struct RollGrid: View, Equatable {
         NavigationStack {
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVGrid(columns: columns, spacing: 2, pinnedViews: [.sectionHeaders]) {
+                    LazyVGrid(columns: Self.columns, spacing: 2, pinnedViews: [.sectionHeaders]) {
                         ForEach(store.dayGroups) { group in
                             Section {
                                 ForEach(group.shots) { shot in
@@ -604,7 +605,6 @@ struct TrashView: View {
     let store: ShotStore
     @Environment(\.dismiss) private var dismiss
     @State private var confirmEmpty = false
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 2), count: 4)
 
     var body: some View {
         NavigationStack {
@@ -612,7 +612,7 @@ struct TrashView: View {
                 Text("Photos here are deleted for good 30 days after they were moved to the Trash. Tap one to put it back.")
                     .font(.footnote).foregroundStyle(.secondary)
                     .padding(.horizontal, 16).padding(.vertical, 10)
-                LazyVGrid(columns: columns, spacing: 2) {
+                LazyVGrid(columns: RollGrid.columns, spacing: 2) {
                     ForEach(store.trash) { shot in
                         ShotThumbnail(shot: shot, store: store)
                             .aspectRatio(1, contentMode: .fill)
