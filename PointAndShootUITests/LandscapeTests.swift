@@ -78,7 +78,8 @@ final class LandscapeTests: XCTestCase {
     }
 
     private func attach(_ name: String) {
-        let shot = XCTAttachment(screenshot: app.screenshot())
+        // The whole screen: `app.screenshot()` crops a sideways simulator to a corner.
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         shot.name = name
         shot.lifetime = .keepAlways
         add(shot)
@@ -116,8 +117,9 @@ final class LandscapeTests: XCTestCase {
         // Clear of the Dynamic Island / notch, which is at a side when sideways.
         XCTAssertGreaterThanOrEqual(top[0].minX, 40, "Close is under the camera housing: \(top[0])", file: file, line: line)
         XCTAssertLessThanOrEqual(top.last!.maxX, s.width - 40, "Delete is under the camera housing", file: file, line: line)
-        // The photo's details sit in the top row, between the buttons.
-        let badge = element("viewer.info.badge")
+        // The photo's details sit in the top row, between the buttons. (The bar's own
+        // identifier covers its parts', so this finds its first part.)
+        let badge = element("viewer.info")
         XCTAssertTrue(badge.waitForExistence(timeout: 3), "no photo details", file: file, line: line)
         XCTAssertGreaterThan(badge.frame.minX, top[1].maxX, "details overlap Share", file: file, line: line)
         XCTAssertLessThan(badge.frame.maxY, s.height * 0.25, "details aren't in the top row: \(badge.frame)", file: file, line: line)

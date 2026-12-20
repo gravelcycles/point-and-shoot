@@ -40,8 +40,20 @@ enum ScreenOrientation {
         UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
     }
 
-    /// Tells iOS the allowed orientations changed: it then turns to the way the phone is
-    /// held, if that's allowed. Going back to upright is also asked for explicitly.
+    /// The screen orientation matching the way the phone is held, when that's sideways.
+    /// iOS stops reporting the phone's turns under Rotation Lock, so then it's nil.
+    private static var heldSideways: UIInterfaceOrientationMask? {
+        switch UIDevice.current.orientation {
+        case .landscapeLeft: .landscapeRight   // the phone's left is the screen's right
+        case .landscapeRight: .landscapeLeft
+        default: nil
+        }
+    }
+
+    /// Tells iOS the allowed orientations changed. iOS turns by itself only when the way
+    /// the screen is now stops being allowed, so the other cases are asked for: upright for
+    /// the camera and editor, and sideways when the viewer opens (or the editor closes)
+    /// with the phone already held sideways.
     private static func apply() {
         let mask = allowed
         for scene in scenes {
@@ -52,16 +64,30 @@ enum ScreenOrientation {
                     vc = v.presentedViewController
                 }
             }
-            if mask == .portrait, scene.interfaceOrientation != .portrait {
-                scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { error in
-                    Diag.error(.ui, "couldn't turn upright", error)
-                }
+            let now = scene.interfaceOrientation
+            if mask == .portrait, now != .portrait {
+                turn(scene, to: .portrait)
+            } else if now == .portrait, let held = heldSideways, mask.contains(held) {
+                turn(scene, to: held)
             }
+        }
+    }
+
+    private static func turn(_ scene: UIWindowScene, to mask: UIInterfaceOrientationMask) {
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { error in
+            Diag.error(.ui, "couldn't turn the screen", error)
         }
     }
 }
 
 final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        // `UIDevice.orientation` stays .unknown without this (`ScreenOrientation.heldSideways`).
+        UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+        return true
+    }
+
     func application(_ application: UIApplication,
                      supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
         ScreenOrientation.allowed
