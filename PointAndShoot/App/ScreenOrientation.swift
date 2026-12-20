@@ -69,10 +69,10 @@ enum ScreenOrientation {
             }
             if allowed == .portrait {
                 if scene.interfaceOrientation != .portrait { turn(scene, to: .portrait) }
-            } else if let sliding {
-                sliding.animate(alongsideTransition: nil) { _ in turnSidewaysIfHeld(scene) }
             } else {
-                turnSidewaysIfHeld(scene)
+                // `animate` is false when it can't queue (the slide just ended): turn now.
+                let waits = sliding?.animate(alongsideTransition: nil) { _ in turnSidewaysIfHeld(scene) } ?? false
+                if !waits { turnSidewaysIfHeld(scene) }
             }
         }
     }
