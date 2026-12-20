@@ -230,6 +230,9 @@ struct EditRecipe: Codable, Equatable {
     // Color mixer: 8 bands × (hue, saturation, luminance), -100…100. Stored only when
     // used (nil = untouched), which also keeps older saved edits decoding fine.
     var mixer: [Double]?
+    /// Custom color mixer points picked via the photo eyedropper or color wheel (each with
+    /// its own Hue / Saturation / Luminance shifts and Range). nil when empty so older edits decode fine.
+    var colorPoints: [ColorMixerPoint]?
 
     /// Local adjustment masks (Sky, Subject, People, Background, Radial, Linear, Brush).
     /// nil when empty so untouched recipes never write a `masks` key and older edits decode fine.
@@ -557,6 +560,16 @@ struct EditRecipe: Codable, Equatable {
         set { mixer = newValue.allSatisfy { $0 == 0 } ? nil : newValue }
     }
 
+    var colorPointList: [ColorMixerPoint] {
+        get { colorPoints ?? [] }
+        set { colorPoints = newValue.isEmpty ? nil : newValue }
+    }
+
+    /// True if either any classic band or any custom picked color point has non-zero H/S/L adjustments.
+    var hasActiveMixer: Bool {
+        (mixer?.contains { $0 != 0 } == true) || (colorPoints?.contains(where: \.isActive) == true)
+    }
+
     var maskList: [EditMask] {
         get { masks ?? [] }
         set { masks = newValue.isEmpty ? nil : newValue }
@@ -603,6 +616,9 @@ struct EditRecipe: Codable, Equatable {
             // fail the whole recipe (every slider, look and crop of the photo).
             if let masks = saved["masks"] as? [[String: Any]] {
                 saved["masks"] = EditMask.tolerant(masks)
+            }
+            if let points = saved["colorPoints"] as? [[String: Any]] {
+                saved["colorPoints"] = ColorMixerPoint.tolerant(points)
             }
             return saved
         }

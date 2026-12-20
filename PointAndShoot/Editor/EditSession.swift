@@ -131,6 +131,14 @@ final class EditSession {
     var liveMaskRegion: MaskRegionTap? = nil {
         didSet { if liveMaskRegion != oldValue { overlayRevision &+= 1 } }
     }
+    /// Editor-only Color Mixer Isolate preview: desaturates everything outside this band or point.
+    var mixerIsolate: ColorMixer.IsolateTarget? = nil {
+        didSet { if mixerIsolate != oldValue { overlayRevision &+= 1 } }
+    }
+    /// Cached 256 px pre-mixer sRGB buffer for 120 fps eyedropper sampling without GPU stalls.
+    @ObservationIgnored private var mixerSampleCache: (key: EditRecipe, buffer: ColorMixer.SampleBuffer)?
+    @ObservationIgnored private var mixerSampleTask: Task<Void, Never>?
+    @ObservationIgnored private var mixerSampleGeneration = 0
     private var useDetail: Bool { zoomedIn && detailReady }
     /// Changes when the preview switches between fit and zoomed-in detail source.
     var detailSourceKey: Int { (useDetail ? 2 : 0) + (isLoading ? 1 : 0) }
@@ -429,9 +437,65 @@ final class EditSession {
                                      people: peopleMasks, appleToneOff: source.appleToneOff,
                                      maskAssets: maskAssets, maskCacheID: shot.id.uuidString,
                                      overlayMask: overlayMask, liveMaskStroke: includeOverlay ? liveMaskStroke : nil,
-                                     liveMaskRegion: includeOverlay ? liveMaskRegion : nil)
+                                     liveMaskRegion: includeOverlay ? liveMaskRegion : nil,
+                                     mixerIsolate: includeOverlay ? mixerIsolate : nil)
         if includeOverlay { previewGraphCache = (key, out) }
         return out
+    }
+
+    /// Pre-mixer key: excludes mixer bands, custom points and B&W mono so moving mixer
+    /// sliders (or switching B&W) doesn't invalidate or desaturate the eyedropper's source buffer.
+    private static func preMixerKey(_ r: EditRecipe) -> EditRecipe {
+        var k = r
+        k.mixer = nil
+        k.colorPoints = nil
+        k.mono = false
+        return k
+    }
+
+    /// Pre-mixer graded CIImage (reflects look, WB, exposure, masks and crop, before Color Mixer & B&W).
+    private func preMixerPreview() -> CIImage? {
+        guard let source = sourcePreview() else { return placeholder }
+        var pre = recipe
+        pre.mono = false
+        return EditPipeline.apply(pre, to: source.image, developedFromRAW: developsFromRAW, appleTone: appleToneMap,
+                                  people: peopleMasks, appleToneOff: source.appleToneOff,
+                                  maskAssets: maskAssets, maskCacheID: shot.id.uuidString,
+                                  skipMixer: true)
+    }
+
+    /// Pre-renders a 256 px pre-mixer sRGB buffer off the main thread when the eyedropper arms
+    /// so dragging across the photo samples pixels at 120 fps.
+    func prepareMixerSampleBuffer() {
+        guard !isLoading else { return }
+        let key = Self.preMixerKey(recipe)
+        if mixerSampleCache?.key == key { return }
+        guard let image = preMixerPreview() else { return }
+        mixerSampleTask?.cancel()
+        mixerSampleGeneration &+= 1
+        let gen = mixerSampleGeneration
+        let box = CIImageBox(image: image)
+        mixerSampleTask = Task {
+            let buffer = await Task.detached(priority: .userInitiated) { () -> ColorMixer.SampleBuffer? in
+                ColorMixer.SampleBuffer.make(from: box.image, context: Self.histogramContext, maxSide: 256)
+            }.value
+            guard !Task.isCancelled, self.mixerSampleGeneration == gen, let buffer else { return }
+            self.mixerSampleCache = (key, buffer)
+        }
+    }
+
+    /// Samples a 5×5 patch at normalized top-left framed coordinates (0…1) from the pre-mixer photo.
+    func samplePreMixerColor(at framed: MaskPoint) -> ColorMixer.Sample? {
+        let key = Self.preMixerKey(recipe)
+        if let cached = mixerSampleCache, cached.key == key {
+            return cached.buffer.sample(at: framed)
+        }
+        // Fallback if the user tapped before the ~5 ms async warm-up completed.
+        guard let image = preMixerPreview(),
+              let buffer = ColorMixer.SampleBuffer.make(from: image, context: Self.histogramContext, maxSide: 256)
+        else { return nil }
+        mixerSampleCache = (key, buffer)
+        return buffer.sample(at: framed)
     }
 
     /// The image the grade applies to, and (while Apple Tone's Amount blends) the RAW
@@ -600,6 +664,9 @@ final class EditSession {
         maskAssetsTask = nil
         samPrewarmTask?.cancel()
         samPrewarmTask = nil
+        mixerSampleTask?.cancel()
+        mixerSampleTask = nil
+        mixerSampleCache = nil
         isPreparingSAM = false
         MLMaskRuntime.unloadAll(reason: "editor closed")
         MaskEngine.clearMaskImages()

@@ -235,6 +235,15 @@ clean `.dng` files. Nothing reaches your camera roll until you tap Export, or tu
 - **Edit** opens the editor: **Looks · Tone · Color · Mask · Film · Texture · Crop**, each with labelled
   sliders (double-tap one to reset it, or double-tap a tab's pill, like Balance or Grain,
   to reset all of its sliders at once; every drag and reset is one Undo step).
+  - **Color → Mixer**: adjust individual colours without touching greys. **Bands** gives
+    8 classic colour families with live colour-gradient **Hue**, **Saturation**, and
+    **Luminance** sliders all visible together (double-tap a swatch to reset that band).
+    **Wheel** lets you pick up to 6 exact target colours on an interactive colour wheel
+    with **Hue**, **Saturation**, **Luminance**, and **Range** (narrow surgical to broad
+    family). Tap **Pick** (eyedropper) and drag across the photo under a live magnifier
+    loupe to sample any colour directly (selects the matching band in Bands, or pins a
+    custom point at that exact hue & saturation in Wheel), and tap the **eye** button to
+    desaturate untouched areas and see which pixels are affected.
   - **Mask**: local lighting, tone curve, colour and detail edits for any region of the photo —
     **Select** (tap/swipe surfaces + **All Similar**, or drag a rough **Box** / **Lasso** that
     tightens or grows to fit), plus **Sky**, **Subject**, **People**, **Foreground**,
