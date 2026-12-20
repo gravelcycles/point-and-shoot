@@ -211,7 +211,8 @@ clean `.dng` files. Nothing reaches your camera roll until you tap Export, or tu
   photo Keep; turning it on asks whether to keep the photos you already have too, or let
   them keep their countdown. Turning it off doesn't change photos already taken.
 - **Edit** opens the editor: **Looks · Tone · Color · Mask · Film · Texture · Crop**, each with labelled
-  sliders (double-tap one to reset it; every drag is one Undo step).
+  sliders (double-tap one to reset it, or double-tap a tab's pill, like Balance or Grain,
+  to reset all of its sliders at once; every drag and reset is one Undo step).
   - **Mask**: local lighting, tone curve, colour and detail edits for any region of the photo —
     **Select** (tap/swipe surfaces + **All Similar**, or drag a rough **Box** / **Lasso** that
     tightens or grows to fit), plus **Sky**, **Subject**, **People**, **Foreground**,

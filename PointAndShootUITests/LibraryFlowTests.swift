@@ -216,6 +216,53 @@ final class LibraryFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["viewer.edit"].waitForExistence(timeout: 6), "✓ didn't close the editor")
     }
 
+    /// Double-tapping a sub-tab pill puts every slider in it back to its default (Balance:
+    /// Warmth and Tint) as one Undo step. An untouched pill, and the tool tabs, do nothing.
+    func testDoubleTappingASubTabPillResetsItsSliders() {
+        openViewer()
+        app.buttons["viewer.edit"].tap()
+        let save = app.buttons["editor.save"]
+        XCTAssertTrue(save.waitForExistence(timeout: 8))
+        expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: save)
+        waitForExpectations(timeout: 10)
+        let undo = app.buttons["editor.undo"]
+        app.buttons["editor.tool.color"].tap()
+        let balance = app.buttons["editor.sub.balance"]
+        XCTAssertTrue(balance.waitForExistence(timeout: 3), "Color has no Balance")
+        balance.doubleTap()
+        XCTAssertFalse(undo.isEnabled, "double-tapping an untouched pill made an edit")
+
+        let warmth = app.descendants(matching: .any).matching(identifier: "editor.slider.warmth").firstMatch
+        let tint = app.descendants(matching: .any).matching(identifier: "editor.slider.tint").firstMatch
+        XCTAssertTrue(warmth.waitForExistence(timeout: 3) && tint.exists, "Balance has no Warmth and Tint")
+        let warmthDefault = warmth.value as? String
+        let tintDefault = tint.value as? String
+        warmth.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
+            .press(forDuration: 0.05, thenDragTo: warmth.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.75)))
+        tint.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
+            .press(forDuration: 0.05, thenDragTo: tint.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.75)))
+        XCTAssertNotEqual(warmth.value as? String, warmthDefault, "dragging Warmth didn't change it")
+        XCTAssertNotEqual(tint.value as? String, tintDefault, "dragging Tint didn't change it")
+
+        // The tool tab isn't a pill: double-tapping it resets nothing.
+        app.buttons["editor.tool.color"].doubleTap()
+        Thread.sleep(forTimeInterval: 0.5)
+        XCTAssertNotEqual(warmth.value as? String, warmthDefault, "double-tapping the Color tool reset Warmth")
+
+        balance.doubleTap()
+        let reset = NSPredicate { _, _ in
+            warmth.value as? String == warmthDefault && tint.value as? String == tintDefault
+        }
+        let resetDone = expectation(for: reset, evaluatedWith: nil)
+        wait(for: [resetDone], timeout: 3)
+
+        // One Undo step brings both back.
+        undo.tap()
+        Thread.sleep(forTimeInterval: 0.5)
+        XCTAssertNotEqual(warmth.value as? String, warmthDefault, "Undo didn't bring Warmth back")
+        XCTAssertNotEqual(tint.value as? String, tintDefault, "Undo didn't bring Tint back")
+    }
+
     /// Tone has no duplicated Sky, Light or Whites/Blacks; Film tool shows on film looks with
     /// Printer Lights; + More opens only for the current tool and auto-closes on panel switch.
     func testFilmToolAndAutoClosingMoreAndRemovedToneTabs() {

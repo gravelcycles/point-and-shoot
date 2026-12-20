@@ -943,7 +943,11 @@ struct EditorView: View {
                                 )
                         }
                         .buttonStyle(PressScaleStyle(scale: 0.94))
+                        // Double-tap a pill: everything in it back to its default (like a
+                        // slider's double-tap). The tool tabs below don't do this.
+                        .simultaneousGesture(TapGesture(count: 2).onEnded { resetSubTab(tab) })
                         .accessibilityIdentifier("editor.sub.\(tab.id)")
+                        .accessibilityAction(named: "Reset \(tab.name)") { resetSubTab(tab) }
                     }
                     // Per-panel `+ More` / `- Less` toggle (only shown on tools with extra controls;
                     // auto-collapses whenever you switch panels).
@@ -1704,6 +1708,54 @@ struct EditorView: View {
             }
             return false
         }
+    }
+
+    /// Double-tapping a sub-tab pill: every control in it back to the active look's default
+    /// (the whole mixer, all three tinting zones, every curve channel and the parametric
+    /// sliders), as one Undo step. Already at its defaults, nothing happens.
+    private func resetSubTab(_ tab: EditorSubTab) {
+        let base = lookBaseline
+        func reset(_ r: inout EditRecipe) {
+            switch tab.id {
+            case "toneCurve":
+                r.pointCurveRGB = base.pointCurveRGB
+                r.pointCurveR = base.pointCurveR
+                r.pointCurveG = base.pointCurveG
+                r.pointCurveB = base.pointCurveB
+                r.curveHighlights = base.curveHighlights
+                r.curveLights = base.curveLights
+                r.curveDarks = base.curveDarks
+                r.curveShadows = base.curveShadows
+            case "mixer":
+                r.mixer = base.mixer
+            case "tinting":
+                r.gradeShadowHue = base.gradeShadowHue
+                r.gradeShadowAmount = base.gradeShadowAmount
+                r.gradeMidHue = base.gradeMidHue
+                r.gradeMidAmount = base.gradeMidAmount
+                r.gradeHighlightHue = base.gradeHighlightHue
+                r.gradeHighlightAmount = base.gradeHighlightAmount
+            default:
+                for control in tab.controls {
+                    switch control {
+                    case .slider(let a): r[keyPath: a.keyPath] = defaultValue(a)
+                    case .toggle(_, _, let kp): r[keyPath: kp] = base[keyPath: kp]
+                    default: break
+                    }
+                }
+            }
+        }
+        var untouched = session.recipe
+        reset(&untouched)
+        guard untouched != session.recipe else { return }
+        // As a slider edit does: an older film photo moves to the current film math first.
+        var r = (session.recipe.film != nil && session.recipe.film?.engine != FilmRecipe.currentEngine)
+            ? FilmMigration.migrate(session.recipe, developsFromRAW: session.developsFromRAW).recipe
+            : session.recipe
+        reset(&r)
+        pushUndo()
+        Haptics.impact(.medium)
+        withAnimation(.snappy) { session.recipe = r }
     }
 
     private func hasHiddenAdvancedEdits(in t: EditorTool) -> Bool {
