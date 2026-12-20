@@ -618,6 +618,27 @@ struct EditRecipe: Codable, Equatable {
         crop == CGRect(x: 0, y: 0, width: 1, height: 1) && straighten == 0 && quarterTurns % 4 == 0 && !flipped
     }
 
+    /// Where the photo is cropped, straightened, turned and flipped: what Reset Crop undoes
+    /// (and its Undo puts back), leaving the grade alone.
+    struct Geometry: Equatable {
+        var crop = CGRect(x: 0, y: 0, width: 1, height: 1)
+        var straighten: Double = 0
+        var quarterTurns = 0
+        var flipped = false
+        /// The whole photo, upright and unflipped.
+        static let original = Geometry()
+    }
+
+    var geometry: Geometry {
+        get { Geometry(crop: crop, straighten: straighten, quarterTurns: quarterTurns, flipped: flipped) }
+        set {
+            crop = newValue.crop
+            straighten = newValue.straighten
+            quarterTurns = newValue.quarterTurns
+            flipped = newValue.flipped
+        }
+    }
+
     /// This recipe's look (tone, color, detail, effects) on top of `target`'s crop and RAW
     /// settings — for pasting an edit onto another photo.
     /// This edit with a look picked: tone and colour reset to the look's, crop and RAW

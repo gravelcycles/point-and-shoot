@@ -164,9 +164,16 @@ struct PhotoViewer: View {
 
     struct Banner: Equatable {
         var text: String
-        /// Shots that "Undo" brings back from the trash.
-        var undoTrash: [UUID] = []
+        /// What its Undo button takes back (no button when nil).
+        var undo: Undo? = nil
         let id = UUID()
+
+        enum Undo: Equatable {
+            /// Shots to bring back from the trash.
+            case trash([UUID])
+            /// A shot's crop (straighten, turns, flip) before it was cropped or reset.
+            case crop(UUID, EditRecipe.Geometry)
+        }
     }
 
     private let openEditorOnAppear: Bool
@@ -552,11 +559,13 @@ struct PhotoViewer: View {
     }
 
     /// Crops the grade to the visible region (composed with any crop it has), saved like any
-    /// edit; Edit → Crop → Reset takes it back. The photo flies back to fit as the new crop.
+    /// edit; the message's Undo, or ⋯ → Reset Crop, takes it back. The photo flies back to
+    /// fit as the new crop.
     private func zoomCrop() {
         guard let shot = selectedShot, !awaitingFirstSettle(shot),
               let view = zoomCropHandle.view, let shown = view.cropToVisible() else { return }
         var recipe = store.recipe(for: shot.id)
+        let geometry = recipe.geometry
         let before = recipe.crop
         recipe.crop = CropGeometry.composed(before, region: shown.region)
         pinned = PinnedCrop(shot: shot.id, revision: shot.revision, image: shown.image)
@@ -564,7 +573,7 @@ struct PhotoViewer: View {
         Haptics.impact(.light)
         if store.setRecipe(recipe, for: shot.id) {
             Diag.log(.viewer, "zoom crop \(shot.id.uuidString.prefix(8)): \(before) → \(recipe.crop)")
-            show(Banner(text: "Cropped · Edit → Crop → Reset to undo"), seconds: 2.4)
+            show(Banner(text: "Cropped", undo: .crop(shot.id, geometry)), seconds: 4)
         } else {
             pinned = nil
             show(Banner(text: "Couldn't save the crop. Is the phone's storage full?"), seconds: 4)
@@ -718,6 +727,11 @@ struct PhotoViewer: View {
             }
             Button { pasteGrade() } label: { Label("Paste Grade", systemImage: "doc.on.clipboard") }
                 .accessibilityIdentifier("viewer.pasteGrade")
+            // Only when there's something to reset: cropped, straightened, turned or flipped.
+            if let shot, !(store.cachedRecipe(for: shot.id) ?? store.recipe(for: shot.id)).isGeometryIdentity {
+                Button { resetCrop(shot) } label: { Label("Reset Crop", systemImage: "crop") }
+                    .accessibilityIdentifier("viewer.resetCrop")
+            }
             Divider()
             Button { confirmArchive = true } label: { Label("Archive RAW…", systemImage: "archivebox") }
                 .accessibilityIdentifier("viewer.archive")
@@ -757,12 +771,8 @@ struct PhotoViewer: View {
             Text(b.text)
                 .font(.system(size: 13, weight: .semibold))
                 .multilineTextAlignment(.center)
-            if !b.undoTrash.isEmpty {
-                Button("Undo") {
-                    store.restoreAsync(b.undoTrash)
-                    if let first = b.undoTrash.first { selectedID = first.uuidString }
-                    withAnimation { banner = nil }
-                }
+            if let undo = b.undo {
+                Button("Undo") { takeBack(undo) }
                 .font(.system(size: 13, weight: .bold))
                 .foregroundStyle(Color.tan)
                 .accessibilityIdentifier("viewer.undo")
@@ -783,8 +793,49 @@ struct PhotoViewer: View {
         // Remove from the roll immediately so the user can keep swiping/working;
         // post "Deleted" once the background trash write completes.
         store.moveToTrashAsync([id]) {
-            show(Banner(text: "Deleted", undoTrash: [id]), seconds: 4)
+            show(Banner(text: "Deleted", undo: .trash([id])), seconds: 4)
         }
+    }
+
+    /// The banner's Undo.
+    private func takeBack(_ undo: Banner.Undo) {
+        switch undo {
+        case .trash(let ids):
+            store.restoreAsync(ids)
+            if let first = ids.first { selectedID = first.uuidString }
+        case .crop(let id, let geometry):
+            setGeometry(geometry, for: id)
+        }
+        withAnimation { banner = nil }
+    }
+
+    /// The whole photo again (crop, straighten, quarter turns and flip undone), grade kept,
+    /// with Undo. Edit → Crop → Reset does the same in the editor.
+    private func resetCrop(_ shot: Shot) {
+        guard !awaitingFirstSettle(shot) else {
+            show(Banner(text: "Still developing — try again in a moment"))
+            return
+        }
+        let before = store.recipe(for: shot.id).geometry
+        guard setGeometry(.original, for: shot.id) else { return }
+        Haptics.impact(.medium)
+        show(Banner(text: "Crop reset", undo: .crop(shot.id, before)), seconds: 4)
+    }
+
+    /// Saves a shot's crop, leaving the rest of its grade as it is now.
+    @discardableResult
+    private func setGeometry(_ geometry: EditRecipe.Geometry, for id: UUID) -> Bool {
+        var recipe = store.recipe(for: id)
+        guard recipe.geometry != geometry else { return false }
+        recipe.geometry = geometry
+        // A zoom-crop's piece of photo mustn't stay on screen over the new shape.
+        if pinned?.shot == id { pinned = nil }
+        guard store.setRecipe(recipe, for: id) else {
+            show(Banner(text: "Couldn't save the crop. Is the phone's storage full?"), seconds: 4)
+            return false
+        }
+        Diag.log(.viewer, "crop \(id.uuidString.prefix(8)) → \(geometry.crop), \(geometry.quarterTurns) turns")
+        return true
     }
 
     private func pasteGrade() {
