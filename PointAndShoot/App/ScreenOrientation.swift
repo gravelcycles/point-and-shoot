@@ -53,24 +53,35 @@ enum ScreenOrientation {
     /// Tells iOS the allowed orientations changed. iOS turns by itself only when the way
     /// the screen is now stops being allowed, so the other cases are asked for: upright for
     /// the camera and editor, and sideways when the viewer opens (or the editor closes)
-    /// with the phone already held sideways.
+    /// with the phone already held sideways. iOS drops a sideways turn asked for while a
+    /// screen is still sliding in (the viewer's 450 ms settle can end mid-slide), so that
+    /// one waits for the slide to finish.
     private static func apply() {
-        let mask = allowed
         for scene in scenes {
+            var sliding: UIViewControllerTransitionCoordinator?
             for window in scene.windows {
                 var vc = window.rootViewController
                 while let v = vc {
                     v.setNeedsUpdateOfSupportedInterfaceOrientations()
+                    sliding = sliding ?? v.transitionCoordinator
                     vc = v.presentedViewController
                 }
             }
-            let now = scene.interfaceOrientation
-            if mask == .portrait, now != .portrait {
-                turn(scene, to: .portrait)
-            } else if now == .portrait, let held = heldSideways, mask.contains(held) {
-                turn(scene, to: held)
+            if allowed == .portrait {
+                if scene.interfaceOrientation != .portrait { turn(scene, to: .portrait) }
+            } else if let sliding {
+                sliding.animate(alongsideTransition: nil) { _ in turnSidewaysIfHeld(scene) }
+            } else {
+                turnSidewaysIfHeld(scene)
             }
         }
+    }
+
+    /// Checked when it runs, so a deferred turn skips if the viewer closed meanwhile.
+    private static func turnSidewaysIfHeld(_ scene: UIWindowScene) {
+        guard scene.interfaceOrientation == .portrait, let held = heldSideways,
+              allowed.contains(held) else { return }
+        turn(scene, to: held)
     }
 
     private static func turn(_ scene: UIWindowScene, to mask: UIInterfaceOrientationMask) {
