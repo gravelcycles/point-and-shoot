@@ -193,10 +193,13 @@ clean `.dng` files. Nothing reaches your camera roll until you tap Export, or tu
   - **Zoom like Photos**: pinch (zoom and move at the same time), double-tap to zoom in on
     a spot or back out. Zoomed in, it re-renders from the RAW at full resolution.
   - **Crop to what you've zoomed in on** (like iOS 17 Photos): zoomed in, a **Crop** button
-    appears at the top right; tap it and the photo becomes exactly what's on screen. It's
-    an ordinary edit: Edit → Crop → Reset brings the whole photo back.
+    appears at the top right; tap it and the photo becomes exactly what's on screen. Its
+    message has **Undo**.
+  - **Reset Crop** (in **⋯**, on a cropped, straightened, turned or flipped photo) brings
+    the whole photo back in one tap, grade untouched, with Undo. Edit → Crop → Reset does
+    the same in the editor.
   - **Keep** (bookmark) saves a photo from the 30-day clean-up. **Trash** asks first, then
-    offers Undo. **⋯** has Copy/Paste Grade and Archive RAW. **Export** (tan) saves the
+    offers Undo. **⋯** has Copy/Paste Grade, Reset Crop and Archive RAW. **Export** (tan) saves the
     finished photo to Photos; **Share** sends it anywhere.
   - **Grid** (bottom left): the whole library by day, newest at the bottom right, as its
     own screen, with a camera button straight back to shooting; it opens on the photo you

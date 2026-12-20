@@ -28,6 +28,33 @@ final class CropGeometryTests: XCTestCase {
 
     // MARK: Canvas
 
+    /// Reset Crop (the viewer's ⋯ menu) brings back the whole, upright, unflipped photo and
+    /// leaves the grade alone; its Undo puts the crop back exactly.
+    func testResettingTheCropKeepsTheGrade() {
+        var r = EditRecipe()
+        r.exposure = 30
+        r.vignette = 20
+        r.look = "phromagraph"
+        r.crop = CGRect(x: 0.1, y: 0.2, width: 0.5, height: 0.6)
+        r.straighten = 3.5
+        r.quarterTurns = 1
+        r.flipped = true
+        XCTAssertFalse(r.isGeometryIdentity)
+        let cropped = r.geometry
+
+        var reset = r
+        reset.geometry = .original
+        XCTAssertTrue(reset.isGeometryIdentity, "Reset Crop left some of the crop")
+        XCTAssertEqual(reset.exposure, 30)
+        XCTAssertEqual(reset.vignette, 20)
+        XCTAssertEqual(reset.look, "phromagraph")
+
+        var undone = reset
+        undone.geometry = cropped
+        XCTAssertEqual(undone, r, "Undo didn't put the crop back exactly")
+        XCTAssertEqual(EditRecipe().geometry, .original, "a new edit isn't uncropped")
+    }
+
     func testFittedFrameCentresTheBoxAsLargeAsItFits() {
         let area = CGRect(x: 20, y: 20, width: 350, height: 460)
         let aspect: CGFloat = 4.0 / 3.0

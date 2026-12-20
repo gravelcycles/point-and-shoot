@@ -641,12 +641,58 @@ final class LibraryFlowTests: XCTestCase {
         let crop = app.buttons["viewer.zoomCrop"]
         XCTAssertTrue(crop.waitForExistence(timeout: 4), "no Crop button when zoomed in (\(zoomProbe()))")
         crop.tap()
-        XCTAssertTrue(app.staticTexts["Cropped · Edit → Crop → Reset to undo"].waitForExistence(timeout: 4),
-                      "zoom-crop didn't confirm")
+        XCTAssertTrue(app.staticTexts["Cropped"].waitForExistence(timeout: 4), "zoom-crop didn't confirm")
+        XCTAssertTrue(app.buttons["viewer.undo"].exists, "zoom-crop offers no Undo")
         Thread.sleep(forTimeInterval: 1.5)   // the re-render
         openCrop()
         XCTAssertTrue(waitForCropState { $0 != Self.fullCrop }, "the zoom-crop wasn't stored: \(cropState())")
         XCTAssertTrue(app.buttons["crop.reset"].waitForExistence(timeout: 3), "no Reset for the zoom-crop")
+    }
+
+    /// A crop is easy to take back from the viewer: the zoom-crop's message has Undo, and
+    /// ⋯ → Reset Crop (only there when the photo is cropped) brings back the whole photo,
+    /// with Undo too.
+    func testCropUndoAndResetFromTheViewer() {
+        openViewer()
+        let photo = app.descendants(matching: .any).matching(identifier: "viewer.photo").firstMatch
+        XCTAssertTrue(photo.waitForExistence(timeout: 6), "the photo page isn't zoomable")
+        let more = app.buttons["viewer.more"]
+        more.tap()
+        XCTAssertTrue(app.buttons["Copy Grade"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["Reset Crop"].exists, "Reset Crop shows on an uncropped photo")
+        app.buttons["Copy Grade"].tap()   // closes the menu
+
+        // Zoom-crop, then the message's Undo.
+        photo.pinch(withScale: 3, velocity: 2)
+        let zoomCrop = app.buttons["viewer.zoomCrop"]
+        XCTAssertTrue(zoomCrop.waitForExistence(timeout: 4), "no Crop button when zoomed in")
+        zoomCrop.tap()
+        let undo = app.buttons["viewer.undo"]
+        XCTAssertTrue(undo.waitForExistence(timeout: 4), "zoom-crop offers no Undo")
+        undo.tap()
+        Thread.sleep(forTimeInterval: 1.5)   // the re-render
+        more.tap()
+        XCTAssertTrue(app.buttons["Copy Grade"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["Reset Crop"].exists, "Undo didn't take the crop back")
+        app.buttons["Copy Grade"].tap()
+
+        // Zoom-crop again and let the message go: ⋯ → Reset Crop.
+        photo.pinch(withScale: 3, velocity: 2)
+        XCTAssertTrue(zoomCrop.waitForExistence(timeout: 4), "no Crop button the second time")
+        zoomCrop.tap()
+        XCTAssertTrue(app.staticTexts["Cropped"].waitForExistence(timeout: 4))
+        let gone = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: app.staticTexts["Cropped"])
+        wait(for: [gone], timeout: 6)
+        more.tap()
+        let reset = app.buttons["Reset Crop"]
+        XCTAssertTrue(reset.waitForExistence(timeout: 3), "⋯ has no Reset Crop on a cropped photo")
+        reset.tap()
+        XCTAssertTrue(app.staticTexts["Crop reset"].waitForExistence(timeout: 4), "Reset Crop didn't confirm")
+        XCTAssertTrue(app.buttons["viewer.undo"].exists, "Reset Crop offers no Undo")
+        Thread.sleep(forTimeInterval: 1.5)   // the re-render
+        openCrop()
+        XCTAssertTrue(waitForCropState { $0 == Self.fullCrop }, "Reset Crop didn't bring back the whole photo: \(cropState())")
+        XCTAssertFalse(app.buttons["crop.reset"].exists, "the editor still sees a crop after Reset Crop")
     }
 
     /// Editor header, Film tool, Lightroom-style Tone Curve, and histogram toggle fit cleanly
