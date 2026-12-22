@@ -223,6 +223,10 @@ clean `.dng` files. Nothing reaches your camera roll until you tap Export, or tu
     own screen, with a camera button straight back to shooting; it opens on the photo you
     were looking at. **Select** to export (including **Export as JPEG** and **Save to Album…**
     into a new or existing Photos album), share, keep, apply a look, paste a grade,
+    **Try Look (Preview)…** / **Try Copied Grade…** (non-destructive batch preview: view
+    rendered results across the selected photos in Grid or Swipe, hold-to-compare against
+    Main, tap **Adjust** to tweak individual photos in the full editor, then export to
+    Photos / Album / JPEG, share, save as Versions, apply to Main, or close untouched),
     archive or trash several at once. The **Trash** keeps photos 30 days.
     - **Selecting works like Photos:** hold a photo to start selecting with it; in Select
       mode tap (or hold) photos to pick them; keep holding and drag, or sweep sideways

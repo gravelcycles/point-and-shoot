@@ -89,6 +89,14 @@ struct RollGrid: View, Equatable {
     @State private var confirmTrash = false
     @State private var showLookPicker = false
     @State private var showAlbumPicker = false
+    @State private var showTryLookPicker = false
+    @State private var batchTrySession: BatchTryLaunch?
+
+    private struct BatchTryLaunch: Identifiable {
+        let id = UUID()
+        let shots: [Shot]
+        let source: BatchGradeDraft.Source
+    }
     /// The long press or sweep selecting a run of photos right now.
     @State private var sweep: GridSweep?
     /// When the last long press ended: its finger lifting is not a tap.
@@ -203,6 +211,20 @@ struct RollGrid: View, Equatable {
                     }
                     .presentationDetents([.medium, .large])
                 }
+                Color.clear.sheet(isPresented: $showTryLookPicker) {
+                    LookPickerSheet(title: selected.count == 1 ? "Try Look" : "Try Look on \(selected.count)") { look in
+                        showTryLookPicker = false
+                        let shots = selectedShots
+                        guard !shots.isEmpty else { return }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                            batchTrySession = BatchTryLaunch(shots: shots, source: .look(look))
+                        }
+                    }
+                    .presentationDetents([.medium, .large])
+                }
+                Color.clear.fullScreenCover(item: $batchTrySession) { launch in
+                    BatchTryGradeView(shots: launch.shots, source: launch.source, store: store, camera: camera)
+                }
             }
             .confirmationDialog(selected.count == 1 ? "Archive 1 RAW Photo" : "Archive \(selected.count) RAW Photos",
                                 isPresented: $confirmArchive, titleVisibility: .visible) {
@@ -291,6 +313,16 @@ struct RollGrid: View, Equatable {
                 Divider()
                 Button { confirmArchive = true } label: { Label("Archive RAW…", systemImage: "archivebox") }
                     .accessibilityIdentifier("grid.archive")
+                Divider()
+                // Non-destructive batch preview without touching Main grades.
+                Button { showTryLookPicker = true } label: { Label("Try Look (Preview)…", systemImage: "eye") }
+                    .accessibilityIdentifier("grid.tryLook")
+                Button {
+                    guard let copied = EditClipboard.recipe, !selectedShots.isEmpty else { return }
+                    batchTrySession = BatchTryLaunch(shots: selectedShots, source: .copiedGrade(copied))
+                } label: { Label("Try Copied Grade…", systemImage: "eye.circle") }
+                .disabled(EditClipboard.recipe == nil)
+                .accessibilityIdentifier("grid.tryCopiedGrade")
                 Divider()
                 // A look onto every selected photo (a sheet: 20 looks don't fit a submenu).
                 Button { showLookPicker = true } label: { Label("Apply Look…", systemImage: "camera.filters") }
