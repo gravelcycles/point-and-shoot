@@ -223,9 +223,10 @@ final class CameraController: NSObject {
     @ObservationIgnored private var suspendWhenIdle = false
     @ObservationIgnored private var burstTimer: Timer?
     @ObservationIgnored private var meterSampling = false
-    /// Autofocus has run the lens to its nearest point: the subject may be closer than this
-    /// lens can focus (logged once each time, not per frame).
-    @ObservationIgnored private var focusAtNearest = false
+    @ObservationIgnored private var nearFocus = NearFocusWatch()
+    /// The telephoto in use can't focus as close as the subject (autofocus rests at its
+    /// nearest): the camera offers the main lens cropped to the same framing.
+    private(set) var tooCloseLens: Lens?
     /// The latest live reading, logged at the shutter next to the RAW's own check.
     @ObservationIgnored private var liveExposure = LiveExposureStats()
 
@@ -1340,19 +1341,40 @@ final class CameraController: NSObject {
     }
 
     /// Lens position 0 is the nearest this lens focuses. Autofocus resting there means the
-    /// subject is probably closer than the lens can focus (the telephoto's limit is far
-    /// longer than the main camera's), which the log should show when focus "can't get close".
+    /// subject is closer than the lens can focus: on a telephoto (whose limit is far longer
+    /// than the main camera's) that offers the main lens instead.
     private func noteNearestFocus(_ m: MeterSample) {
-        let atNearest = focusMode != .manual && m.lensPosition <= 0.03
-        let leftNearest = focusMode == .manual || m.lensPosition >= 0.1
-        if atNearest, !focusAtNearest {
-            focusAtNearest = true
+        let watching = focusMode != .manual && !isSwitchingLens && currentLens != nil
+        switch nearFocus.update(lensPosition: watching ? m.lensPosition : nil, now: Date()) {
+        case .reachedNearest:
             let lens = currentLens.map { "\(LensZoom.label($0.relativeZoom))× lens" } ?? "lens"
             Diag.log(.capture, "autofocus at its nearest on the \(lens) (zoom \(String(format: "%.2f", m.zoom))): "
                      + "the subject may be too close for it")
-        } else if leftNearest, focusAtNearest {
-            focusAtNearest = false
+        case .tooClose:
+            if let lens = currentLens, lens.device.deviceType == .builtInTelephotoCamera { tooCloseLens = lens }
+        case .cleared:
+            tooCloseLens = nil
+        case nil:
+            break
         }
+    }
+
+    /// The telephoto can't focus this close: the main lens, cropped to the same framing.
+    /// Apple's Camera does this by itself; here it's a tap, since the crop has less detail.
+    /// Tapping the telephoto's chip goes back to it.
+    func useMainLensForCloseFocus() {
+        guard let tele = tooCloseLens, tele == currentLens, !settings.zoomLocked,
+              let main = lenses.first(where: {
+                  $0.position == tele.position && $0.device.deviceType == .builtInWideAngleCamera && $0.zoom == 1
+              }) else { return }
+        let zoom = relativeZoom
+        tooCloseLens = nil
+        haptic(.light)
+        if focusMode != .auto { focusMode = .auto }
+        aeafLocked = false
+        Diag.log(.session, String(format: "too close for the %@ lens: the 1× lens cropped to %.1f×",
+                                  LensZoom.label(tele.relativeZoom), zoom))
+        reconfigure(settings, lens: main, zoom: zoom / main.relativeZoom * main.zoom)
     }
 
     // MARK: - Heat

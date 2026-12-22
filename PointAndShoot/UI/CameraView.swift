@@ -329,6 +329,8 @@ struct CameraView: View {
             }
             .allowsHitTesting(false)
 
+            TooCloseHint(camera: camera)
+
             if let count = camera.countdown {
                 Text("\(count)")
                     .font(.system(size: 120, weight: .thin, design: .rounded))
@@ -689,6 +691,46 @@ struct GPSIndicator: View {
         case .rough: .yellow
         case .good: .green
         }
+    }
+}
+
+/// The telephoto can't focus as close as the subject: says so at the foot of the viewfinder,
+/// and a tap switches to the main lens cropped to the same framing (in Bayer RAW, where
+/// zoom is locked, it only says to step back). Its own view, so the camera screen doesn't
+/// redraw on focus readings.
+private struct TooCloseHint: View {
+    let camera: CameraController
+
+    var body: some View {
+        VStack {
+            Spacer()
+            if let lens = camera.tooCloseLens, lens == camera.currentLens {
+                let zoom = LensZoom.label(lens.relativeZoom)
+                Group {
+                    if camera.settings.zoomLocked {
+                        Label("Too close for \(zoom)× · step back", systemImage: "camera.macro")
+                            .padding(.horizontal, 14).frame(height: 36)
+                    } else {
+                        Button {
+                            camera.useMainLensForCloseFocus()
+                        } label: {
+                            Label("Too close for \(zoom)× · use 1× lens", systemImage: "camera.macro")
+                                .padding(.horizontal, 14).frame(minHeight: 44)
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(PressScaleStyle())
+                    }
+                }
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Color.tan)
+                .background(.ultraThinMaterial, in: Capsule())
+                .environment(\.colorScheme, .dark)
+                .accessibilityIdentifier("camera.tooClose")
+                .padding(.bottom, camera.exposureMode == .manual ? 60 : 12)
+                .transition(.opacity)
+            }
+        }
+        .animation(.snappy(duration: 0.25), value: camera.tooCloseLens?.id)
     }
 }
 
