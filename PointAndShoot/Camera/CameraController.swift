@@ -223,6 +223,9 @@ final class CameraController: NSObject {
     @ObservationIgnored private var suspendWhenIdle = false
     @ObservationIgnored private var burstTimer: Timer?
     @ObservationIgnored private var meterSampling = false
+    /// Autofocus has run the lens to its nearest point: the subject may be closer than this
+    /// lens can focus (logged once each time, not per frame).
+    @ObservationIgnored private var focusAtNearest = false
     /// The latest live reading, logged at the shutter next to the RAW's own check.
     @ObservationIgnored private var liveExposure = LiveExposureStats()
 
@@ -792,6 +795,8 @@ final class CameraController: NSObject {
                  + "depth \(photoOutput.isDepthDataDeliverySupported ? "yes" : "no"), "
                  + "portrait matte \(photoOutput.isPortraitEffectsMatteDeliverySupported ? "yes" : "no"), "
                  + "semantic mattes [\(semanticMattes)]")
+        Diag.log(.session, "focus on \(device.localizedName): nearest \(device.minimumFocusDistance) mm, "
+                 + "manual focus \(c.manualFocus ? "yes" : "no")")
         return c
     }
 
@@ -1146,6 +1151,8 @@ final class CameraController: NSObject {
         aeafLocked = lock
         haptic(lock ? .medium : .light)
         let mode = exposureMode
+        Diag.log(.capture, "tap focus\(lock ? " + lock" : "") at (\(String(format: "%.2f, %.2f", devicePoint.x, devicePoint.y))), "
+                 + "zoom \(String(format: "%.2f", zoomFactor)), lens position \(String(format: "%.2f", lensPosition))")
         sessionQueue.async {
             self.withLockedDevice { d in
                 if d.isFocusPointOfInterestSupported, d.isFocusModeSupported(.autoFocus) {
@@ -1326,9 +1333,26 @@ final class CameraController: NSObject {
             break
         }
         if focusMode != .manual, abs(m.lensPosition - lensPosition) > 0.005 { lensPosition = m.lensPosition }
+        noteNearestFocus(m)
         if whiteBalance == .auto, let k = m.kelvin, abs(k - measuredKelvin) > 25 { measuredKelvin = k }
         if !isSwitchingLens, abs(m.zoom - zoomFactor) > 0.01 { zoomFactor = m.zoom }
         if !isSwitchingLens { updateViewfinderMatch(m) }
+    }
+
+    /// Lens position 0 is the nearest this lens focuses. Autofocus resting there means the
+    /// subject is probably closer than the lens can focus (the telephoto's limit is far
+    /// longer than the main camera's), which the log should show when focus "can't get close".
+    private func noteNearestFocus(_ m: MeterSample) {
+        let atNearest = focusMode != .manual && m.lensPosition <= 0.03
+        let leftNearest = focusMode == .manual || m.lensPosition >= 0.1
+        if atNearest, !focusAtNearest {
+            focusAtNearest = true
+            let lens = currentLens.map { "\(LensZoom.label($0.relativeZoom))× lens" } ?? "lens"
+            Diag.log(.capture, "autofocus at its nearest on the \(lens) (zoom \(String(format: "%.2f", m.zoom))): "
+                     + "the subject may be too close for it")
+        } else if leftNearest, focusAtNearest {
+            focusAtNearest = false
+        }
     }
 
     // MARK: - Heat
