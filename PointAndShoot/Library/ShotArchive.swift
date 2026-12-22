@@ -10,8 +10,9 @@ import UniformTypeIdentifiers
 /// - **Archive RAW** to Photos (the original DNGs, no grades) or to a zip that also carries
 ///   each shot's grade and record, for backup or moving to another phone.
 /// - **Import Archive**: brings such a zip back; shots already in the library are skipped.
-/// - **Import RAW Photos**: copies RAWs picked from Photos into the library (the system
-///   picker needs no Photos permission); the originals stay where they are.
+/// - **Import RAW Photos**: copies RAWs picked from Photos into the library (asks for
+///   Photos access when reading the RAW half of a pair or an edited RAW); the originals stay
+///   where they are.
 @MainActor
 enum ShotArchive {
     /// Files of one shot that go into an archive.
@@ -126,7 +127,11 @@ enum ShotArchive {
             parts.append(imported == 1 ? "1 photo imported" : "\(imported) photos imported")
             if skipped > 0 { parts.append("\(skipped) already in the library") }
             if notRAW > 0 { parts.append("\(notRAW) not RAW") }
-            if needAccess > 0 { parts.append("\(needAccess) need Photos access (Settings → Point & Shoot → Photos)") }
+            if needAccess > 0 {
+                parts.append(needAccess == 1
+                             ? "1 needs Photos access (Settings → Point & Shoot → Photos)"
+                             : "\(needAccess) need Photos access (Settings → Point & Shoot → Photos)")
+            }
             if failed > 0 { parts.append("\(failed) couldn't be read") }
             return parts.joined(separator: " · ")
         }
@@ -230,14 +235,15 @@ enum ShotArchive {
             let pickerRAW = provider.registeredTypeIdentifiers.first { id in
                 UTType(id)?.conforms(to: .rawImage) == true
             }
-            var raw: (data: Data, fileExtension: String)?
+            var raw: (data: Data, fileExtension: String, fallbackDate: Date?)?
             if let type = pickerRAW, let data = await loadData(provider, type: type) {
-                raw = (data, UTType(type)?.preferredFilenameExtension ?? "dng")
+                raw = (data, UTType(type)?.preferredFilenameExtension ?? "dng", nil)
             }
             if raw == nil, let id = item.assetIdentifier {
                 switch await libraryRAW(assetID: id) {
-                case .found(let data, let ext): raw = (data, ext)
+                case .found(let data, let ext, let created): raw = (data, ext, created)
                 case .noAccess: result.needAccess += 1; continue
+                case .failed: result.failed += 1; continue
                 case .missing: break
                 }
             }
@@ -250,7 +256,7 @@ enum ShotArchive {
                 }
                 continue
             }
-            let captured = captureDate(of: raw.data) ?? Date()
+            let captured = captureDate(of: raw.data) ?? raw.fallbackDate ?? Date()
             do {
                 try await store.add(original: raw.data, fileExtension: raw.fileExtension, kind: .imported,
                                     capturePreview: nil, recipe: grade, captured: captured)
@@ -265,9 +271,11 @@ enum ShotArchive {
     }
 
     enum LibraryRAW: Equatable {
-        case found(Data, String)
+        case found(Data, String, created: Date?)
         /// The app can't read the photo library (or this photo, under limited access).
         case noAccess
+        /// The photo has a RAW resource, but reading or downloading it from Photos failed.
+        case failed
         case missing
     }
 
@@ -276,7 +284,10 @@ enum ShotArchive {
     static func libraryRAW(assetID: String) async -> LibraryRAW {
         let status = await PhotoLibrary.requestReadWrite()
         guard status == .authorized || status == .limited else { return .noAccess }
-        guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [assetID], options: nil).firstObject else {
+        let options = PHFetchOptions()
+        options.includeHiddenAssets = true
+        options.includeAssetSourceTypes = [.typeUserLibrary, .typeCloudShared, .typeiTunesSynced]
+        guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [assetID], options: options).firstObject else {
             return status == .limited ? .noAccess : .missing
         }
         let resources = PHAssetResource.assetResources(for: asset)
@@ -285,11 +296,11 @@ enum ShotArchive {
                      + resources.map { "\($0.type.rawValue):\($0.uniformTypeIdentifier)" }.joined(separator: ", "))
             return .missing
         }
-        guard let data = await PhotoLibrary.rawData(for: asset) else { return .missing }
+        guard let data = await PhotoLibrary.data(for: resource) else { return .failed }
         let ext = (resource.originalFilename as NSString).pathExtension.lowercased()
         Diag.log(.importer, "RAW from the photo library (\(resource.type == .alternatePhoto ? "RAW+JPEG pair" : "RAW"), "
                  + "\(resource.uniformTypeIdentifier), \(data.count / 1024) KB)")
-        return .found(data, ext.isEmpty ? "dng" : ext)
+        return .found(data, ext.isEmpty ? "dng" : ext, created: asset.creationDate)
     }
 
     private static func loadData(_ provider: NSItemProvider, type: String) async -> Data? {
@@ -332,7 +343,8 @@ private struct ParsedShot: @unchecked Sendable {
     let preview: Data?
 }
 
-/// The system photo picker, limited to images (no Photos permission needed).
+/// The system photo picker, limited to images (uses the shared library so picks carry their
+/// asset id for reading the RAW half of pairs or edited RAWs).
 struct RAWPicker: UIViewControllerRepresentable {
     let onPick: ([PHPickerResult]) -> Void
 

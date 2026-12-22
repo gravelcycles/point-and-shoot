@@ -78,7 +78,7 @@ final class PhotoLibraryIntegrationTests: XCTestCase {
         let dng = TestDNG.make()
         let saved = try await PhotoLibrary.savePhoto(primary: jpeg(), rawCompanion: dng)
         let id = try XCTUnwrap(saved)
-        guard case .found(let data, let ext) = await ShotArchive.libraryRAW(assetID: id) else {
+        guard case .found(let data, let ext, _) = await ShotArchive.libraryRAW(assetID: id) else {
             return XCTFail("the RAW half of the pair wasn't found")
         }
         XCTAssertEqual(data, dng)

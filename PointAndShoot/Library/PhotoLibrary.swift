@@ -260,6 +260,7 @@ enum PhotoLibrary {
     /// "com.adobe.raw-image": the CI test DNG came back with another UTI).
     static func isRAWResource(_ r: PHAssetResource) -> Bool {
         if r.type == .alternatePhoto { return true }
+        if UTType(r.uniformTypeIdentifier)?.conforms(to: .rawImage) == true { return true }
         let uti = r.uniformTypeIdentifier.lowercased()
         return uti.contains("raw-image") || uti.contains("dng")
     }
@@ -298,18 +299,28 @@ enum PhotoLibrary {
         return resources.first { $0.type == .alternatePhoto } ?? resources.first(where: isRAWResource)
     }
 
-    /// Fetches the RAW (DNG) bytes behind an asset if it has any.
-    static func rawData(for asset: PHAsset) async -> Data? {
-        guard let rawResource = rawResource(for: asset) else { return nil }
-        return await withCheckedContinuation { cont in
+    /// Fetches the bytes of a Photos resource (downloading from iCloud if needed).
+    static func data(for resource: PHAssetResource) async -> Data? {
+        await withCheckedContinuation { cont in
             var data = Data()
             let options = PHAssetResourceRequestOptions()
             options.isNetworkAccessAllowed = true
-            PHAssetResourceManager.default().requestData(for: rawResource, options: options) { chunk in
+            PHAssetResourceManager.default().requestData(for: resource, options: options) { chunk in
                 data.append(chunk)
             } completionHandler: { error in
-                cont.resume(returning: error == nil ? data : nil)
+                if let error {
+                    Diag.error(.importer, "couldn't read Photos resource \(resource.uniformTypeIdentifier)", error)
+                    cont.resume(returning: nil)
+                } else {
+                    cont.resume(returning: data)
+                }
             }
         }
+    }
+
+    /// Fetches the RAW (DNG) bytes behind an asset if it has any.
+    static func rawData(for asset: PHAsset) async -> Data? {
+        guard let rawResource = rawResource(for: asset) else { return nil }
+        return await data(for: rawResource)
     }
 }
