@@ -296,7 +296,9 @@ clean `.dng` files. Nothing reaches your camera roll until you tap Export, or tu
   without grain; the editor's **Grain** adds fine, neutral grain to any photo, the same
   size and strength as the film looks' at the same setting.
 - **Import & archive**: bring RAW files in from Photos, archive RAWs to Photos or to a zip
-  (with each photo's grade), and import that zip back later.
+  (with each photo's grade), and import that zip back later. RAW+JPEG/HEIF pairs (how this
+  app, Chromagraph and Halide save) and RAWs edited in Photos import their RAW too: the
+  picker only offers the JPEG, so the RAW is read from the library (asks for Photos access).
 
 ## Lock Screen, Control Center & the Action button (iOS 18)
 

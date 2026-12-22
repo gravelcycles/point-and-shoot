@@ -72,6 +72,24 @@ final class PhotoLibraryIntegrationTests: XCTestCase {
         XCTAssertTrue(PhotoLibrary.hasRAW(a), "RAW not recognised; resource types: \(utis)")
     }
 
+    /// Import RAW: the system picker hands over only a pair's JPEG/HEIF, so the RAW half comes
+    /// from the library (the owner's 5× RAW+JPEG from Photos imported as "not RAW").
+    func testImportFindsTheRAWHalfOfAPair() async throws {
+        let dng = TestDNG.make()
+        let id = try XCTUnwrap(try await PhotoLibrary.savePhoto(primary: jpeg(), rawCompanion: dng))
+        guard case .found(let data, let ext) = await ShotArchive.libraryRAW(assetID: id) else {
+            return XCTFail("the RAW half of the pair wasn't found")
+        }
+        XCTAssertEqual(data, dng)
+        XCTAssertEqual(ext, "dng")
+    }
+
+    func testImportSkipsAPhotoWithoutARAW() async throws {
+        let id = try XCTUnwrap(try await PhotoLibrary.savePhoto(primary: jpeg(), rawCompanion: nil))
+        let found = await ShotArchive.libraryRAW(assetID: id)
+        XCTAssertEqual(found, .missing)
+    }
+
     /// Archive RAW: the DNG lands in Photos typed as a RAW with a camera-style name, so RAW
     /// importers (Chromagraph's "Import RAW", our own) find it. Saved as untyped bytes,
     /// Chromagraph reported "Import failed".

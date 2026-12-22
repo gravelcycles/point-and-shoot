@@ -1,6 +1,7 @@
 import CoreLocation
 import Foundation
 import ImageIO
+import Photos
 import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
@@ -116,6 +117,8 @@ enum ShotArchive {
         var imported = 0
         var skipped = 0
         var notRAW = 0
+        /// Picks whose RAW may sit behind a JPEG/HEIF, unreadable without Photos access.
+        var needAccess = 0
         var failed = 0
 
         var summary: String {
@@ -123,6 +126,7 @@ enum ShotArchive {
             parts.append(imported == 1 ? "1 photo imported" : "\(imported) photos imported")
             if skipped > 0 { parts.append("\(skipped) already in the library") }
             if notRAW > 0 { parts.append("\(notRAW) not RAW") }
+            if needAccess > 0 { parts.append("\(needAccess) need Photos access (Settings → Point & Shoot → Photos)") }
             if failed > 0 { parts.append("\(failed) couldn't be read") }
             return parts.joined(separator: " · ")
         }
@@ -213,27 +217,43 @@ enum ShotArchive {
 
     /// RAWs picked in the system photo picker, copied into the library with the default
     /// grade. A pick without a RAW (a plain HEIF/JPEG) is skipped: the library is RAW only.
+    ///
+    /// The picker hands over only a photo's main file: for a RAW+JPEG/HEIF pair (how this
+    /// app, Chromagraph and Halide save) that's the JPEG/HEIF, and for a RAW edited in Photos
+    /// it can be the edit. Those come from the photo library instead, which needs read access.
     static func importPicked(_ results: [PHPickerResult], store: ShotStore, grade: EditRecipe,
                              progress: (Int, Int) -> Void = { _, _ in }) async -> ImportResult {
         var result = ImportResult()
         for (index, item) in results.enumerated() {
             progress(index, results.count)
             let provider = item.itemProvider
-            guard let type = provider.registeredTypeIdentifiers.first(where: { id in
+            let pickerRAW = provider.registeredTypeIdentifiers.first { id in
                 UTType(id)?.conforms(to: .rawImage) == true
-            }) else {
-                result.notRAW += 1
+            }
+            var raw: (data: Data, fileExtension: String)?
+            if let type = pickerRAW, let data = await loadData(provider, type: type) {
+                raw = (data, UTType(type)?.preferredFilenameExtension ?? "dng")
+            }
+            if raw == nil, let id = item.assetIdentifier {
+                switch await libraryRAW(assetID: id) {
+                case .found(let data, let ext): raw = (data, ext)
+                case .noAccess: result.needAccess += 1; continue
+                case .missing: break
+                }
+            }
+            guard let raw else {
+                if pickerRAW != nil {
+                    result.failed += 1
+                } else {
+                    Diag.log(.importer, "pick has no RAW: \(provider.registeredTypeIdentifiers.joined(separator: ", "))")
+                    result.notRAW += 1
+                }
                 continue
             }
-            guard let data = await loadData(provider, type: type) else {
-                result.failed += 1
-                continue
-            }
-            let captured = captureDate(of: data) ?? Date()
+            let captured = captureDate(of: raw.data) ?? Date()
             do {
-                let ext = UTType(type)?.preferredFilenameExtension ?? "dng"
-                try await store.add(original: data, fileExtension: ext, kind: .imported, capturePreview: nil,
-                                    recipe: grade, captured: captured)
+                try await store.add(original: raw.data, fileExtension: raw.fileExtension, kind: .imported,
+                                    capturePreview: nil, recipe: grade, captured: captured)
                 result.imported += 1
             } catch {
                 Diag.error(.importer, "couldn't import a RAW from Photos", error)
@@ -242,6 +262,34 @@ enum ShotArchive {
         }
         Diag.log(.importer, "RAW import: \(result.summary)")
         return result
+    }
+
+    enum LibraryRAW: Equatable {
+        case found(Data, String)
+        /// The app can't read the photo library (or this photo, under limited access).
+        case noAccess
+        case missing
+    }
+
+    /// The RAW behind a picked photo, read from the photo library (asks for access the first
+    /// time): the RAW half of a pair, or the original under an edit.
+    static func libraryRAW(assetID: String) async -> LibraryRAW {
+        let status = await PhotoLibrary.requestReadWrite()
+        guard status == .authorized || status == .limited else { return .noAccess }
+        guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [assetID], options: nil).firstObject else {
+            return status == .limited ? .noAccess : .missing
+        }
+        let resources = PHAssetResource.assetResources(for: asset)
+        guard let resource = PhotoLibrary.rawResource(for: asset) else {
+            Diag.log(.importer, "library photo has no RAW: "
+                     + resources.map { "\($0.type.rawValue):\($0.uniformTypeIdentifier)" }.joined(separator: ", "))
+            return .missing
+        }
+        guard let data = await PhotoLibrary.rawData(for: asset) else { return .missing }
+        let ext = (resource.originalFilename as NSString).pathExtension.lowercased()
+        Diag.log(.importer, "RAW from the photo library (\(resource.type == .alternatePhoto ? "RAW+JPEG pair" : "RAW"), "
+                 + "\(resource.uniformTypeIdentifier), \(data.count / 1024) KB)")
+        return .found(data, ext.isEmpty ? "dng" : ext)
     }
 
     private static func loadData(_ provider: NSItemProvider, type: String) async -> Data? {
@@ -289,7 +337,8 @@ struct RAWPicker: UIViewControllerRepresentable {
     let onPick: ([PHPickerResult]) -> Void
 
     func makeUIViewController(context: Context) -> PHPickerViewController {
-        var config = PHPickerConfiguration()
+        // With the library, picks carry their asset id (for RAW+JPEG pairs, read from Photos).
+        var config = PHPickerConfiguration(photoLibrary: .shared())
         config.filter = .images
         config.selectionLimit = 0
         config.preferredAssetRepresentationMode = .current

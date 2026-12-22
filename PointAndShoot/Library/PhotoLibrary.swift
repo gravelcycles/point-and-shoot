@@ -291,11 +291,16 @@ enum PhotoLibrary {
         }
     }
 
+    /// The RAW behind an asset: the RAW half of a RAW+JPEG/HEIF pair, or a RAW-only asset's
+    /// own file (also the original under an edit made in Photos).
+    static func rawResource(for asset: PHAsset) -> PHAssetResource? {
+        let resources = PHAssetResource.assetResources(for: asset)
+        return resources.first { $0.type == .alternatePhoto } ?? resources.first(where: isRAWResource)
+    }
+
     /// Fetches the RAW (DNG) bytes behind an asset if it has any.
     static func rawData(for asset: PHAsset) async -> Data? {
-        let resources = PHAssetResource.assetResources(for: asset)
-        let rawResource = resources.first { $0.type == .alternatePhoto } ?? resources.first(where: isRAWResource)
-        guard let rawResource else { return nil }
+        guard let rawResource = rawResource(for: asset) else { return nil }
         return await withCheckedContinuation { cont in
             var data = Data()
             let options = PHAssetResourceRequestOptions()
