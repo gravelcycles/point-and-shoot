@@ -616,7 +616,11 @@ private struct BatchDraftFullPage: View {
                 loadedKey = renderKey
             }
             if mainImage == nil {
-                mainImage = store.cachedImage(shot, .preview) ?? (await store.image(shot, .preview))
+                if let cached = store.cachedImage(shot, .preview) {
+                    mainImage = cached
+                } else {
+                    mainImage = await store.image(shot, .preview)
+                }
             }
         }
     }
