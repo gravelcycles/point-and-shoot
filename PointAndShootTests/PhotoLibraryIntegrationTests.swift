@@ -76,7 +76,8 @@ final class PhotoLibraryIntegrationTests: XCTestCase {
     /// from the library (the owner's 5× RAW+JPEG from Photos imported as "not RAW").
     func testImportFindsTheRAWHalfOfAPair() async throws {
         let dng = TestDNG.make()
-        let id = try XCTUnwrap(try await PhotoLibrary.savePhoto(primary: jpeg(), rawCompanion: dng))
+        let saved = try await PhotoLibrary.savePhoto(primary: jpeg(), rawCompanion: dng)
+        let id = try XCTUnwrap(saved)
         guard case .found(let data, let ext) = await ShotArchive.libraryRAW(assetID: id) else {
             return XCTFail("the RAW half of the pair wasn't found")
         }
@@ -85,7 +86,8 @@ final class PhotoLibraryIntegrationTests: XCTestCase {
     }
 
     func testImportSkipsAPhotoWithoutARAW() async throws {
-        let id = try XCTUnwrap(try await PhotoLibrary.savePhoto(primary: jpeg(), rawCompanion: nil))
+        let saved = try await PhotoLibrary.savePhoto(primary: jpeg(), rawCompanion: nil)
+        let id = try XCTUnwrap(saved)
         let found = await ShotArchive.libraryRAW(assetID: id)
         XCTAssertEqual(found, .missing)
     }
