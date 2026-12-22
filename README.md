@@ -151,6 +151,11 @@ Responsive capture and zero shutter lag are turned on wherever the hardware supp
   0.5 below 1×), with the same brief blur as tapping its chip.
   The numbers turn upright with the phone. Within the same glass the zoom ramps smoothly.
   Between lenses the preview blurs and settles instead of freezing.
+- **Too close for the telephoto:** the 5 (or 2, 3) lens can't focus as near as the main
+  camera. When autofocus rests at its nearest, "Too close for 5× · use 1× lens" appears at
+  the foot of the viewfinder; tap it for the 1× lens cropped to the same framing (less
+  detail, like Apple's Camera does silently). Tap the 5 chip to go back. In Faster (Bayer
+  RAW), where zoom is locked, it only says to step back.
 
 ## Assists
 
