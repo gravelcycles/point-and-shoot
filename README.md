@@ -209,11 +209,13 @@ clean `.dng` files. Nothing reaches your camera roll until you tap Export, or tu
     the whole photo back in one tap, grade untouched, with Undo. Edit → Crop → Reset does
     the same in the editor.
   - **Keep** (bookmark) saves a photo from the 30-day clean-up. **Trash** asks first, then
-    offers Undo. **⋯** has Copy/Paste Grade, Reset Crop and Archive RAW. **Export** (tan) saves the
-    finished photo to Photos; **Share** sends it anywhere.
+    offers Undo. **⋯** has Copy/Paste Grade, Reset Crop, **Save to Album…**, and Archive RAW.
+    **Export** (tan) saves the finished photo to Photos (hold it for **Save as JPEG** or
+    **Save to Album…**); **Share** sends it anywhere.
   - **Grid** (bottom left): the whole library by day, newest at the bottom right, as its
     own screen, with a camera button straight back to shooting; it opens on the photo you
-    were looking at. **Select** to export, share, keep, apply a look, paste a grade,
+    were looking at. **Select** to export (including **Export as JPEG** and **Save to Album…**
+    into a new or existing Photos album), share, keep, apply a look, paste a grade,
     archive or trash several at once. The **Trash** keeps photos 30 days.
     - **Selecting works like Photos:** hold a photo to start selecting with it; in Select
       mode tap (or hold) photos to pick them; keep holding and drag, or sweep sideways

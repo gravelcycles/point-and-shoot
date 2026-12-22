@@ -88,6 +88,7 @@ struct RollGrid: View, Equatable {
     @State private var confirmArchive = false
     @State private var confirmTrash = false
     @State private var showLookPicker = false
+    @State private var showAlbumPicker = false
     /// The long press or sweep selecting a run of photos right now.
     @State private var sweep: GridSweep?
     /// When the last long press ended: its finger lifting is not a tap.
@@ -195,6 +196,12 @@ struct RollGrid: View, Equatable {
                     }
                     .presentationDetents([.medium, .large])
                 }
+                Color.clear.sheet(isPresented: $showAlbumPicker) {
+                    AlbumPickerSheet(count: selected.count, defaultFormat: camera.settings.exportFormat) { target, format in
+                        export(to: target, format: format)
+                    }
+                    .presentationDetents([.medium, .large])
+                }
             }
             .confirmationDialog(selected.count == 1 ? "Archive 1 RAW Photo" : "Archive \(selected.count) RAW Photos",
                                 isPresented: $confirmArchive, titleVisibility: .visible) {
@@ -264,10 +271,20 @@ struct RollGrid: View, Equatable {
                 .font(.system(size: 13)).foregroundStyle(.secondary)
             Spacer()
             Button { export() } label: { Image(systemName: "square.and.arrow.down") }
+                .contextMenu {
+                    Button { export() } label: { Label("Save to Photos", systemImage: "square.and.arrow.down") }
+                    Button { export(format: .jpeg) } label: { Label("Save as JPEG", systemImage: "doc.richtext") }
+                    Button { showAlbumPicker = true } label: { Label("Save to Album…", systemImage: "rectangle.stack.badge.plus") }
+                }
                 .accessibilityIdentifier("grid.export")
             Button { shareSelected() } label: { Image(systemName: "square.and.arrow.up") }
                 .accessibilityIdentifier("grid.share")
             Menu {
+                Button { showAlbumPicker = true } label: { Label("Save to Album…", systemImage: "rectangle.stack.badge.plus") }
+                    .accessibilityIdentifier("grid.exportAlbum")
+                Button { export(format: .jpeg) } label: { Label("Export as JPEG", systemImage: "square.and.arrow.down") }
+                    .accessibilityIdentifier("grid.exportJPEG")
+                Divider()
                 Button { store.setKeep(true, for: Array(selected)) } label: { Label("Keep", systemImage: "bookmark") }
                 Button { store.setKeep(false, for: Array(selected)) } label: { Label("Don't Keep", systemImage: "bookmark.slash") }
                 Divider()
@@ -435,15 +452,19 @@ struct RollGrid: View, Equatable {
         }
     }
 
-    private func export() {
+    private func export(to album: PhotoLibrary.AlbumTarget? = nil, format: ShotExportFormat? = nil) {
         let shots = selectedShots
+        guard !shots.isEmpty else { return }
+        var options = ShotExporter.Options(camera.settings)
+        if let format { options.format = format }
         working = true
         Task {
             do {
-                let n = try await ShotExporter.exportToPhotos(shots, store: store, options: .init(camera.settings),
-                                                              progress: track("Exporting"))
+                let n = try await ShotExporter.exportToPhotos(shots, store: store, options: options,
+                                                              album: album, progress: track("Exporting"))
                 Haptics.success()
-                flash(n == 1 ? "Saved to Photos" : "\(n) saved to Photos")
+                let dest = album.map { "“\($0.title)”" } ?? "Photos"
+                flash(n == 1 ? "Saved to \(dest)" : "\(n) saved to \(dest)")
                 selecting = false
                 selected = []
             } catch {

@@ -120,6 +120,7 @@ struct PhotoViewer: View {
     /// straight back to the camera).
     @State private var showGrid = false
     @State private var showSettings = false
+    @State private var showAlbumPicker = false
     @State private var confirmArchive = false
     /// The shot the trash button asked about (fixed when tapped, so paging meanwhile
     /// can't change what's deleted).
@@ -385,6 +386,13 @@ struct PhotoViewer: View {
                     ActivityView(items: item.urls)
                         .presentationDetents([.medium, .large])
                         .ignoresSafeArea()
+                }
+            Color.clear
+                .sheet(isPresented: $showAlbumPicker) {
+                    AlbumPickerSheet(count: 1, defaultFormat: camera.settings.exportFormat) { target, format in
+                        export(to: target, format: format)
+                    }
+                    .presentationDetents([.medium, .large])
                 }
         }
     }
@@ -751,6 +759,11 @@ struct PhotoViewer: View {
             .frame(width: 44, height: 44)
         }
         .buttonStyle(PressScaleStyle(scale: 0.94))
+        .contextMenu {
+            Button { export() } label: { Label("Save to Photos", systemImage: "square.and.arrow.down") }
+            Button { export(format: .jpeg) } label: { Label("Save as JPEG", systemImage: "doc.richtext") }
+            Button { showAlbumPicker = true } label: { Label("Save to Album…", systemImage: "rectangle.stack.badge.plus") }
+        }
         .disabled(shot == nil || working)
         .accessibilityIdentifier("viewer.export")
     }
@@ -806,6 +819,8 @@ struct PhotoViewer: View {
                     .accessibilityIdentifier("viewer.resetCrop")
             }
             Divider()
+            Button { showAlbumPicker = true } label: { Label("Save to Album…", systemImage: "rectangle.stack.badge.plus") }
+                .accessibilityIdentifier("viewer.exportAlbum")
             Button { confirmArchive = true } label: { Label("Archive RAW…", systemImage: "archivebox") }
                 .accessibilityIdentifier("viewer.archive")
             Divider()
@@ -955,14 +970,17 @@ struct PhotoViewer: View {
         }
     }
 
-    private func export() {
+    private func export(to album: PhotoLibrary.AlbumTarget? = nil, format: ShotExportFormat? = nil) {
         guard let shot = selectedShot else { return }
+        var options = ShotExporter.Options(camera.settings)
+        if let format { options.format = format }
         working = true
         Task {
             do {
-                try await ShotExporter.exportToPhotos([shot], store: store, options: .init(camera.settings))
+                try await ShotExporter.exportToPhotos([shot], store: store, options: options, album: album)
                 Haptics.success()
-                show(Banner(text: "Saved to Photos"))
+                let dest = album.map { "“\($0.title)”" } ?? "Photos"
+                show(Banner(text: "Saved to \(dest)"))
             } catch {
                 show(Banner(text: "Couldn't save to Photos: \(error.localizedDescription)"), seconds: 5)
             }
