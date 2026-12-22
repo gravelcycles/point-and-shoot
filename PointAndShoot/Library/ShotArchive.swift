@@ -297,10 +297,15 @@ enum ShotArchive {
             return .missing
         }
         guard let data = await PhotoLibrary.data(for: resource) else { return .failed }
-        let ext = (resource.originalFilename as NSString).pathExtension.lowercased()
+        let rawExt = (resource.originalFilename as NSString).pathExtension.lowercased()
+        let utiExt = UTType(resource.uniformTypeIdentifier)
+            .flatMap { $0.conforms(to: .rawImage) ? $0.preferredFilenameExtension : nil }
+        let ext = (!rawExt.isEmpty && UTType(filenameExtension: rawExt)?.conforms(to: .rawImage) == true)
+            ? rawExt
+            : (utiExt ?? "dng")
         Diag.log(.importer, "RAW from the photo library (\(resource.type == .alternatePhoto ? "RAW+JPEG pair" : "RAW"), "
                  + "\(resource.uniformTypeIdentifier), \(data.count / 1024) KB)")
-        return .found(data, ext.isEmpty ? "dng" : ext, created: asset.creationDate)
+        return .found(data, ext, created: asset.creationDate)
     }
 
     private static func loadData(_ provider: NSItemProvider, type: String) async -> Data? {
