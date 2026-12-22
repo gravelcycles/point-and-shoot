@@ -58,6 +58,21 @@ final class LensZoomTests: XCTestCase {
         XCTAssertEqual(pro[LensZoom.lensIndex(for: 5.5, lensZooms: pro, current: 2)], 5)
     }
 
+    /// After tapping "use 1× lens" because the subject is too close for the telephoto,
+    /// pinching to adjust framing stays on the main lens instead of jumping straight back.
+    func testCloseFocusOverrideStaysOffTelephotoOnPinch() {
+        let pro: [CGFloat] = [0.5, 1, 2, 5]
+        let cap: CGFloat = 5 - 0.001
+        XCTAssertEqual(pro[LensZoom.lensIndex(for: 5.3, lensZooms: pro, current: 1, maxSwitchZoom: cap)], 2,
+                       "stays on main glass (2× crop), not the 5× telephoto")
+        XCTAssertEqual(pro[LensZoom.lensIndex(for: 6.0, lensZooms: pro, current: 2, maxSwitchZoom: cap)], 2)
+        XCTAssertEqual(pro[LensZoom.lensIndex(for: 0.8, lensZooms: pro, current: 1, maxSwitchZoom: cap)], 0.5,
+                       "pinching out still reaches the ultra wide")
+
+        let tele2: [CGFloat] = [0.5, 1, 2]
+        XCTAssertEqual(tele2[LensZoom.lensIndex(for: 2.5, lensZooms: tele2, current: 1, maxSwitchZoom: 2 - 0.001)], 1)
+    }
+
     func testPinchRange() {
         XCTAssertEqual(LensZoom.clampPinch(0.2, lensZooms: [0.5, 1, 2]), 0.5)
         XCTAssertEqual(LensZoom.clampPinch(40, lensZooms: [0.5, 1, 2]), 10)
