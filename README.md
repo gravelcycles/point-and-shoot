@@ -208,6 +208,13 @@ clean `.dng` files. Nothing reaches your camera roll until you tap Export, or tu
   - **Reset Crop** (in **⋯**, on a cropped, straightened, turned or flipped photo) brings
     the whole photo back in one tap, grade untouched, with Undo. Edit → Crop → Reset does
     the same in the editor.
+  - **Edit Versions & Compare**: branch multiple non-destructive edits off the same RAW
+    (**⋯ → New Edit Version…**, or **⋯ → Save as New Version** in the editor) with zero
+    extra RAW files on disk. Photos with multiple edits show an **N Edits** pill right in
+    the viewer (and a badge in the grid): tap it to compare 2, 3, or 4+ edits in multi-up
+    **Compare** or full-screen **Swipe**, tweak any version in the editor, swap any version
+    into **Main**, delete with Undo, or batch-export selected versions to Photos, JPEG, an
+    Album, or Share.
   - **Keep** (bookmark) saves a photo from the 30-day clean-up. **Trash** asks first, then
     offers Undo. **⋯** has Copy/Paste Grade, Reset Crop, **Save to Album…**, and Archive RAW.
     **Export** (tan) saves the finished photo to Photos (hold it for **Save as JPEG** or

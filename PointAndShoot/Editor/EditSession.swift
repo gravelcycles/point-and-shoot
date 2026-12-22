@@ -144,13 +144,22 @@ final class EditSession {
     /// menu opens, histogram updates) don't re-configure CIRAWFilter or rebuild the graph.
     @ObservationIgnored private var previewGraphCache: (key: PreviewCacheKey, image: CIImage)?
 
-    init(shot: Shot, store: ShotStore) {
+    @ObservationIgnored private let customInitialRecipe: EditRecipe?
+    @ObservationIgnored private let onCommit: ((EditRecipe) -> Bool)?
+
+    init(shot: Shot, store: ShotStore, initialRecipe: EditRecipe? = nil,
+         onCommit: ((EditRecipe) -> Bool)? = nil) {
         self.shot = shot
         self.store = store
-        let initial = store.recipe(for: shot.id)
+        self.customInitialRecipe = initialRecipe
+        self.onCommit = onCommit
+        let initial = initialRecipe ?? store.recipe(for: shot.id)
         self.savedRecipe = initial
         self.recipe = initial
     }
+
+    /// True when editing an alternate version or temporary batch draft rather than the shot's Main grade.
+    var isCustomTarget: Bool { onCommit != nil }
 
     private var dir: URL { store.dir(shot.id) }
     /// A RAW shot always develops from its RAW (its only processed image is the camera's
@@ -182,7 +191,7 @@ final class EditSession {
         let shot = self.shot
         let dir = self.dir
         let loadStart = Date()
-        var loaded = store.recipe(for: shot.id)
+        var loaded = customInitialRecipe ?? store.recipe(for: shot.id)
 
         // Decode fallback preview and open the 25–75 MB DNG in parallel off the main thread.
         async let baseTask: CIImage? = Task.detached(priority: .userInitiated) {
@@ -713,7 +722,7 @@ final class EditSession {
 
     // MARK: Saving
 
-    /// Saves the grade to the library (the shot's preview re-renders in the background).
+    /// Saves the grade to the library (or via `onCommit` when editing a version or batch draft).
     @discardableResult
     func save() async -> Bool {
         guard store.shots.contains(where: { $0.id == shot.id }) else {
@@ -721,6 +730,20 @@ final class EditSession {
             return false
         }
         let shown = recipe
+        if let onCommit {
+            var settled = recipe
+            settled.freezeFilmTuning()
+            settled = settled.withFilmDevelopExposure(for: shot)
+            settled = FilmMigration.migrate(settled, developsFromRAW: shot.isRAW && settled.useRAW).recipe
+            guard onCommit(settled) else {
+                errorMessage = "Couldn't save the edit. Is the phone's storage full?"
+                return false
+            }
+            recipe = settled
+            savedRecipe = settled
+            Diag.log(.editor, "saved custom edit \(shot.id.uuidString.prefix(8)): \(settled.developSummary)")
+            return true
+        }
         guard store.setRecipe(recipe, for: shot.id) else {
             errorMessage = "Couldn't save the edit. Is the phone's storage full?"
             return false
@@ -742,6 +765,19 @@ final class EditSession {
     func saveCopy(options: ShotExporter.Options = ShotExporter.Options(CameraSettings.load())) async -> Bool {
         isSaving = true
         defer { isSaving = false }
+        if onCommit != nil {
+            guard await save() else { return false }
+            guard let current = store.shot(shot.id) else { return false }
+            do {
+                try await ShotExporter.exportToPhotos([.init(shot: current, recipe: recipe)],
+                                                      store: store, options: options)
+                return true
+            } catch {
+                Diag.error(.editor, "export failed", error)
+                errorMessage = error.localizedDescription
+                return false
+            }
+        }
         if store.shot(shot.id) != nil, !store.setRecipe(recipe, for: shot.id) {
             errorMessage = "Couldn't save the edit. Is the phone's storage full?"
             return false

@@ -118,6 +118,7 @@ struct RollGrid: View, Equatable {
                                         isSelected: isSelected,
                                         isDeveloping: store.developing.contains(shot.id),
                                         isHidden: shot.id == hiding,
+                                        versionCount: store.versionCounts[shot.id] ?? 0,
                                         onTap: { tap(shot) },
                                         onAccessibilitySelect: {
                                             if selecting { tap(shot) } else { startSelecting(with: shot.id) }
@@ -532,6 +533,7 @@ private struct GridCell: View, Equatable {
     let isSelected: Bool
     let isDeveloping: Bool
     let isHidden: Bool
+    let versionCount: Int
     let onTap: () -> Void
     let onAccessibilitySelect: () -> Void
 
@@ -543,12 +545,22 @@ private struct GridCell: View, Equatable {
             && lhs.isSelected == rhs.isSelected
             && lhs.isDeveloping == rhs.isDeveloping
             && lhs.isHidden == rhs.isHidden
+            && lhs.versionCount == rhs.versionCount
     }
 
     var body: some View {
         ShotThumbnail(shot: shot, store: store)
             .aspectRatio(1, contentMode: .fill)
             .clipped()
+            .overlay(alignment: .topLeading) {
+                if versionCount > 0 && !selecting {
+                    Image(systemName: "square.on.square.fill")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.white)
+                        .padding(4)
+                        .shadow(radius: 2)
+                }
+            }
             .overlay(alignment: .topTrailing) {
                 if shot.keep && !selecting {
                     Image(systemName: "bookmark.fill").font(.system(size: 10)).foregroundStyle(Color.tan)
@@ -590,10 +602,20 @@ private struct GridCell: View, Equatable {
 /// Apply Look: every look by set, with its description. Picking one applies it to the
 /// selected photos as the editor's Looks tool would (tone and colour reset to the look;
 /// crop and RAW develop kept).
-private struct LookPickerSheet: View {
-    let count: Int
+struct LookPickerSheet: View {
+    let title: String
     let onPick: (Look) -> Void
     @Environment(\.dismiss) private var dismiss
+
+    init(count: Int, onPick: @escaping (Look) -> Void) {
+        self.title = count == 1 ? "Apply Look" : "Apply Look to \(count)"
+        self.onPick = onPick
+    }
+
+    init(title: String, onPick: @escaping (Look) -> Void) {
+        self.title = title
+        self.onPick = onPick
+    }
 
     var body: some View {
         NavigationStack {
@@ -612,7 +634,7 @@ private struct LookPickerSheet: View {
                     }
                 }
             }
-            .navigationTitle(count == 1 ? "Apply Look" : "Apply Look to \(count)")
+            .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }

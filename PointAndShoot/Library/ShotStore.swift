@@ -53,18 +53,23 @@ final class ShotStore {
     /// Set from the setting at launch, on every return to the app and when it's switched.
     var keepsNewPhotos = false
 
+    /// Number of saved alternate edit versions per shot (observed so Viewer/Grid badges stay in sync).
+    private(set) var versionCounts: [UUID: Int] = [:]
+
     @ObservationIgnored private(set) var orderedIDs: [UUID] = []
     @ObservationIgnored private var shotIndexByID: [UUID: Int] = [:]
     @ObservationIgnored private var trashIndexByID: [UUID: Int] = [:]
     @ObservationIgnored private var orderedIndexByID: [UUID: Int] = [:]
     @ObservationIgnored private var dayGroupIndexByID: [UUID: (group: Int, index: Int)] = [:]
     @ObservationIgnored private var recipes: [UUID: EditRecipe] = [:]
+    @ObservationIgnored private var versionsCache: [UUID: [EditVersion]] = [:]
     /// Renders queued per shot: "developing" lasts until the last one finishes.
     @ObservationIgnored private var pendingRenders: [UUID: Int] = [:]
     /// Separate byte-bounded caches so full 2048 px previews (~12 MB decoded each) never evict
     /// grid/filmstrip thumbnails or blow past iOS memory limits when swiping through 200+ photos.
     @ObservationIgnored private let thumbCache = NSCache<NSString, UIImage>()
     @ObservationIgnored private let previewCache = NSCache<NSString, UIImage>()
+    @ObservationIgnored private let versionPreviewCache = NSCache<NSString, UIImage>()
     @ObservationIgnored private var inFlightImages: [NSString: Task<UIImage?, Never>] = [:]
     @ObservationIgnored private var prefetchTask: Task<Void, Never>?
     /// Serial background queue for shot metadata writes & folder removals so async deletes
@@ -86,6 +91,8 @@ final class ShotStore {
         thumbCache.totalCostLimit = 96 * 1024 * 1024
         previewCache.countLimit = 12
         previewCache.totalCostLimit = 150 * 1024 * 1024
+        versionPreviewCache.countLimit = 48
+        versionPreviewCache.totalCostLimit = 80 * 1024 * 1024
     }
 
     func dir(_ id: UUID) -> URL { root.appendingPathComponent(id.uuidString, isDirectory: true) }
@@ -385,6 +392,7 @@ final class ShotStore {
     private struct DiskLoadResult: Sendable {
         var shots: [Shot]
         var recipes: [UUID: EditRecipe]
+        var versions: [UUID: [EditVersion]]
         var missingPreviewIDs: Set<UUID>
         var redevelopIDs: Set<UUID>
         var logs: [(Diag.Area, String)]
@@ -455,6 +463,7 @@ final class ShotStore {
 
             let recipeStart = CACurrentMediaTime()
             var loadedRecipes: [UUID: EditRecipe] = Dictionary(minimumCapacity: loaded.count)
+            var loadedVersions: [UUID: [EditVersion]] = [:]
             var redevelop: Set<UUID> = []
             var settledCount = 0
             var migratedCount = 0
@@ -505,12 +514,19 @@ final class ShotStore {
                 }
 
                 loadedRecipes[shot.id] = r
+                let versionsURL = shotDir.appendingPathComponent("versions.json")
+                if fm.fileExists(atPath: versionsURL.path),
+                   let vData = try? Data(contentsOf: versionsURL) {
+                    let list = EditVersion.decodeList(vData)
+                    if !list.isEmpty { loadedVersions[shot.id] = list }
+                }
             }
             let recipeMs = (CACurrentMediaTime() - recipeStart) * 1000
 
             return DiskLoadResult(
                 shots: loaded,
                 recipes: loadedRecipes,
+                versions: loadedVersions,
                 missingPreviewIDs: missingPreview,
                 redevelopIDs: redevelop,
                 logs: logs,
@@ -531,6 +547,10 @@ final class ShotStore {
         for shot in shots + trash { byID[shot.id] = shot }
         for (id, recipe) in result.recipes where recipes[id] == nil {
             recipes[id] = recipe
+        }
+        for (id, list) in result.versions where versionsCache[id] == nil {
+            versionsCache[id] = list
+            versionCounts[id] = list.count
         }
         let all = Array(byID.values)
         shots = all.filter { $0.trashedAt == nil }.sorted { $0.captured > $1.captured }
@@ -796,6 +816,160 @@ final class ShotStore {
         // its noise reduction). Brightness is never changed: it comes from the grade.
         develop(id)
         return true
+    }
+
+    // MARK: Edit Versions
+
+    private func versionsURL(for id: UUID) -> URL {
+        dir(id).appendingPathComponent("versions.json")
+    }
+
+    private func normalizedRecipe(_ recipe: EditRecipe, for id: UUID) -> EditRecipe {
+        var r = recipe
+        r.freezeFilmTuning()
+        if let shot = shot(id) {
+            r = r.withFilmDevelopExposure(for: shot)
+            r = FilmMigration.migrate(r, developsFromRAW: shot.isRAW && r.useRAW).recipe
+        }
+        return r
+    }
+
+    /// All saved alternate edit versions for a shot (excluding its main grade).
+    func versions(for id: UUID) -> [EditVersion] {
+        if let cached = versionsCache[id] { return cached }
+        let url = versionsURL(for: id)
+        let loaded = (try? Data(contentsOf: url)).map(EditVersion.decodeList) ?? []
+        versionsCache[id] = loaded
+        if loaded.isEmpty {
+            versionCounts.removeValue(forKey: id)
+        } else {
+            versionCounts[id] = loaded.count
+        }
+        return loaded
+    }
+
+    @discardableResult
+    private func persistVersions(_ list: [EditVersion], for id: UUID) -> Bool {
+        let url = versionsURL(for: id)
+        if list.isEmpty {
+            try? FileManager.default.removeItem(at: url)
+            versionsCache[id] = []
+            versionCounts.removeValue(forKey: id)
+            return true
+        }
+        do {
+            try EditVersion.encodeList(list).write(to: url, options: .atomic)
+        } catch {
+            Diag.error(.editor, "couldn't save versions of \(id.uuidString.prefix(8))", error)
+            return false
+        }
+        versionsCache[id] = list
+        versionCounts[id] = list.count
+        return true
+    }
+
+    /// Saves a new alternate edit version for `id`, sharing its RAW original.
+    @discardableResult
+    func addVersion(for id: UUID, recipe: EditRecipe, name: String? = nil) -> EditVersion? {
+        guard shot(id) != nil else { return nil }
+        var list = versions(for: id)
+        let normalized = normalizedRecipe(recipe, for: id)
+        let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalName = (trimmed?.isEmpty == false ? trimmed! : nil)
+            ?? EditVersion.defaultName(for: normalized, existingNames: list.map(\.name))
+        let version = EditVersion(name: finalName, recipe: normalized)
+        list.append(version)
+        guard persistVersions(list, for: id) else { return nil }
+        Diag.log(.editor, "version added \(id.uuidString.prefix(8)) “\(version.name)”: \(normalized.developSummary)")
+        return version
+    }
+
+    /// Updates an existing alternate version's recipe and/or name (bumping its revision).
+    @discardableResult
+    func updateVersion(_ versionID: UUID, for id: UUID, recipe: EditRecipe? = nil, name: String? = nil) -> EditVersion? {
+        var list = versions(for: id)
+        guard let idx = list.firstIndex(where: { $0.id == versionID }) else { return nil }
+        if let recipe {
+            list[idx].recipe = normalizedRecipe(recipe, for: id)
+            list[idx].revision &+= 1
+        }
+        if let name {
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { list[idx].name = trimmed }
+        }
+        guard persistVersions(list, for: id) else { return nil }
+        return list[idx]
+    }
+
+    /// Deletes an alternate edit version and returns it (for Undo).
+    @discardableResult
+    func deleteVersion(_ versionID: UUID, for id: UUID) -> EditVersion? {
+        var list = versions(for: id)
+        guard let idx = list.firstIndex(where: { $0.id == versionID }) else { return nil }
+        let removed = list.remove(at: idx)
+        guard persistVersions(list, for: id) else { return nil }
+        Diag.log(.editor, "version deleted \(id.uuidString.prefix(8)) “\(removed.name)”")
+        return removed
+    }
+
+    /// Restores a previously deleted alternate version (for Undo).
+    func restoreVersion(_ version: EditVersion, for id: UUID) {
+        guard shot(id) != nil else { return }
+        var list = versions(for: id)
+        guard !list.contains(where: { $0.id == version.id }) else { return }
+        list.append(version)
+        list.sort { $0.created < $1.created }
+        _ = persistVersions(list, for: id)
+    }
+
+    /// Promotes an alternate version to become the shot's Main grade, preserving the previous
+    /// Main grade in that version's slot so nothing is lost.
+    @discardableResult
+    func promoteVersionToMain(_ versionID: UUID, for id: UUID) -> Bool {
+        var list = versions(for: id)
+        guard let idx = list.firstIndex(where: { $0.id == versionID }) else { return false }
+        let previousMain = recipe(for: id)
+        let promoted = list[idx].recipe
+        let otherNames = list.enumerated().compactMap { $0.offset == idx ? nil : $0.element.name }
+        let archivedName = EditVersion.defaultName(for: previousMain, existingNames: otherNames)
+        guard setRecipe(promoted, for: id) else { return false }
+        list[idx] = EditVersion(id: list[idx].id, name: archivedName, recipe: previousMain,
+                                created: list[idx].created, revision: list[idx].revision &+ 1)
+        guard persistVersions(list, for: id) else { return false }
+        Diag.log(.editor, "promoted version \(versionID.uuidString.prefix(8)) to main for \(id.uuidString.prefix(8))")
+        return true
+    }
+
+    private func versionPreviewKey(shotID: UUID, versionID: UUID, revision: Int) -> NSString {
+        "\(shotID.uuidString)-\(versionID.uuidString)-r\(revision)" as NSString
+    }
+
+    func cachedVersionPreview(shotID: UUID, versionID: UUID, revision: Int) -> UIImage? {
+        versionPreviewCache.object(forKey: versionPreviewKey(shotID: shotID, versionID: versionID, revision: revision))
+    }
+
+    /// Renders a graded preview image for an alternate edit version off the main thread and
+    /// caches it by `(shotID, versionID, revision)`.
+    func versionPreview(shot: Shot, version: EditVersion, maxSide: CGFloat = 1280) async -> UIImage? {
+        let key = versionPreviewKey(shotID: shot.id, versionID: version.id, revision: version.revision)
+        if let hit = versionPreviewCache.object(forKey: key) { return hit }
+        let currentShot = self.shot(shot.id) ?? shot
+        let shotDir = dir(currentShot.id)
+        let recipe = normalizedRecipe(version.recipe, for: currentShot.id)
+        let rendered = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+            let r = (recipe.rawInitialized || !currentShot.isRAW) ? recipe
+                : ShotRenderer.prepare(recipe, shot: currentShot, in: shotDir)
+            guard let ci = ShotRenderer.render(currentShot, in: shotDir, recipe: r, maxSide: maxSide),
+                  let cg = EditPipeline.context.createCGImage(ci, from: ci.extent, format: .RGBA8,
+                                                              colorSpace: EditPipeline.displayColorSpace)
+            else { return nil }
+            return UIImage(cgImage: cg)
+        }.value
+        if let rendered {
+            let cost = Int(rendered.size.width * rendered.size.height * rendered.scale * rendered.scale * 4)
+            versionPreviewCache.setObject(rendered, forKey: key, cost: cost)
+        }
+        return rendered
     }
 
     /// Renders the graded preview and thumbnail, one shot at a time. The grade is settled
@@ -1282,6 +1456,8 @@ final class ShotStore {
         targets.reserveCapacity(ids.count)
         for id in ids {
             recipes[id] = nil
+            versionsCache[id] = nil
+            versionCounts[id] = nil
             targets.append(DeleteTarget(sidecarDir: dir(id), shot: byID[id]))
         }
         rebuildDerived()

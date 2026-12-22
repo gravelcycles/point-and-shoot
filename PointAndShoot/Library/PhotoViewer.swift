@@ -114,6 +114,10 @@ struct PhotoViewer: View {
     @State private var chromeHidden = false
     @State private var dragY: CGFloat = 0
     @State private var editing: Shot?
+    /// Full-screen multi-version comparison workspace for a photo.
+    @State private var comparingVersions: Shot?
+    /// Opens the editor to branch a brand-new persistent edit version without touching Main.
+    @State private var editingNewVersion: Shot?
     /// Held sideways, Edit turns the screen upright before the editor opens over it.
     @State private var editPending = false
     /// The library grid fills the screen in place of the photo (its own screen, with a way
@@ -279,6 +283,7 @@ struct PhotoViewer: View {
             Text("Saves the original RAW file. A zip also includes the photo's grade, and Import Archive in Preferences brings it back.")
         }
         .overlay(alignment: .topLeading) { RollCountProbe(store: store).padding(.top, 2) }
+        .overlay(alignment: .topLeading) { versionsPill(currentShot) }
         .overlay(alignment: .topTrailing) { zoomCropButton(currentShot) }
         .overlay(alignment: .topTrailing) {
             if TestHooks.isUITest {
@@ -393,6 +398,31 @@ struct PhotoViewer: View {
                         export(to: target, format: format)
                     }
                     .presentationDetents([.medium, .large])
+                }
+            Color.clear
+                .fullScreenCover(item: $comparingVersions) { shot in
+                    VersionCompareView(shot: shot, store: store, camera: camera)
+                }
+            Color.clear
+                .fullScreenCover(item: $editingNewVersion, onDismiss: {
+                    if ScreenOrientation.screen == .editor { ScreenOrientation.screen = .viewer }
+                }) { shot in
+                    EditorView(shot: shot, store: store, defaultGrade: camera.settings.savedDefaultGrade,
+                               initialRecipe: store.recipe(for: shot.id),
+                               editBadge: "NEW VERSION", saveUnchanged: true,
+                               onCommit: { created in
+                                   store.addVersion(for: shot.id, recipe: created) != nil
+                               },
+                               onSetDefault: { grade in
+                                   camera.update {
+                                       $0.defaultGrade = grade
+                                       if grade.look == nil || Look.named(grade.look) != nil {
+                                           $0.captureLook = grade.look
+                                       }
+                                   }
+                               }) { _ in
+                        show(Banner(text: "New version saved"))
+                    }
                 }
         }
     }
@@ -560,6 +590,53 @@ struct PhotoViewer: View {
             } completion: {
                 if flight?.shot == shot.id { flight = nil }
             }
+        }
+    }
+
+    /// Seamless 1-tap jump into Versions & Compare right from the roll whenever the photo
+    /// has alternate edit versions.
+    @ViewBuilder
+    private func versionsPill(_ shot: Shot?) -> some View {
+        if !chromeHidden, dragY == 0, !showGrid, let shot,
+           let extra = store.versionCounts[shot.id], extra > 0 {
+            Button {
+                Haptics.selectionChanged()
+                comparingVersions = shot
+            } label: {
+                Label("\(extra + 1) Edits", systemImage: "square.on.square")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.tan)
+                    .padding(.horizontal, 12)
+                    .frame(height: 34)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .environment(\.colorScheme, .dark)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PressScaleStyle(scale: 0.94))
+            .padding(.leading, 14)
+            .padding(.top, sideways ? 64 : 108)
+            .transition(.opacity)
+            .accessibilityIdentifier("viewer.versions")
+            .accessibilityLabel("Compare \(extra + 1) edit versions")
+        }
+    }
+
+    /// Branches a new persistent edit version of `shot` directly from the roll, turning the
+    /// screen upright first when held sideways (just like `edit(_:)`).
+    private func editNewVersion(_ shot: Shot) {
+        guard editing == nil, editingNewVersion == nil, !editPending else { return }
+        let turnFirst = ScreenOrientation.isSideways
+        ScreenOrientation.screen = .editor
+        guard turnFirst else {
+            editingNewVersion = shot
+            return
+        }
+        editPending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + ScreenOrientation.turnUpright) {
+            editPending = false
+            guard ScreenOrientation.screen == .editor else { return }
+            editingNewVersion = shot
         }
     }
 
@@ -817,6 +894,24 @@ struct PhotoViewer: View {
             if let shot, !(store.cachedRecipe(for: shot.id) ?? store.recipe(for: shot.id)).isGeometryIdentity {
                 Button { resetCrop(shot) } label: { Label("Reset Crop", systemImage: "crop") }
                     .accessibilityIdentifier("viewer.resetCrop")
+            }
+            Divider()
+            if let shot {
+                let extra = store.versionCounts[shot.id] ?? 0
+                Button {
+                    comparingVersions = shot
+                } label: {
+                    Label(extra > 0 ? "Versions & Compare (\(extra + 1))…" : "Versions & Compare…",
+                          systemImage: "square.on.square")
+                }
+                .accessibilityIdentifier("viewer.compareVersions")
+                Button {
+                    editNewVersion(shot)
+                } label: {
+                    Label("New Edit Version…", systemImage: "plus.square.on.square")
+                }
+                .disabled(awaitingFirstSettle(shot) || editPending)
+                .accessibilityIdentifier("viewer.newVersion")
             }
             Divider()
             Button { showAlbumPicker = true } label: { Label("Save to Album…", systemImage: "rectangle.stack.badge.plus") }
