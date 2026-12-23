@@ -39,7 +39,7 @@ enum SharedImport {
             let captured = ShotArchive.captureDate(of: data)
                 ?? (try? file.resourceValues(forKeys: [.creationDateKey]).creationDate)
                 ?? Date()
-            if store.duplicate(ofSize: data.count, captured: captured) != nil {
+            if store.duplicate(of: data) != nil {
                 if let held = ImportDuplicates.hold(moving: file, captured: captured) {
                     outcome.duplicates.append(held)
                 }

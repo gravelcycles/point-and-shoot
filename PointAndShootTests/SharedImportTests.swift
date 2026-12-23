@@ -60,10 +60,12 @@ final class SharedImportTests: XCTestCase {
         try bytes.write(to: inbox.appendingPathComponent("AAAAAAAA-IMG_1.dng"))
         let first = await SharedImport.importInbox(store: store, folder: inbox)
         XCTAssertEqual(first.imported, 1)
-        let shot = try XCTUnwrap(store.shots.first)
-        XCTAssertNotNil(store.duplicate(ofSize: bytes.count, captured: shot.captured.addingTimeInterval(0.9)))
-        XCTAssertNil(store.duplicate(ofSize: bytes.count, captured: shot.captured.addingTimeInterval(5)))
-        XCTAssertNil(store.duplicate(ofSize: other.count, captured: shot.captured))
+        XCTAssertNotNil(store.duplicate(of: bytes))
+        XCTAssertNil(store.duplicate(of: other))
+        // Same size, one byte different: not the same file.
+        var changed = bytes
+        changed[changed.count / 2] ^= 0xFF
+        XCTAssertNil(store.duplicate(of: changed))
 
         // The same file again, and a different one taken at the same moment.
         try bytes.write(to: inbox.appendingPathComponent("BBBBBBBB-IMG_1.dng"))
@@ -81,6 +83,12 @@ final class SharedImportTests: XCTestCase {
         XCTAssertEqual(added, 0)
         XCTAssertEqual(store.shots.count, 2)
         XCTAssertFalse(FileManager.default.fileExists(atPath: held.file.path))
+    }
+
+    func testLargeFilesAreComparedAtTheStartMiddleAndEnd() {
+        XCTAssertEqual(ShotStore.sampleRanges(size: 1000), [0..<1000])
+        let k = 64 * 1024
+        XCTAssertEqual(ShotStore.sampleRanges(size: 10 * k), [0..<k, (4 * k + k / 2)..<(5 * k + k / 2), (9 * k)..<(10 * k)])
     }
 
     func testAddingDuplicatesAnywayImportsThem() async throws {

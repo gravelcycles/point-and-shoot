@@ -1,6 +1,6 @@
 import UIKit
 
-/// A photo being imported that's already in the library, held in a temporary file until the
+/// A photo being imported that's already in the library (the same file), held in a temporary file until the
 /// "Add duplicates?" answer at the end of the import (default: don't add).
 struct HeldDuplicate: Equatable, Sendable {
     let file: URL
@@ -9,13 +9,29 @@ struct HeldDuplicate: Equatable, Sendable {
 }
 
 extension ShotStore {
-    /// The library photo an import is a copy of: taken within a second of `captured` (EXIF
-    /// keeps whole seconds) with an original of exactly `size` bytes.
-    func duplicate(ofSize size: Int, captured: Date) -> Shot? {
-        shots.first { shot in
-            abs(shot.captured.timeIntervalSince(captured)) < 1.5
-                && (try? originalURL(for: shot).resourceValues(forKeys: [.fileSizeKey]).fileSize) == size
+    /// The library photo `data` is a copy of: an original of exactly the same size whose bytes
+    /// match at the start, middle and end (64 KB each; the whole file if it's smaller), so a
+    /// check reads at most 192 KB per same-size photo. A different photo never matches:
+    /// a RAW's first bytes hold its own capture time and preview.
+    func duplicate(of data: Data) -> Shot? {
+        let size = data.count
+        return shots.first { shot in
+            let url = originalURL(for: shot)
+            guard (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) == size,
+                  let handle = try? FileHandle(forReadingFrom: url) else { return false }
+            defer { try? handle.close() }
+            return Self.sampleRanges(size: size).allSatisfy { range in
+                (try? handle.seek(toOffset: UInt64(range.lowerBound))) != nil
+                    && (try? handle.read(upToCount: range.count)) == data.subdata(in: range)
+            }
         }
+    }
+
+    /// Start, middle and end slices of a file of `size` bytes (one range for a small file).
+    nonisolated static func sampleRanges(size: Int, chunk: Int = 64 * 1024) -> [Range<Int>] {
+        guard size > 3 * chunk else { return [0..<size] }
+        let mid = size / 2 - chunk / 2
+        return [0..<chunk, mid..<(mid + chunk), (size - chunk)..<size]
     }
 }
 

@@ -259,7 +259,7 @@ enum ShotArchive {
                 continue
             }
             let captured = captureDate(of: raw.data) ?? raw.fallbackDate ?? Date()
-            if store.duplicate(ofSize: raw.data.count, captured: captured) != nil {
+            if store.duplicate(of: raw.data) != nil {
                 if let held = ImportDuplicates.hold(data: raw.data, fileExtension: raw.fileExtension, captured: captured) {
                     result.duplicates.append(held)
                 } else {
