@@ -46,6 +46,8 @@ struct Shot: Codable, Identifiable, Hashable {
     var storedPath: String?
     /// Tagged to keep: stored in `Permanent/` and never moved to `Recently Deleted/` automatically.
     var keep = false
+    /// Hearted: in the Favorites album (`Album.favoritesID`). Hearting also keeps it.
+    var favorite = false
     var trashedAt: Date?
     var exportedAt: Date?
     /// When it entered this library (an import of an older RAW is new here).
@@ -158,7 +160,7 @@ struct Shot: Codable, Identifiable, Hashable {
         case id, captured, kind, original, storedPath, keep, trashedAt, exportedAt, revision, added, restoredAt
         case pixelWidth, pixelHeight, lens, focalLength35, exposureTime, fNumber, iso, kelvin, latitude, longitude
         case rawClipped, rawStopsUnder, stackFrames, groupID, groupZoom, compareOf, stackUnderexposure
-        case shadowBiasStops
+        case shadowBiasStops, favorite
     }
 
     init(from decoder: Decoder) throws {
@@ -169,6 +171,7 @@ struct Shot: Codable, Identifiable, Hashable {
         original = try c.decodeIfPresent(String.self, forKey: .original) ?? "original.dng"
         storedPath = try c.decodeIfPresent(String.self, forKey: .storedPath)
         keep = try c.decodeIfPresent(Bool.self, forKey: .keep) ?? false
+        favorite = try c.decodeIfPresent(Bool.self, forKey: .favorite) ?? false
         trashedAt = try c.decodeIfPresent(Date.self, forKey: .trashedAt)
         exportedAt = try c.decodeIfPresent(Date.self, forKey: .exportedAt)
         added = try c.decodeIfPresent(Date.self, forKey: .added)

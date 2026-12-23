@@ -208,13 +208,39 @@ clean `.dng` files. Nothing reaches your camera roll until you tap Export, or tu
   - **Reset Crop** (in **⋯**, on a cropped, straightened, turned or flipped photo) brings
     the whole photo back in one tap, grade untouched, with Undo. Edit → Crop → Reset does
     the same in the editor.
+  - **Edit Versions & Compare**: tap the **Versions** icon (`square.on.square`) right beside
+    **Edit** in the viewer (glows tan with the edit count once a photo has multiple edits;
+    hold to branch a new edit straight into the editor, or tap the **Save as Version** icon
+    in the editor header). Compare 2, 3, or 4+ non-destructive edits off the same RAW in
+    multi-up **Compare** or full-screen **Swipe**, spawn new edits in one tap from the
+    bottom **+ Edit Copy** / **+ Look** rail, edit / promote to **Main** / save to an Album /
+    delete (with Undo) right on each card, or **Select** multiple versions to batch-export to
+    Photos, JPEG, a Photos album, or Share.
+  - **♡ Favorite** (top bar) puts the photo in the **Favorites** album, and keeps it.
   - **Keep** (bookmark) saves a photo from the 30-day clean-up. **Trash** asks first, then
-    offers Undo. **⋯** has Copy/Paste Grade, Reset Crop and Archive RAW. **Export** (tan) saves the
-    finished photo to Photos; **Share** sends it anywhere.
+    offers Undo. **Photos Album** (beside Export) saves directly to a new or existing Photos
+    album with an inline HEIF/JPEG toggle; **Recent** at the top lists the albums you last
+    saved to from Point & Shoot, then the albums holding your newest photos. **Export** (tan) saves the finished photo to Photos
+    (hold it for **Save as JPEG** or **Save to Photos Album…**); **Share** sends it anywhere;
+    **⋯** has Copy/Paste Grade, Reset Crop, and Archive RAW.
   - **Grid** (bottom left): the whole library by day, newest at the bottom right, as its
     own screen, with a camera button straight back to shooting; it opens on the photo you
-    were looking at. **Select** to export, share, keep, apply a look, paste a grade,
-    archive or trash several at once. The **Trash** keeps photos 30 days.
+    were looking at. **Select** shows a 1-tap dock: **Album** (add them to an album in the
+    app, below), **Export** (hold for JPEG / a Photos album), **Share**, **More** (Favorite,
+    Keep, Apply Look, Copy/Paste Grade, Export as JPEG, Archive RAW), and **Delete**. The
+    **Trash** keeps photos 30 days.
+  - **Albums and tries** (the grid's **Albums** button): an album is a set of photos in the
+    app (not in Photos); **Favorites**, the photos with ♡, is the first. Open one and tap
+    **+ Try** to put the copied grade or a look on all its photos as a **second edit**,
+    under a name: every photo's Main edit stays as it was. The strip along the top switches
+    the whole album between **Main** and each try; the slider on a photo tweaks just its edit
+    in that try (full screen: **Reset** goes back to the try's grade, hold **Main** to see
+    the Main edit). **Compare** shows two edits (Main or any try) side by side, a photo at
+    a time, and shares or saves both, named by edit. **Export** and **Share** send the album
+    as the edit showing; **Make Main** makes the try every photo's Main edit (the try stays).
+    Tries are kept, so you can come back, add photos (they get the try too), or start
+    another. Hold a try to rename or delete it. Each photo's edit in a try is also one of
+    its Versions.
     - **Selecting works like Photos:** hold a photo to start selecting with it; in Select
       mode tap (or hold) photos to pick them; keep holding and drag, or sweep sideways
       across a row in Select mode, to pick a run of photos at once. Drag to the top or

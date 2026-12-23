@@ -1,0 +1,1050 @@
+import SwiftUI
+
+// Albums inside the app (`Album`), each with named tries: a grade put onto all its photos as
+// a second edit, kept next to their Main edits. Favorites (the heart) is the first album.
+
+// MARK: - Shared pieces
+
+/// One photo as one of an album's edits: its Main edit, or its edit in a try (made from the
+/// try the first time it's shown, for a photo added after the try).
+struct AlbumEditImage: View {
+    let shot: Shot
+    let attempt: AlbumTry?
+    let store: ShotStore
+    /// Bumped by the album when an edit changes, so the image redraws.
+    let tick: Int
+    var fill = true
+
+    @State private var image: UIImage?
+
+    private var key: String {
+        "\(shot.id.uuidString)-\(shot.revision)-\(attempt?.id.uuidString ?? "main")-\(tick)"
+    }
+
+    var body: some View {
+        ZStack {
+            Color(white: 0.11)
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .aspectRatio(contentMode: fill ? .fill : .fit)
+            } else {
+                ProgressView().tint(.white)
+            }
+        }
+        .task(id: key) { image = await load() }
+    }
+
+    private func load() async -> UIImage? {
+        guard let attempt else {
+            let kind: ShotStore.ImageKind = fill ? .thumb : .preview
+            if let cached = store.cachedImage(shot, kind) { return cached }
+            return await store.image(shot, kind)
+        }
+        guard let version = store.tryVersion(attempt, for: shot.id) else { return nil }
+        if let cached = store.cachedVersionPreview(shotID: shot.id, versionID: version.id, revision: version.revision) {
+            return cached
+        }
+        return await store.versionPreview(shot: shot, version: version)
+    }
+}
+
+private struct AlbumRow: View {
+    let album: Album
+    let count: Int
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: album.isFavorites ? "heart.fill" : "rectangle.stack.fill")
+                .font(.system(size: 17))
+                .foregroundStyle(Color.tan)
+                .frame(width: 28)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(album.name).foregroundStyle(.primary)
+                Text(subtitle).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private var subtitle: String {
+        let photos = count == 1 ? "1 photo" : "\(count) photos"
+        switch album.tries.count {
+        case 0: return photos
+        case 1: return "\(photos) · 1 try"
+        default: return "\(photos) · \(album.tries.count) tries"
+        }
+    }
+}
+
+private struct EditChoice: Hashable {
+    let edit: AlbumEdit
+    let name: String
+}
+
+/// The album edits to choose from: Main, then each try.
+private func editChoices(_ album: Album?) -> [EditChoice] {
+    [EditChoice(edit: .main, name: "Main")]
+        + (album?.tries ?? []).map { EditChoice(edit: .attempt($0.id), name: $0.name) }
+}
+
+private func editName(_ edit: AlbumEdit, in album: Album?) -> String {
+    switch edit {
+    case .main: "Main"
+    case .attempt(let id): album?.tryNamed(id)?.name ?? "Main"
+    }
+}
+
+/// Export items for some of an album's photos as one of its edits.
+@MainActor
+private func exportItems(_ shots: [Shot], edit: AlbumEdit, album: Album?, store: ShotStore) -> [ShotExporter.Item] {
+    if case .attempt(let id) = edit, let attempt = album?.tryNamed(id) {
+        return shots.compactMap { shot in
+            store.tryVersion(attempt, for: shot.id).map {
+                ShotExporter.Item(shot: shot, recipe: $0.recipe, label: attempt.name)
+            }
+        }
+    }
+    return shots.map { ShotExporter.Item(shot: $0, recipe: store.recipe(for: $0.id), label: nil) }
+}
+
+private func albumDockLabel(_ title: String, icon: String, tint: Color = .white) -> some View {
+    VStack(spacing: 4) {
+        Image(systemName: icon)
+            .font(.system(size: 18, weight: .semibold))
+            .frame(height: 20)
+        Text(title)
+            .font(.system(size: 10, weight: .medium))
+            .lineLimit(1)
+    }
+    .foregroundStyle(tint)
+    .frame(maxWidth: .infinity, minHeight: 48)
+    .contentShape(Rectangle())
+}
+
+// MARK: - Add to Album
+
+/// Picks the album (or makes a new one) that selected photos go into. Favorites hearts them.
+struct AddToAlbumSheet: View {
+    let store: ShotStore
+    let count: Int
+    let onPick: (UUID) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var naming = false
+    @State private var newName = ""
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Button { naming = true } label: { Label("New Album…", systemImage: "plus") }
+                        .accessibilityIdentifier("addToAlbum.new")
+                }
+                Section {
+                    ForEach(store.albums) { album in
+                        Button { onPick(album.id) } label: {
+                            AlbumRow(album: album, count: store.members(of: album).count)
+                        }
+                        .accessibilityIdentifier(album.isFavorites ? "addToAlbum.favorites" : "addToAlbum.album")
+                    }
+                }
+            }
+            .navigationTitle(count == 1 ? "Add 1 Photo To" : "Add \(count) Photos To")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+            }
+            .alert("New Album", isPresented: $naming) {
+                TextField("Name", text: $newName)
+                Button("Create") {
+                    let album = store.createAlbum(named: newName)
+                    newName = ""
+                    onPick(album.id)
+                }
+                Button("Cancel", role: .cancel) { newName = "" }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+}
+
+// MARK: - Albums
+
+/// Every album, Favorites first. Opened from the Library's Albums button.
+struct AlbumsView: View {
+    let store: ShotStore
+    let camera: CameraController
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var naming = false
+    @State private var newName = ""
+    @State private var renaming: Album?
+    @State private var renameText = ""
+    @State private var deleting: Album?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(store.albums) { album in
+                    NavigationLink(value: album.id) {
+                        AlbumRow(album: album, count: store.members(of: album).count)
+                    }
+                    .accessibilityIdentifier(album.isFavorites ? "albums.favorites" : "albums.album")
+                    .contextMenu {
+                        if !album.isFavorites {
+                            Button {
+                                renameText = album.name
+                                renaming = album
+                            } label: { Label("Rename", systemImage: "pencil") }
+                            Button(role: .destructive) { deleting = album } label: { Label("Delete Album", systemImage: "trash") }
+                        }
+                    }
+                    .swipeActions {
+                        if !album.isFavorites {
+                            Button(role: .destructive) { deleting = album } label: { Label("Delete", systemImage: "trash") }
+                        }
+                    }
+                }
+                Button { naming = true } label: { Label("New Album", systemImage: "plus") }
+                    .accessibilityIdentifier("albums.new")
+            }
+            .navigationTitle("Albums")
+            .navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(for: UUID.self) { id in
+                AlbumView(albumID: id, store: store, camera: camera)
+            }
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }.accessibilityIdentifier("albums.done")
+                }
+            }
+            .background {
+                Color.clear.alert("New Album", isPresented: $naming) {
+                    TextField("Name", text: $newName)
+                    Button("Create") {
+                        store.createAlbum(named: newName)
+                        newName = ""
+                    }
+                    Button("Cancel", role: .cancel) { newName = "" }
+                } message: {
+                    Text("Add photos from the Library: select them, then tap Album.")
+                }
+                Color.clear.alert("Rename Album", isPresented: Binding(get: { renaming != nil },
+                                                                       set: { if !$0 { renaming = nil } })) {
+                    TextField("Name", text: $renameText)
+                    Button("Save") { if let album = renaming { store.renameAlbum(album.id, to: renameText) } }
+                    Button("Cancel", role: .cancel) {}
+                }
+                Color.clear.confirmationDialog(deleting.map { "Delete “\($0.name)”?" } ?? "",
+                                               isPresented: Binding(get: { deleting != nil },
+                                                                    set: { if !$0 { deleting = nil } }),
+                                               titleVisibility: .visible) {
+                    Button("Delete Album", role: .destructive) { if let album = deleting { store.deleteAlbum(album.id) } }
+                } message: {
+                    Text("Its tries are deleted. The photos and their Main edits stay in the Library.")
+                }
+            }
+        }
+        .tint(.tan)
+        .preferredColorScheme(.dark)
+    }
+}
+
+// MARK: - New Try
+
+/// What a new try puts on every photo: the copied grade, or a look.
+struct NewTrySheet: View {
+    let onPick: (AlbumTry.Source) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let copied = EditClipboard.recipe {
+                    Section {
+                        Button { onPick(.grade(copied)) } label: {
+                            Label("Paste Copied Grade", systemImage: "doc.on.clipboard")
+                        }
+                        .accessibilityIdentifier("album.newTry.copied")
+                    } footer: {
+                        Text("The grade from Copy Grade, on each photo's own crop and RAW.")
+                    }
+                }
+                ForEach(LookSet.allCases) { set in
+                    Section(set.name) {
+                        ForEach(Look.all.filter { $0.set == set }) { look in
+                            Button { onPick(.look(look.id)) } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(look.name).foregroundStyle(.primary)
+                                    Text(look.detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                                }
+                            }
+                            .accessibilityIdentifier("album.newTry.\(look.id)")
+                        }
+                    }
+                }
+            }
+            .navigationTitle("New Try")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+}
+
+// MARK: - Album
+
+/// An album's photos as one of its edits: Main or a try, picked in the strip along the top.
+/// + Try puts a look or the copied grade on all of them as a second edit (Main untouched);
+/// the slider on a photo tweaks just that photo's edit. Compare shows two edits side by side;
+/// Export and Share send the edit that's showing.
+struct AlbumView: View {
+    let albumID: UUID
+    let store: ShotStore
+    let camera: CameraController
+    /// Presented on its own (from Add to Album) rather than pushed from Albums.
+    var closesWithDone = false
+
+    struct EditTarget: Identifiable {
+        let shot: Shot
+        let attempt: AlbumTry?
+        var id: UUID { shot.id }
+    }
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+
+    @State private var edit: AlbumEdit = .main
+    @State private var tick = 0
+    @State private var selecting = false
+    @State private var selectedIDs: Set<UUID> = []
+    /// The photo shown full screen (swipe between them); nil shows the grid.
+    @State private var pageID: UUID?
+    @State private var holdingMain = false
+    @State private var showNewTry = false
+    @State private var renaming: AlbumTry?
+    @State private var renameText = ""
+    @State private var deletingTry: AlbumTry?
+    @State private var confirmApplyMain = false
+    @State private var showCompare = false
+    @State private var showPhotosAlbumPicker = false
+    @State private var editing: EditTarget?
+    @State private var editPending = false
+    @State private var share: ShareItem?
+    @State private var working = false
+    @State private var progress: BatchProgress?
+    @State private var notice: String?
+    @State private var noticeID = UUID()
+
+    private var album: Album? { store.album(albumID) }
+
+    private var attempt: AlbumTry? {
+        if case .attempt(let id) = edit { return album?.tryNamed(id) }
+        return nil
+    }
+
+    private var sideways: Bool { verticalSizeClass == .compact }
+
+    /// The selected photos when selecting, otherwise all of them.
+    private func targets(_ shots: [Shot]) -> [Shot] {
+        selecting && !selectedIDs.isEmpty ? shots.filter { selectedIDs.contains($0.id) } : shots
+    }
+
+    var body: some View {
+        let shots = album.map { store.members(of: $0) } ?? []
+        content(shots)
+            .navigationTitle(album?.name ?? "Album")
+            .navigationBarTitleDisplayMode(.inline)
+            .navigationBarBackButtonHidden(selecting || pageID != nil)
+            .toolbar { toolbar(shots) }
+            .safeAreaInset(edge: .top, spacing: 0) { editStrip }
+            .safeAreaInset(edge: .bottom, spacing: 0) { if !shots.isEmpty { dock(shots) } }
+            .overlay(alignment: .top) {
+                if let progress {
+                    ProgressPill(progress: progress).padding(.top, 8)
+                } else if let notice {
+                    Toast(text: notice).padding(.top, 8).padding(.horizontal, 24).transition(.opacity)
+                }
+            }
+            .background { presentations(shots) }
+            .onChange(of: album?.tries.map(\.id) ?? []) { _, ids in
+                // The try showing was deleted: back to Main.
+                if case .attempt(let id) = edit, !ids.contains(id) { edit = .main }
+            }
+            .tint(.tan)
+            .preferredColorScheme(.dark)
+    }
+
+    @ViewBuilder
+    private func content(_ shots: [Shot]) -> some View {
+        if album == nil {
+            ContentUnavailableView("Album deleted", systemImage: "rectangle.stack")
+        } else if shots.isEmpty {
+            ContentUnavailableView(album?.isFavorites == true ? "No favorites yet" : "No photos yet",
+                                   systemImage: album?.isFavorites == true ? "heart" : "rectangle.stack.badge.plus",
+                                   description: Text(album?.isFavorites == true
+                                                     ? "Tap ♡ on a photo to add it here."
+                                                     : "In the Library, select photos, then tap Album."))
+        } else if let pageID, shots.contains(where: { $0.id == pageID }) {
+            pager(shots)
+        } else {
+            grid(shots)
+        }
+    }
+
+    // MARK: Edit strip
+
+    private var editStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                editChip("Main", active: edit == .main, id: "album.edit.main") { edit = .main }
+                ForEach(album?.tries ?? []) { t in
+                    editChip(t.name, active: edit == .attempt(t.id), id: "album.try.\(t.name)") { edit = .attempt(t.id) }
+                        .contextMenu {
+                            Button {
+                                renameText = t.name
+                                renaming = t
+                            } label: { Label("Rename", systemImage: "pencil") }
+                            Button {
+                                edit = .attempt(t.id)
+                                confirmApplyMain = true
+                            } label: { Label("Make Main…", systemImage: "checkmark.circle") }
+                            Button(role: .destructive) { deletingTry = t } label: { Label("Delete Try…", systemImage: "trash") }
+                        }
+                }
+                Button { showNewTry = true } label: {
+                    Label("Try", systemImage: "plus")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Color.tan)
+                        .padding(.horizontal, 12).frame(height: 34)
+                        .overlay(Capsule().stroke(Color.tan.opacity(0.6), lineWidth: 1))
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(album == nil || working)
+                .accessibilityIdentifier("album.newTry")
+            }
+            .padding(.horizontal, 14)
+        }
+        .padding(.vertical, 2)
+        .background(.bar)
+    }
+
+    private func editChip(_ title: String, active: Bool, id: String, action: @escaping () -> Void) -> some View {
+        Button {
+            Haptics.selectionChanged()
+            action()
+        } label: {
+            Text(title)
+                .font(.system(size: 13, weight: active ? .bold : .medium))
+                .lineLimit(1)
+                .foregroundStyle(active ? .black : .white)
+                .padding(.horizontal, 12).frame(height: 34)
+                .background(active ? Color.tan : Color.white.opacity(0.13), in: Capsule())
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(id)
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    // MARK: Grid & pager
+
+    private func grid(_ shots: [Shot]) -> some View {
+        ScrollView {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 2)], spacing: 2) {
+                ForEach(shots) { shot in tile(shot) }
+            }
+        }
+    }
+
+    private func tile(_ shot: Shot) -> some View {
+        let isSelected = selectedIDs.contains(shot.id)
+        return AlbumEditImage(shot: shot, attempt: attempt, store: store, tick: tick)
+            .aspectRatio(1, contentMode: .fill)
+            .clipped()
+            .overlay(alignment: .topTrailing) {
+                if !selecting {
+                    // Tweak just this photo's edit (Main, or its edit in the try).
+                    Button { openEditor(shot) } label: {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 30, height: 30)
+                            .background(.ultraThinMaterial, in: Circle())
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("album.adjust")
+                }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if selecting {
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 22, weight: .semibold))
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(isSelected ? Color.black : Color.white,
+                                         isSelected ? Color.tan : Color.black.opacity(0.4))
+                        .padding(5)
+                        .allowsHitTesting(false)
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if selecting {
+                    if isSelected { selectedIDs.remove(shot.id) } else { selectedIDs.insert(shot.id) }
+                    Haptics.selectionChanged()
+                } else {
+                    withAnimation(.snappy(duration: 0.2)) { pageID = shot.id }
+                }
+            }
+            // Its own element, so its Adjust button keeps its identifier.
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("album.tile")
+    }
+
+    private func pager(_ shots: [Shot]) -> some View {
+        TabView(selection: $pageID) {
+            ForEach(shots) { shot in
+                AlbumEditImage(shot: shot, attempt: holdingMain ? nil : attempt, store: store, tick: tick, fill: false)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .tag(Optional(shot.id))
+            }
+        }
+        .tabViewStyle(.page(indexDisplayMode: .never))
+        .background(Color.black)
+        .overlay(alignment: .topTrailing) {
+            if holdingMain {
+                Text("Main")
+                    .font(.system(size: 11, weight: .bold))
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .padding(12)
+            }
+        }
+    }
+
+    // MARK: Toolbar & dock
+
+    @ToolbarContentBuilder
+    private func toolbar(_ shots: [Shot]) -> some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            if selecting {
+                Button("Cancel") {
+                    withAnimation(.snappy(duration: 0.2)) { selecting = false }
+                    selectedIDs = []
+                }
+                .accessibilityIdentifier("album.cancelSelect")
+            } else if pageID != nil {
+                Button { withAnimation(.snappy(duration: 0.2)) { pageID = nil } } label: {
+                    Label("Grid", systemImage: "square.grid.2x2")
+                }
+                .accessibilityIdentifier("album.grid")
+            } else if closesWithDone {
+                Button("Done") { dismiss() }
+                    .fontWeight(.semibold)
+                    .accessibilityIdentifier("album.done")
+            }
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            if selecting {
+                Button(selectedIDs.count == shots.count ? "Deselect All" : "Select All") {
+                    selectedIDs = selectedIDs.count == shots.count ? [] : Set(shots.map(\.id))
+                }
+            } else if pageID == nil {
+                Button("Select") {
+                    withAnimation(.snappy(duration: 0.2)) { selecting = true }
+                }
+                .disabled(shots.isEmpty)
+                .accessibilityIdentifier("album.select")
+            }
+        }
+    }
+
+    private func dock(_ shots: [Shot]) -> some View {
+        let count = targets(shots).count
+        let disabled = count == 0 || working
+        return VStack(spacing: 2) {
+            if let pageID, !selecting, let shot = shots.first(where: { $0.id == pageID }) {
+                pageControls(shot)
+            }
+            HStack(spacing: 0) {
+                Button { showCompare = true } label: {
+                    albumDockLabel("Compare", icon: "square.split.2x1")
+                }
+                .buttonStyle(.plain)
+                .disabled((album?.tries.isEmpty ?? true) || working)
+                .opacity((album?.tries.isEmpty ?? true) ? 0.35 : 1)
+                .accessibilityIdentifier("album.compare")
+
+                Button { export(shots) } label: {
+                    albumDockLabel("Export", icon: "square.and.arrow.down", tint: .tan)
+                }
+                .buttonStyle(.plain)
+                .contextMenu {
+                    Button { export(shots) } label: { Label("Save to Photos", systemImage: "square.and.arrow.down") }
+                    Button { export(shots, format: .jpeg) } label: { Label("Save as JPEG", systemImage: "doc.richtext") }
+                    Button { showPhotosAlbumPicker = true } label: { Label("Save to Photos Album…", systemImage: "photo.on.rectangle.angled") }
+                }
+                .disabled(disabled)
+                .accessibilityIdentifier("album.export")
+
+                Button { shareFiles(shots) } label: {
+                    albumDockLabel("Share", icon: "square.and.arrow.up")
+                }
+                .buttonStyle(.plain)
+                .disabled(disabled)
+                .accessibilityIdentifier("album.share")
+
+                if attempt != nil {
+                    Button { confirmApplyMain = true } label: {
+                        albumDockLabel("Make Main", icon: "checkmark.circle")
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(disabled)
+                    .accessibilityIdentifier("album.applyMain")
+                }
+
+                if selecting {
+                    Button {
+                        store.removeFromAlbum(albumID, ids: Array(selectedIDs))
+                        flash(album?.isFavorites == true ? "Removed from Favorites" : "Removed from the album")
+                        selectedIDs = []
+                        selecting = false
+                    } label: {
+                        albumDockLabel("Remove", icon: album?.isFavorites == true ? "heart.slash" : "minus.circle", tint: .red)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(selectedIDs.isEmpty || working)
+                    .accessibilityIdentifier("album.remove")
+                }
+            }
+            .padding(.horizontal, 6)
+        }
+        .padding(.vertical, 6)
+        .background(.bar)
+    }
+
+    /// Full screen: tweak this photo, put it back to the try's grade, or hold to see Main.
+    private func pageControls(_ shot: Shot) -> some View {
+        HStack(spacing: 10) {
+            Button { openEditor(shot) } label: {
+                Label("Adjust", systemImage: "slider.horizontal.3")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 13).frame(height: 36)
+                    .background(Color.white.opacity(0.14), in: Capsule())
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PressScaleStyle())
+            .disabled(working || editPending)
+            .accessibilityIdentifier("album.pageAdjust")
+
+            if let attempt {
+                Button {
+                    store.resetTryVersion(attempt, for: shot.id)
+                    tick += 1
+                    Haptics.impact(.light)
+                    flash("Back to “\(attempt.name)”")
+                } label: {
+                    Label("Reset", systemImage: "arrow.counterclockwise")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("album.resetOne")
+
+                Spacer()
+
+                // Hold to see this photo's Main edit instead of the try.
+                Label("Main", systemImage: holdingMain ? "square.split.2x1.fill" : "square.split.2x1")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(holdingMain ? .black : .white)
+                    .padding(.horizontal, 11).frame(height: 34)
+                    .background(holdingMain ? Color.tan : Color.white.opacity(0.14), in: Capsule())
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                    .onLongPressGesture(minimumDuration: 0, maximumDistance: 60, pressing: { pressing in
+                        if pressing && !holdingMain { Haptics.selectionChanged() }
+                        holdingMain = pressing
+                    }, perform: {})
+                    .accessibilityLabel("Hold to see Main")
+            } else {
+                Spacer()
+            }
+        }
+        .padding(.horizontal, 14)
+    }
+
+    // MARK: Presentations (one per anchor view)
+
+    @ViewBuilder
+    private func presentations(_ shots: [Shot]) -> some View {
+        Color.clear.sheet(isPresented: $showNewTry) {
+            NewTrySheet { source in
+                showNewTry = false
+                if let made = store.addTry(to: albumID, source: source) {
+                    edit = .attempt(made.id)
+                    flash("“\(made.name)” on \(shots.count == 1 ? "1 photo" : "\(shots.count) photos") · Main untouched")
+                }
+            }
+            .presentationDetents([.medium, .large])
+        }
+        Color.clear.fullScreenCover(isPresented: $showCompare) {
+            AlbumCompareView(albumID: albumID, store: store, camera: camera, first: edit,
+                             second: secondEdit(after: edit))
+        }
+        Color.clear.fullScreenCover(item: $editing, onDismiss: {
+            if ScreenOrientation.screen == .editor { ScreenOrientation.screen = .viewer }
+            tick += 1
+        }) { target in
+            editor(for: target)
+        }
+        Color.clear.sheet(isPresented: $showPhotosAlbumPicker) {
+            AlbumPickerSheet(count: targets(shots).count, defaultFormat: camera.settings.exportFormat) { target, format in
+                export(shots, to: target, format: format)
+            }
+            .presentationDetents([.medium, .large])
+        }
+        Color.clear.sheet(item: $share) { item in
+            ActivityView(items: item.urls).presentationDetents([.medium, .large]).ignoresSafeArea()
+        }
+        Color.clear.alert("Rename Try", isPresented: Binding(get: { renaming != nil },
+                                                             set: { if !$0 { renaming = nil } })) {
+            TextField("Name", text: $renameText)
+            Button("Save") { if let t = renaming { store.renameTry(t.id, in: albumID, to: renameText) } }
+            Button("Cancel", role: .cancel) {}
+        }
+        Color.clear.confirmationDialog(deletingTry.map { "Delete “\($0.name)”?" } ?? "",
+                                       isPresented: Binding(get: { deletingTry != nil },
+                                                            set: { if !$0 { deletingTry = nil } }),
+                                       titleVisibility: .visible) {
+            Button("Delete Try", role: .destructive) {
+                if let t = deletingTry { store.deleteTry(t.id, in: albumID) }
+            }
+        } message: {
+            Text("Each photo's edit in this try is deleted. Main edits stay.")
+        }
+        Color.clear.confirmationDialog(applyTitle(shots), isPresented: $confirmApplyMain, titleVisibility: .visible) {
+            Button("Make Main") { applyToMain(shots) }
+        } message: {
+            Text("Each photo's Main edit becomes its edit in this try. The try stays, so you can compare and come back.")
+        }
+    }
+
+    private func applyTitle(_ shots: [Shot]) -> String {
+        let n = targets(shots).count
+        let name = attempt?.name ?? "this try"
+        return n == 1 ? "Make “\(name)” the Main edit?" : "Make “\(name)” the Main edit of \(n) photos?"
+    }
+
+    /// What Compare starts against: the next try, or Main when a try is showing.
+    private func secondEdit(after first: AlbumEdit) -> AlbumEdit {
+        switch first {
+        case .main: return album?.tries.last.map { .attempt($0.id) } ?? .main
+        case .attempt: return .main
+        }
+    }
+
+    @ViewBuilder
+    private func editor(for target: EditTarget) -> some View {
+        let onSetDefault: (EditRecipe) -> Void = { grade in
+            camera.update {
+                $0.defaultGrade = grade
+                if grade.look == nil || Look.named(grade.look) != nil { $0.captureLook = grade.look }
+            }
+        }
+        if let attempt = target.attempt, let version = store.tryVersion(attempt, for: target.shot.id) {
+            EditorView(shot: target.shot, store: store, defaultGrade: camera.settings.savedDefaultGrade,
+                       initialRecipe: version.recipe,
+                       editBadge: attempt.name.uppercased(),
+                       onCommit: { updated in
+                           store.updateVersion(version.id, for: target.shot.id, recipe: updated) != nil
+                       },
+                       onSetDefault: onSetDefault) { _ in
+                flash("Saved in “\(attempt.name)” · Main untouched")
+            }
+        } else {
+            EditorView(shot: target.shot, store: store, defaultGrade: camera.settings.savedDefaultGrade,
+                       onSetDefault: onSetDefault) { _ in }
+        }
+    }
+
+    // MARK: Actions
+
+    /// The editor is always upright: held sideways, the screen turns first (as in the viewer).
+    private func openEditor(_ shot: Shot) {
+        guard editing == nil, !editPending else { return }
+        let target = EditTarget(shot: shot, attempt: attempt)
+        let turnFirst = ScreenOrientation.isSideways
+        ScreenOrientation.screen = .editor
+        guard turnFirst else {
+            editing = target
+            return
+        }
+        editPending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + ScreenOrientation.turnUpright) {
+            editPending = false
+            guard ScreenOrientation.screen == .editor else { return }
+            editing = target
+        }
+    }
+
+    private func export(_ shots: [Shot], to photosAlbum: PhotoLibrary.AlbumTarget? = nil, format: ShotExportFormat? = nil) {
+        let items = exportItems(targets(shots), edit: edit, album: album, store: store)
+        guard !items.isEmpty else { return }
+        var options = ShotExporter.Options(camera.settings)
+        if let format { options.format = format }
+        working = true
+        Task {
+            do {
+                let n = try await ShotExporter.exportToPhotos(items, store: store, options: options, album: photosAlbum,
+                                                              markExported: attempt == nil) { done, total in
+                    progress = BatchProgress(verb: "Exporting", done: done, total: total)
+                }
+                Haptics.success()
+                let dest = photosAlbum.map { "“\($0.title)”" } ?? "Photos"
+                flash(n == 1 ? "Saved to \(dest)" : "\(n) saved to \(dest)")
+            } catch {
+                flash("Couldn't save: \(error.localizedDescription)")
+            }
+            working = false
+            progress = nil
+        }
+    }
+
+    private func shareFiles(_ shots: [Shot]) {
+        let items = exportItems(targets(shots), edit: edit, album: album, store: store)
+        guard !items.isEmpty else { return }
+        working = true
+        Task {
+            let urls = await ShotExporter.shareFiles(items, store: store, options: .init(camera.settings)) { done, total in
+                progress = BatchProgress(verb: "Preparing", done: done, total: total)
+            }
+            working = false
+            progress = nil
+            if !urls.isEmpty { share = ShareItem(urls: urls) }
+        }
+    }
+
+    private func applyToMain(_ shots: [Shot]) {
+        guard let attempt else { return }
+        let subset = selecting && !selectedIDs.isEmpty ? selectedIDs : nil
+        let n = store.applyTryToMain(attempt, in: albumID, only: subset)
+        tick += 1
+        Haptics.success()
+        flash(n == 1 ? "“\(attempt.name)” is now the Main edit" : "“\(attempt.name)” is now the Main edit of \(n)")
+    }
+
+    private func flash(_ text: String) {
+        let id = UUID()
+        noticeID = id
+        withAnimation { notice = text }
+        Task {
+            try? await Task.sleep(for: .seconds(2.4))
+            if noticeID == id { withAnimation { notice = nil } }
+        }
+    }
+}
+
+// MARK: - Compare
+
+/// Two of an album's edits side by side (stacked upright, next to each other sideways), one
+/// photo at a time: swipe through the album. Share or save both, named by edit.
+struct AlbumCompareView: View {
+    let albumID: UUID
+    let store: ShotStore
+    let camera: CameraController
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @State private var first: AlbumEdit
+    @State private var second: AlbumEdit
+    @State private var pageID: UUID?
+    @State private var share: ShareItem?
+    @State private var working = false
+    @State private var progress: BatchProgress?
+    @State private var notice: String?
+
+    init(albumID: UUID, store: ShotStore, camera: CameraController, first: AlbumEdit, second: AlbumEdit) {
+        self.albumID = albumID
+        self.store = store
+        self.camera = camera
+        _first = State(initialValue: first)
+        _second = State(initialValue: second)
+    }
+
+    private var album: Album? { store.album(albumID) }
+
+    var body: some View {
+        let shots = album.map { store.members(of: $0) } ?? []
+        NavigationStack {
+            VStack(spacing: 0) {
+                HStack(spacing: 10) {
+                    picker(selection: $first, id: "compare.first")
+                    Text("vs").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
+                    picker(selection: $second, id: "compare.second")
+                }
+                .padding(.horizontal, 14).padding(.vertical, 6)
+
+                TabView(selection: $pageID) {
+                    ForEach(shots) { shot in
+                        pair(shot).tag(Optional(shot.id))
+                    }
+                }
+                .tabViewStyle(.page(indexDisplayMode: shots.count > 1 ? .automatic : .never))
+            }
+            .background(Color.black)
+            .overlay(alignment: .bottom) {
+                if let progress {
+                    ProgressPill(progress: progress).padding(.bottom, 8)
+                } else if let notice {
+                    Toast(text: notice).padding(.bottom, 8).padding(.horizontal, 24)
+                }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) { dock(shots) }
+            .navigationTitle("Compare")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }.accessibilityIdentifier("compare.done")
+                }
+            }
+            .background {
+                Color.clear.sheet(item: $share) { item in
+                    ActivityView(items: item.urls).presentationDetents([.medium, .large]).ignoresSafeArea()
+                }
+            }
+            .onAppear { if pageID == nil { pageID = shots.first?.id } }
+        }
+        .tint(.tan)
+        .preferredColorScheme(.dark)
+    }
+
+    private func picker(selection: Binding<AlbumEdit>, id: String) -> some View {
+        Menu {
+            ForEach(editChoices(album), id: \.edit) { choice in
+                Button {
+                    selection.wrappedValue = choice.edit
+                } label: {
+                    if choice.edit == selection.wrappedValue {
+                        Label(choice.name, systemImage: "checkmark")
+                    } else {
+                        Text(choice.name)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(editName(selection.wrappedValue, in: album)).lineLimit(1)
+                Image(systemName: "chevron.down").font(.system(size: 10, weight: .bold))
+            }
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(.black)
+            .padding(.horizontal, 12).frame(height: 34)
+            .background(Color.tan, in: Capsule())
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .accessibilityIdentifier(id)
+    }
+
+    private func pair(_ shot: Shot) -> some View {
+        let layout = verticalSizeClass == .compact
+            ? AnyLayout(HStackLayout(spacing: 4)) : AnyLayout(VStackLayout(spacing: 4))
+        return layout {
+            side(shot, edit: first)
+            side(shot, edit: second)
+        }
+        .padding(.horizontal, 4)
+    }
+
+    private func side(_ shot: Shot, edit: AlbumEdit) -> some View {
+        let attempt: AlbumTry? = {
+            if case .attempt(let id) = edit { return album?.tryNamed(id) }
+            return nil
+        }()
+        return AlbumEditImage(shot: shot, attempt: attempt, store: store, tick: 0, fill: false)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay(alignment: .topLeading) {
+                Text(editName(edit, in: album))
+                    .font(.system(size: 11, weight: .bold))
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .padding(8)
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("compare.side")
+    }
+
+    private func dock(_ shots: [Shot]) -> some View {
+        HStack(spacing: 0) {
+            Button { shareBoth(shots) } label: {
+                albumDockLabel("Share Both", icon: "square.and.arrow.up")
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("compare.shareBoth")
+            Button { saveBoth(shots) } label: {
+                albumDockLabel("Save Both", icon: "square.and.arrow.down", tint: .tan)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("compare.saveBoth")
+        }
+        .disabled(working || shots.isEmpty)
+        .opacity(working ? 0.35 : 1)
+        .padding(.horizontal, 6).padding(.vertical, 6)
+        .background(.bar)
+    }
+
+    /// Both edits of every photo, the edit's name in each file name.
+    private func bothItems(_ shots: [Shot]) -> [ShotExporter.Item] {
+        let a = exportItems(shots, edit: first, album: album, store: store).map(labelled(first))
+        let b = exportItems(shots, edit: second, album: album, store: store).map(labelled(second))
+        return a + b
+    }
+
+    private func labelled(_ edit: AlbumEdit) -> (ShotExporter.Item) -> ShotExporter.Item {
+        { item in ShotExporter.Item(shot: item.shot, recipe: item.recipe, label: editName(edit, in: album)) }
+    }
+
+    private func shareBoth(_ shots: [Shot]) {
+        let items = bothItems(shots)
+        working = true
+        Task {
+            let urls = await ShotExporter.shareFiles(items, store: store, options: .init(camera.settings)) { done, total in
+                progress = BatchProgress(verb: "Preparing", done: done, total: total)
+            }
+            working = false
+            progress = nil
+            if !urls.isEmpty { share = ShareItem(urls: urls) }
+        }
+    }
+
+    private func saveBoth(_ shots: [Shot]) {
+        let items = bothItems(shots)
+        working = true
+        Task {
+            do {
+                let n = try await ShotExporter.exportToPhotos(items, store: store, options: .init(camera.settings),
+                                                              markExported: false) { done, total in
+                    progress = BatchProgress(verb: "Exporting", done: done, total: total)
+                }
+                Haptics.success()
+                notice = "\(n) saved to Photos"
+            } catch {
+                notice = "Couldn't save: \(error.localizedDescription)"
+            }
+            working = false
+            progress = nil
+        }
+    }
+}

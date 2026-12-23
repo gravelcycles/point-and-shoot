@@ -184,4 +184,30 @@ final class PhotoLibraryIntegrationTests: XCTestCase {
         // Print is retired from the pickers; its recipe still bakes (older photos).
         try await bake(Look.printLook)
     }
+
+    /// Save to Album: creates a new album in Photos, saves two photos into it, then saves a
+    /// third into the existing album and verifies all three land there.
+    func testSavePhotosToNewAndExistingAlbum() async throws {
+        let title = "PS-Test-\(UUID().uuidString.prefix(8))"
+        let created = try await PhotoLibrary.resolveAlbum(.create(title: title))
+        let first = try await PhotoLibrary.saveCopy(data: jpeg(), toAlbum: created)
+        let second = try await PhotoLibrary.saveCopy(data: jpeg(), toAlbum: created)
+        XCTAssertNotNil(first)
+        XCTAssertNotNil(second)
+
+        let albums = try await PhotoLibrary.userAlbums()
+        let listed = try XCTUnwrap(albums.first { $0.id == created.localIdentifier },
+                                   "newly created album not listed in userAlbums")
+        XCTAssertEqual(listed.title, title)
+        XCTAssertEqual(listed.count, 2)
+
+        let existing = try await PhotoLibrary.resolveAlbum(.existing(id: listed.id, title: listed.title))
+        let third = try await PhotoLibrary.saveCopy(data: jpeg(), toAlbum: existing)
+        XCTAssertNotNil(third)
+        XCTAssertEqual(PHAsset.fetchAssets(in: existing, options: nil).count, 3)
+
+        // Creating again with the same title reuses the album instead of duplicating it.
+        let reused = try await PhotoLibrary.resolveAlbum(.create(title: "  \(title)  "))
+        XCTAssertEqual(reused.localIdentifier, created.localIdentifier)
+    }
 }
