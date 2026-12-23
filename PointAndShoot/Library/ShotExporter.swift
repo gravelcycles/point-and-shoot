@@ -164,15 +164,20 @@ enum ShotExporter {
     static func shareFiles(_ items: [Item], store: ShotStore, options: Options,
                            progress: (Int, Int) -> Void = { _, _ in }) async -> [URL] {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("Share", isDirectory: true)
-        try? FileManager.default.removeItem(at: dir)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        await Task.detached(priority: .userInitiated) {
+            try? FileManager.default.removeItem(at: dir)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }.value
         var urls: [URL] = []
         for (i, item) in items.enumerated() {
             progress(i, items.count)
             guard let data = await render(item.shot, recipe: item.recipe, store: store, options: options) else { continue }
             let name = shareFilename(captured: item.shot.captured, index: i, total: items.count, label: item.label)
             let url = dir.appendingPathComponent(name).appendingPathExtension(options.format.fileExtension)
-            if (try? data.write(to: url)) != nil { urls.append(url) }
+            let wrote = await Task.detached(priority: .userInitiated) {
+                (try? data.write(to: url)) != nil
+            }.value
+            if wrote { urls.append(url) }
         }
         return urls
     }
@@ -181,15 +186,20 @@ enum ShotExporter {
     static func shareFiles(_ shots: [Shot], store: ShotStore, options: Options,
                            progress: (Int, Int) -> Void = { _, _ in }) async -> [URL] {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("Share", isDirectory: true)
-        try? FileManager.default.removeItem(at: dir)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        await Task.detached(priority: .userInitiated) {
+            try? FileManager.default.removeItem(at: dir)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }.value
         var urls: [URL] = []
         for (i, shot) in shots.enumerated() {
             progress(i, shots.count)
             guard let data = await render(shot, store: store, options: options) else { continue }
             let name = shareFilename(captured: shot.captured, index: i, total: shots.count)
             let url = dir.appendingPathComponent(name).appendingPathExtension(options.format.fileExtension)
-            if (try? data.write(to: url)) != nil { urls.append(url) }
+            let wrote = await Task.detached(priority: .userInitiated) {
+                (try? data.write(to: url)) != nil
+            }.value
+            if wrote { urls.append(url) }
         }
         return urls
     }

@@ -70,6 +70,7 @@ struct VersionCompareView: View {
     @State private var share: ShareItem?
     @State private var working = false
     @State private var progress: BatchProgress?
+    @State private var confirmBatchDelete = false
     @State private var notice: (id: UUID, text: String, undoDelete: EditVersion?)?
 
     private var sideways: Bool { verticalSizeClass == .compact }
@@ -257,6 +258,7 @@ struct VersionCompareView: View {
                         tall: all.count == 2 && !sideways,
                         selecting: selecting,
                         isSelected: selectedIDs.contains(entry.id),
+                        busy: working || editPending,
                         onTap: {
                             if selecting {
                                 if selectedIDs.contains(entry.id) { selectedIDs.remove(entry.id) }
@@ -507,12 +509,23 @@ struct VersionCompareView: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("versions.batchShare")
 
-            Button(role: .destructive) { deleteSelectedVersions() } label: {
+            Button(role: .destructive) { confirmBatchDelete = true } label: {
                 dockLabel("Delete", icon: "trash", tint: .red)
             }
             .buttonStyle(.plain)
             .opacity(canDelete ? 1 : 0.35)
             .disabled(!canDelete)
+            .confirmationDialog(
+                selectedEntries.filter { !$0.isMain }.count == 1
+                    ? "Delete this version?"
+                    : "Delete \(selectedEntries.filter { !$0.isMain }.count) versions?",
+                isPresented: $confirmBatchDelete,
+                titleVisibility: .visible
+            ) {
+                Button("Delete", role: .destructive) { deleteSelectedVersions() }
+            } message: {
+                Text("Main is never deleted. Selected alternate versions will be removed permanently.")
+            }
             .accessibilityIdentifier("versions.batchDelete")
         }
         .opacity(disabled ? 0.35 : 1)
@@ -672,7 +685,7 @@ struct VersionCompareView: View {
     }
 
     private func export(_ list: [Entry], to album: PhotoLibrary.AlbumTarget? = nil, format: ShotExportFormat? = nil) {
-        guard !list.isEmpty else { return }
+        guard !working, !list.isEmpty else { return }
         var options = ShotExporter.Options(camera.settings)
         if let format { options.format = format }
         let items = list.map { ShotExporter.Item(shot: liveShot, recipe: $0.recipe, label: $0.isMain ? nil : $0.name) }
@@ -696,7 +709,7 @@ struct VersionCompareView: View {
     }
 
     private func shareEntries(_ list: [Entry]) {
-        guard !list.isEmpty else { return }
+        guard !working, !list.isEmpty else { return }
         let items = list.map { ShotExporter.Item(shot: liveShot, recipe: $0.recipe, label: $0.isMain ? nil : $0.name) }
         working = true
         Task {
@@ -705,7 +718,11 @@ struct VersionCompareView: View {
             }
             working = false
             progress = nil
-            if !urls.isEmpty { share = ShareItem(urls: urls) }
+            if !urls.isEmpty {
+                share = ShareItem(urls: urls)
+            } else {
+                flash("Couldn't prepare photos to share")
+            }
         }
     }
 
@@ -731,6 +748,7 @@ private struct VersionCard<MenuContent: View>: View {
     let tall: Bool
     let selecting: Bool
     let isSelected: Bool
+    let busy: Bool
     let onTap: () -> Void
     let onEdit: () -> Void
     let onMakeMain: (() -> Void)?
@@ -787,9 +805,10 @@ private struct VersionCard<MenuContent: View>: View {
                             Image(systemName: "ellipsis")
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(.secondary)
-                                .frame(width: 32, height: 32)
+                                .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
                         }
+                        .disabled(busy)
                         .accessibilityLabel("More actions for \(entry.name)")
                     }
                 }
@@ -811,6 +830,8 @@ private struct VersionCard<MenuContent: View>: View {
                             cardIcon("square.and.arrow.down", tint: .tan, label: "Save \(entry.name) to Photos", action: onExport)
                         }
                     }
+                    .disabled(busy)
+                    .opacity(busy ? 0.45 : 1)
                     .padding(.horizontal, 2)
                 }
             }
@@ -830,7 +851,7 @@ private struct VersionCard<MenuContent: View>: View {
             Image(systemName: icon)
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(tint)
-                .frame(maxWidth: .infinity, minHeight: 40)
+                .frame(maxWidth: .infinity, minHeight: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -871,7 +892,7 @@ private struct VersionImageView: View {
                     loadedKey = cacheKey
                 }
             case .version(let v):
-                if let cached = store.cachedVersionPreview(shotID: shot.id, versionID: v.id, revision: v.revision) {
+                if let cached = store.cachedVersionPreview(shotID: shot.id, versionID: v.id, revision: v.revision, maxSide: maxSide) {
                     image = cached
                     loadedKey = cacheKey
                 } else if let loaded = await store.versionPreview(shot: shot, version: v, maxSide: maxSide) {

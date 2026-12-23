@@ -380,12 +380,16 @@ struct EditorView: View {
                 Button("Discard Changes", role: .destructive) { dismiss() }
                 Button("Keep Editing", role: .cancel) {}
             }
-            .alert("Something went wrong", isPresented: Binding(
-                get: { session.errorMessage != nil },
-                set: { if !$0 { session.errorMessage = nil } })) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text(session.errorMessage ?? "")
+            // Own anchor: one presentation per view (iOS 26 suppresses chained alerts/dialogs).
+            .background {
+                Color.clear
+                    .alert("Something went wrong", isPresented: Binding(
+                        get: { session.errorMessage != nil },
+                        set: { if !$0 { session.errorMessage = nil } })) {
+                        Button("OK", role: .cancel) {}
+                    } message: {
+                        Text(session.errorMessage ?? "")
+                    }
             }
             // Own anchor: one presentation per view.
             .background {
@@ -529,8 +533,8 @@ struct EditorView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(PressScaleStyle(scale: 0.90))
-            .disabled(undoStack.isEmpty)
-            .opacity(undoStack.isEmpty ? 0.35 : 1)
+            .disabled(undoStack.isEmpty || session.isLoading || session.isSaving)
+            .opacity((undoStack.isEmpty || session.isLoading || session.isSaving) ? 0.35 : 1)
             .accessibilityIdentifier("editor.undo")
 
             Spacer(minLength: 4)
@@ -694,6 +698,7 @@ struct EditorView: View {
 
     /// Branches the current editor grade into a persistent alternate version, leaving Main alone.
     private func saveAsNewVersion() {
+        guard !session.isLoading, !session.isSaving else { return }
         if tool == .crop { cropper.commitNow() }
         guard let version = session.store.addVersion(for: session.shot.id, recipe: session.recipe) else {
             session.errorMessage = "Couldn't save the version. Is the phone's storage full?"
@@ -838,12 +843,13 @@ struct EditorView: View {
                                 .padding(.horizontal, 9).padding(.vertical, 5)
                                 .background(.black.opacity(0.68), in: Capsule())
                                 .overlay(Capsule().stroke(summary.isML ? Color.tan.opacity(0.42) : Color.white.opacity(0.16), lineWidth: 0.75))
+                                .frame(minHeight: 44)
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             .accessibilityIdentifier("editor.mask.activeEngineChip")
-                            .padding(.top, 10)
-                            .padding(.trailing, showHistogram ? 152 : 12)
+                            .padding(.top, showHistogram ? 64 : 4)
+                            .padding(.trailing, 12)
                         }
                         Spacer()
                     }
@@ -866,16 +872,18 @@ struct EditorView: View {
                                 Image(systemName: "xmark")
                                     .font(.system(size: 10, weight: .bold))
                                     .foregroundStyle(.white.opacity(0.7))
-                                    .frame(width: 24, height: 24)
+                                    .frame(width: 44, height: 44)
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .padding(.vertical, -10)
+                            .padding(.trailing, -10)
                         }
                         .padding(.horizontal, 12).padding(.vertical, 8)
                         .background(.black.opacity(0.84), in: Capsule())
                         .overlay(Capsule().stroke(Color.tan.opacity(0.4), lineWidth: 0.75))
                         .padding(.horizontal, 16)
-                        .padding(.top, 10)
+                        .padding(.top, 52)
                         Spacer()
                     }
                     .transition(.move(edge: .top).combined(with: .opacity))
@@ -1015,6 +1023,8 @@ struct EditorView: View {
                                 Capsule().stroke(hiddenEdited ? Color.tan.opacity(0.78) : Color.white.opacity(0.16),
                                                  lineWidth: hiddenEdited ? 1.25 : 0.75)
                             )
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("editor.advancedToggle")
@@ -1032,7 +1042,7 @@ struct EditorView: View {
                     Image(systemName: "info.circle")
                         .font(.system(size: 17, weight: .medium))
                         .foregroundStyle(.white.opacity(0.75))
-                        .frame(width: 40, height: 32)
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(PressScaleStyle())
@@ -1718,6 +1728,16 @@ struct EditorView: View {
         guard let last = undoStack.popLast() else { return }
         Haptics.selectionChanged()
         withAnimation(.snappy) { session.recipe = last }
+        if let id = selectedMaskID, let mask = last.maskList.first(where: { $0.id == id }) {
+            if let lastRegion = mask.regionList.last {
+                smartTolerance = lastRegion.tolerance
+                smartMatchSimilar = lastRegion.matchSimilar
+            }
+            if let lastShape = mask.shapeList.last {
+                shapeExpand = lastShape.expand
+                shapeSmartSnap = lastShape.smartSnap
+            }
+        }
     }
 
     // MARK: Edited indicators

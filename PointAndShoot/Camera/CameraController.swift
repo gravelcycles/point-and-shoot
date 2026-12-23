@@ -208,6 +208,9 @@ final class CameraController: NSObject {
     @ObservationIgnored private var virtualLens: Lens?
     /// Formats that came back empty with constituent delivery since the last reconfigure.
     @ObservationIgnored private var allLensesFailed: Set<AllLenses.Format> = []
+    /// Tracks whether the UI currently wants the capture session running (guards `startSession`
+    /// racing with `stop()` so `meterTimer` never leaks after browsing/backgrounding).
+    @ObservationIgnored private var wantRunning = false
     @ObservationIgnored private var meterTimer: Timer?
     /// The viewfinder's exposure correction under a film look (`ViewfinderMatch`), stops.
     @ObservationIgnored private var viewfinderExposure: Double = 0
@@ -301,12 +304,18 @@ final class CameraController: NSObject {
     }
 
     func stop() {
+        wantRunning = false
+        countdownTask?.cancel()
+        countdownTask = nil
+        countdown = nil
+        if blinkHeld { blinkHeld = false }
         location.stop()
         meterTimer?.invalidate()
         meterTimer = nil
         burstTimer?.invalidate()
         burstTimer = nil
         burstCount = 0
+        renderer.releaseFrameBuffers()
         sessionQueue.async {
             if self.session.isRunning { self.session.stopRunning() }
             DispatchQueue.main.async { self.isSessionRunning = false }
@@ -344,6 +353,7 @@ final class CameraController: NSObject {
     }
 
     private func startSession() {
+        wantRunning = true
         if settings.saveLocation { location.start() }
         if !isConfigured {
             isConfigured = true
@@ -356,9 +366,14 @@ final class CameraController: NSObject {
         }
         sessionQueue.async {
             if !self.session.isRunning { self.session.startRunning() }
+            let running = self.session.isRunning
             DispatchQueue.main.async {
-                self.isSessionRunning = self.session.isRunning
-                self.startMetering()
+                guard self.wantRunning else {
+                    self.isSessionRunning = false
+                    return
+                }
+                self.isSessionRunning = running
+                if running { self.startMetering() }
             }
         }
     }
@@ -654,6 +669,11 @@ final class CameraController: NSObject {
             // Data output pixel format & connection (the viewfinder's frames)
             self.configureVideoDataOutput()
 
+            // Attach iPhone 16+ Camera Controls inside the same session configuration pass
+            // so switching lenses never triggers a second hardware commit.
+            self.installCameraControls(device: device, zoom: !s.zoomLocked && !device.isVirtualDevice,
+                                       wrapInConfiguration: false)
+
             self.session.commitConfiguration()
 
             // Restore the photographer's exposure/focus/WB choices on the new lens.
@@ -670,7 +690,6 @@ final class CameraController: NSObject {
             self.applyExposure(mode: exposureState.0, iso: exposureState.1, shutter: exposureState.2, bias: exposureState.3)
             self.applyWhiteBalance(wb)
             self.applyFocus(mode: focus.0, lensPosition: focus.1)
-            self.installCameraControls(device: device, zoom: !s.zoomLocked && !device.isVirtualDevice)
 
             let caps = self.readCapabilities(device: device)
             // The main camera says whether this phone has ProRAW at all (an iPhone Pro).
@@ -873,9 +892,9 @@ final class CameraController: NSObject {
     // MARK: - Camera Control button (iPhone 16+)
 
     /// `zoom: false` leaves out the zoom slider (zoom is locked while shooting Bayer RAW).
-    private func installCameraControls(device: AVCaptureDevice, zoom: Bool) {
+    private func installCameraControls(device: AVCaptureDevice, zoom: Bool, wrapInConfiguration: Bool = true) {
         guard #available(iOS 18.0, *), session.supportsControls else { return }
-        session.beginConfiguration()
+        if wrapInConfiguration { session.beginConfiguration() }
         for control in session.controls { session.removeControl(control) }
         var controls: [AVCaptureControl] = [AVCaptureSystemExposureBiasSlider(device: device)]
         if zoom { controls.insert(AVCaptureSystemZoomSlider(device: device), at: 0) }
@@ -883,7 +902,7 @@ final class CameraController: NSObject {
             session.addControl(control)
         }
         session.setControlsDelegate(self, queue: sessionQueue)
-        session.commitConfiguration()
+        if wrapInConfiguration { session.commitConfiguration() }
     }
 
     // MARK: - Reset
@@ -1132,6 +1151,7 @@ final class CameraController: NSObject {
 
     func setManualFocus(_ position: Float) {
         focusMode = .manual
+        aeafLocked = false
         lensPosition = position
         sessionQueue.async { self.applyFocus(mode: .manual, lensPosition: position) }
         pushRendererConfig()
@@ -1489,11 +1509,8 @@ final class CameraController: NSObject {
         }
         capturesInFlight += 1
         haptic(burst ? .soft : .medium)
-        let coordinator = rotationCoordinator?.videoRotationAngleForHorizonLevelCapture
-        let rotation = Self.captureRotation(coordinator: coordinator, held: heldOrientation,
-                                            front: currentLens?.position == .front)
-        Diag.log(.capture, "orientation at the shutter: capture rotation \(Int(rotation))° (90 = portrait, 0/180 = landscape); "
-                 + "coordinator \(coordinator.map { "\(Int($0))°" } ?? "none"), held \(MotionManager.name(heldOrientation))")
+        let held = heldOrientation
+        let isFront = currentLens?.position == .front
         let place = s.saveLocation ? location.snapshot() : nil
         if s.exposureWarnings {
             Diag.log(.capture, String(format: "live exposure at the shutter: %.1f%% blown, %.0f%% crushed (video)",
@@ -1516,6 +1533,10 @@ final class CameraController: NSObject {
                 }
                 return
             }
+            let coordinator = self.rotationCoordinator?.videoRotationAngleForHorizonLevelCapture
+            let rotation = Self.captureRotation(coordinator: coordinator, held: held, front: isFront)
+            Diag.log(.capture, "orientation at the shutter: capture rotation \(Int(rotation))° (90 = portrait, 0/180 = landscape); "
+                     + "coordinator \(coordinator.map { "\(Int($0))°" } ?? "none"), held \(MotionManager.name(held))")
             if let connection = self.photoOutput.connection(with: .video), connection.isVideoRotationAngleSupported(rotation) {
                 connection.videoRotationAngle = rotation
             }

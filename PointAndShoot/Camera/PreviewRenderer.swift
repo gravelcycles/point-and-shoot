@@ -33,9 +33,11 @@ final class PreviewRenderer {
 
     private let commandQueue: MTLCommandQueue
     private let context: CIContext
+    private let analysisContext: CIContext
     private let renderQueue = DispatchQueue(label: "preview.render", qos: .userInteractive)
     private let analysisQueue = DispatchQueue(label: "preview.analysis", qos: .utility)
     private let displayColorSpace = CGColorSpace(name: CGColorSpace.displayP3)!
+    private let srgbColorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
 
     private let lock = NSLock()
     private var config = Config()
@@ -84,6 +86,21 @@ final class PreviewRenderer {
             .cacheIntermediates: false,
             .name: "thumbnails",
         ])
+        // Exposure stats & live histogram get their own GPU command queue so 6–12 Hz
+        // synchronous readbacks never contend with `.userInteractive` viewfinder frames.
+        self.analysisContext = CIContext(mtlCommandQueue: device.makeCommandQueue() ?? queue, options: [
+            .workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!,
+            .cacheIntermediates: false,
+            .name: "analysis",
+        ])
+    }
+
+    /// Drops retained camera pixel buffers when the session stops (browsing/editing/background).
+    func releaseFrameBuffers() {
+        renderQueue.async {
+            self.lastClean = nil
+            self.lastBase = nil
+        }
     }
 
     // MARK: - Configuration
@@ -159,17 +176,22 @@ final class PreviewRenderer {
         lock.unlock()
 
         renderQueue.async {
+            var releasedInGPU = false
             autoreleasepool {
-                self.render(pixelBuffer, cfg: cfg, size: size, layer: layer)
+                releasedInGPU = self.render(pixelBuffer, cfg: cfg, size: size, layer: layer)
             }
-            self.lock.lock()
-            self.rendering = false
-            self.lock.unlock()
+            if !releasedInGPU {
+                self.lock.lock()
+                self.rendering = false
+                self.lock.unlock()
+            }
         }
     }
 
-    private func render(_ pixelBuffer: CVPixelBuffer, cfg: Config, size: CGSize, layer: CAMetalLayer?) {
-        guard let layer else { return }
+    /// Returns `true` when `rendering = false` will be released by the GPU command buffer's
+    /// completion handler (so frames truly drop under GPU load instead of queueing 3 deep).
+    private func render(_ pixelBuffer: CVPixelBuffer, cfg: Config, size: CGSize, layer: CAMetalLayer?) -> Bool {
+        guard let layer else { return false }
         var image = CIImage(cvPixelBuffer: pixelBuffer)
         image = image.oriented(cfg.mirrored ? .leftMirrored : .right)
 
@@ -205,15 +227,28 @@ final class PreviewRenderer {
         if cfg.peaking { image = peakingOverlay(image, color: cfg.peakingColor) }
         if cfg.transitionBlur { image = blurred(image, bounds: bounds) }
 
-        present(image, bounds: bounds, layer: layer)
+        return present(image, bounds: bounds, layer: layer) { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            self.rendering = false
+            self.lock.unlock()
+        }
     }
 
-    private func present(_ image: CIImage, bounds: CGRect, layer: CAMetalLayer) {
+    @discardableResult
+    private func present(_ image: CIImage, bounds: CGRect, layer: CAMetalLayer,
+                         onComplete: (() -> Void)? = nil) -> Bool {
         let final = image.composited(over: CIImage(color: .black).cropped(to: bounds))
-        guard let drawable = layer.nextDrawable(), let commandBuffer = commandQueue.makeCommandBuffer() else { return }
+        guard let drawable = layer.nextDrawable(), let commandBuffer = commandQueue.makeCommandBuffer() else {
+            return false
+        }
         context.render(final, to: drawable.texture, commandBuffer: commandBuffer, bounds: bounds, colorSpace: displayColorSpace)
+        if let onComplete {
+            commandBuffer.addCompletedHandler { _ in onComplete() }
+        }
         commandBuffer.present(drawable)
         commandBuffer.commit()
+        return onComplete != nil
     }
 
     private func renderTransitionFrame() {
@@ -418,7 +453,7 @@ final class PreviewRenderer {
             }
             if let clean { self.measureExposure(clean) }
             guard let image else { return }
-            let h = Histogram.compute(from: image, context: self.context, colorSpace: self.displayColorSpace, bins: 64, maxSide: 144)
+            let h = Histogram.compute(from: image, context: self.analysisContext, colorSpace: self.displayColorSpace, bins: 64, maxSide: 144)
             guard !h.isEmpty else { return }
             self.onHistogram?(h)
         }
@@ -433,8 +468,8 @@ final class PreviewRenderer {
             .transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
             .transformed(by: CGAffineTransform(scaleX: CGFloat(w) / extent.width, y: CGFloat(h) / extent.height))
         var bytes = [UInt8](repeating: 0, count: w * h * 4)
-        context.render(small, toBitmap: &bytes, rowBytes: w * 4, bounds: CGRect(x: 0, y: 0, width: w, height: h),
-                       format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+        analysisContext.render(small, toBitmap: &bytes, rowBytes: w * 4, bounds: CGRect(x: 0, y: 0, width: w, height: h),
+                               format: .RGBA8, colorSpace: srgbColorSpace)
         let stats = bytes.withUnsafeBufferPointer { LiveExposureStats.measure(rgba: $0, pixels: w * h) }
         onExposure?(stats)
     }

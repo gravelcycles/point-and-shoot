@@ -14,6 +14,7 @@ struct ControlStrip: View {
     /// EV was held to flash the exposure warnings: the tap that ends the press is ignored.
     @State private var heldEV = false
     @State private var evTouchDown = false
+    @GestureState private var evTouching = false
 
     var body: some View {
         // Everything in one row: six cells of ~60 pt even on a 375 pt-wide phone.
@@ -35,8 +36,12 @@ struct ControlStrip: View {
     }
 
     private func item(_ kind: DialKind, title: String, manual: Bool, enabled: Bool) -> some View {
-        Button {
+        // In Manual mode EV becomes METER: keep hold-to-blinkies active (only suppress opening
+        // the EV dial and double-tap reset) so photographers can inspect clipping while in M.
+        let blinkOnly = kind == .ev && !enabled && camera.settings.exposureWarnings
+        return Button {
             if kind == .ev && heldEV { heldEV = false; return }
+            guard enabled else { return }
             withAnimation(.snappy(duration: 0.25)) { active = active == kind ? nil : kind }
         } label: {
             VStack(spacing: 2) {
@@ -58,35 +63,41 @@ struct ControlStrip: View {
             .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         }
         .buttonStyle(PressScaleStyle(scale: 0.94))
-        // Hold the EV readout: the viewfinder flashes what's blown (red) and crushed (blue)
+        // Hold the EV/METER readout: the viewfinder flashes what's blown (red) and crushed (blue)
         // until you let go. A long press never also opens the dial.
-        // Simultaneous, so they never compete with the button's own tap: the hold is
-        // recognized at 0.3 s (before the tap's action runs at the lift, which then sees
-        // `heldEV`), and the touch-tracking drag turns the flashing off at the lift.
         .simultaneousGesture(LongPressGesture(minimumDuration: 0.3, maximumDistance: 40).onEnded { _ in
             guard kind == .ev, camera.settings.exposureWarnings else { return }
             heldEV = true
             camera.blinkHeld = true
             camera.haptic(.light)
         }, including: kind == .ev ? .all : .subviews)
-        .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in
-            guard kind == .ev, !evTouchDown else { return }
-            evTouchDown = true
-            heldEV = false
-        }.onEnded { _ in
-            guard kind == .ev else { return }
-            evTouchDown = false
-            camera.blinkHeld = false
-        }, including: kind == .ev ? .all : .subviews)
+        .simultaneousGesture(DragGesture(minimumDistance: 0)
+            .updating($evTouching) { _, state, _ in if kind == .ev { state = true } }
+            .onChanged { _ in
+                guard kind == .ev, !evTouchDown else { return }
+                evTouchDown = true
+                heldEV = false
+            }.onEnded { _ in
+                guard kind == .ev else { return }
+                evTouchDown = false
+                camera.blinkHeld = false
+            }, including: kind == .ev ? .all : .subviews)
+        .onChange(of: evTouching) { _, touching in
+            if kind == .ev && !touching && (evTouchDown || camera.blinkHeld) {
+                evTouchDown = false
+                camera.blinkHeld = false
+            }
+        }
         // Double-tap any control to put it back on automatic.
         .simultaneousGesture(TapGesture(count: 2).onEnded {
+            guard enabled else { return }
             camera.resetToAuto(kind)
             withAnimation(.snappy(duration: 0.2)) { active = nil }
             camera.haptic(.medium)
             camera.toast = kind == .look ? "Look off" : "\(title.capitalized) → Auto"
         })
-        .disabled(!enabled)
-        .opacity(enabled ? 1 : 0.35)
+        .disabled(!enabled && !blinkOnly)
+        .opacity(enabled ? 1 : (blinkOnly ? 0.65 : 0.35))
         .accessibilityIdentifier("strip.\(kind.rawValue)")
         .accessibilityHint("Double-tap to reset to automatic")
     }
@@ -179,8 +190,11 @@ struct DialPanel: View {
                     .frame(width: 34, height: 34)
                     .background(Circle().fill(isAuto ? Color.tan : Color.white.opacity(0.15)))
                     .foregroundStyle(isAuto ? Color.black : Color.white)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
+            .padding(.leading, -5)
             .accessibilityIdentifier("dial.auto")
             dial
         }
@@ -252,15 +266,13 @@ struct DialPanel: View {
             refreshThumbnails()
             #if !APP_EXTENSION
             let interval = TestHooks.isUITest ? 3600 : 2
-            #else
-            let interval = 2
-            #endif
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(interval))
                 // While the roll or the editor covers the camera the session is stopped:
                 // re-rendering ~20 looks from a stale frame would only compete with them.
                 if camera.isSessionRunning { refreshThumbnails() }
             }
+            #endif
         }
         .onChange(of: camera.settings.lookSet) { refreshThumbnails() }
         .sheet(isPresented: $showGuide) {
@@ -349,6 +361,7 @@ struct DialPanel: View {
 
     @ViewBuilder
     private var dial: some View {
+        let haptics = camera.settings.haptics
         switch kind {
         case .iso:
             let values = Stops.iso.filter { camera.isoRange.contains($0) }
@@ -358,7 +371,8 @@ struct DialPanel: View {
                 ScrubDial(count: values.count,
                           index: Stops.nearestIndex(camera.iso, in: values, logScale: true),
                           label: { Self.fullISO.contains(values[$0]) ? "\(Int(values[$0]))" : nil },
-                          onChange: { camera.setISO(values[$0]) })
+                          onChange: { camera.setISO(values[$0]) },
+                          haptics: haptics)
             }
         case .shutter:
             let values = Stops.shutter.filter { camera.shutterRange.contains($0) }
@@ -371,7 +385,8 @@ struct DialPanel: View {
                               let v = values[i]
                               return Self.fullShutter.contains { abs($0 - v) / v < 0.02 } ? Stops.shutterLabel(v) : nil
                           },
-                          onChange: { camera.setShutter(values[$0]) })
+                          onChange: { camera.setShutter(values[$0]) },
+                          haptics: haptics)
             }
         case .ev:
             let values = Stops.ev
@@ -381,7 +396,8 @@ struct DialPanel: View {
                           let v = values[i]
                           return abs(v - v.rounded()) < 0.01 ? (v == 0 ? "0" : String(format: "%+.0f", v)) : nil
                       },
-                      onChange: { camera.setExposureBias(values[$0]) })
+                      onChange: { camera.setExposureBias(values[$0]) },
+                      haptics: haptics)
         case .wb:
             let values = Stops.kelvin
             let current = camera.whiteBalance.kelvin ?? camera.measuredKelvin
@@ -389,7 +405,8 @@ struct DialPanel: View {
                       index: Stops.nearestIndex(current, in: values),
                       label: { i in Int(values[i]) % 1000 == 0 ? "\(Int(values[i]) / 1000)K" : nil },
                       onChange: { camera.setWhiteBalance(.kelvin(values[$0])) },
-                      accent: .orange)
+                      accent: .orange,
+                      haptics: haptics)
             if camera.settings.wbEyedropper { eyedropper }
         case .look:
             filterStrip
@@ -402,7 +419,8 @@ struct DialPanel: View {
                           return i % 20 == 0 ? String(format: "%.1f", Double(i) / 100) : nil
                       },
                       onChange: { camera.setManualFocus(Float($0) / 100) },
-                      accent: .green)
+                      accent: .green,
+                      haptics: haptics)
         }
     }
 }

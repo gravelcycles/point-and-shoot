@@ -245,6 +245,12 @@ struct CameraView: View {
             try? await Task.sleep(for: .seconds(2.6))
             withAnimation { camera.toast = nil }
         }
+        .onChange(of: camera.aeafLocked) { _, locked in
+            if !locked && reticleLocked {
+                reticle = nil
+                reticleLocked = false
+            }
+        }
     }
 
     private var hardwareShutterEnabled: Bool {
@@ -328,14 +334,8 @@ struct CameraView: View {
                         .transition(.opacity.combined(with: .move(edge: .top)))
                 }
                 Spacer()
-                if camera.exposureMode == .manual {
-                    LiveExposureMeter(camera: camera)
-                        .padding(.bottom, 10)
-                }
             }
             .allowsHitTesting(false)
-
-            TooCloseHint(camera: camera)
 
             if let count = camera.countdown {
                 Text("\(count)")
@@ -354,24 +354,32 @@ struct CameraView: View {
     }
 
     private var bottomControls: some View {
-        VStack(spacing: 10) {
-            ZStack {
-                if let dial = activeDial {
-                    DialPanel(kind: dial, camera: camera)
-                        .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity), removal: .opacity))
-                } else {
-                    LensPicker(camera: camera, rotation: motion.iconRotation)
-                        .transition(.opacity)
+        VStack(spacing: 8) {
+            // Anchored directly above the controls so they stay visible and tappable on all
+            // screen sizes (SE / mini / 6.1" Pro), never buried behind bottomControls.
+            TooCloseHint(camera: camera)
+            if camera.exposureMode == .manual {
+                LiveExposureMeter(camera: camera)
+                    .allowsHitTesting(false)
+            }
+            VStack(spacing: 10) {
+                ZStack {
+                    if let dial = activeDial {
+                        DialPanel(kind: dial, camera: camera)
+                            .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity), removal: .opacity))
+                    } else {
+                        LensPicker(camera: camera, rotation: motion.iconRotation)
+                            .transition(.opacity)
+                    }
                 }
-            }
-            .frame(height: activeDial == .look ? 78 : 48)
-            .animation(.snappy(duration: 0.25), value: activeDial)
-            // Closing the WB dial disarms its eyedropper, so a later tap focuses as usual.
-            .onChange(of: activeDial) { _, dial in
-                if dial != .wb { camera.pickingWhiteBalance = false }
-            }
+                .frame(height: activeDial == .look ? 78 : 48)
+                .animation(.snappy(duration: 0.25), value: activeDial)
+                // Closing the WB dial disarms its eyedropper, so a later tap focuses as usual.
+                .onChange(of: activeDial) { _, dial in
+                    if dial != .wb { camera.pickingWhiteBalance = false }
+                }
 
-            ControlStrip(camera: camera, active: $activeDial)
+                ControlStrip(camera: camera, active: $activeDial)
 
             HStack {
                 #if APP_EXTENSION
@@ -420,22 +428,23 @@ struct CameraView: View {
             }
             .padding(.horizontal, 28)
             .padding(.bottom, 6)
+            }
+            .foregroundStyle(.white)
+            // Taps in the gaps between controls belong to the controls, not to tap-to-focus on
+            // the viewfinder underneath.
+            .background(Color.black.opacity(0.001))
+            .padding(.top, 26)
+            .background(
+                LinearGradient(stops: [
+                    .init(color: .clear, location: 0),
+                    .init(color: .black.opacity(0.7), location: 0.25),
+                    .init(color: .black, location: 0.6),
+                ], startPoint: .top, endPoint: .bottom)
+                .opacity(controlsNeedScrim ? 1 : 0)
+                .animation(.easeOut(duration: 0.2), value: controlsNeedScrim)
+                .allowsHitTesting(false)
+            )
         }
-        .foregroundStyle(.white)
-        // Taps in the gaps between controls belong to the controls, not to tap-to-focus on
-        // the viewfinder underneath.
-        .background(Color.black.opacity(0.001))
-        .padding(.top, 26)
-        .background(
-            LinearGradient(stops: [
-                .init(color: .clear, location: 0),
-                .init(color: .black.opacity(0.7), location: 0.25),
-                .init(color: .black, location: 0.6),
-            ], startPoint: .top, endPoint: .bottom)
-            .opacity(controlsNeedScrim ? 1 : 0)
-            .animation(.easeOut(duration: 0.2), value: controlsNeedScrim)
-            .allowsHitTesting(false)
-        )
     }
 
     /// The dark fade behind the controls is only for an open dial panel, whose labels sit on
@@ -511,12 +520,16 @@ struct CameraView: View {
             let snapped = (max(-3, min(3, raw)) * 3).rounded() / 3
             if snapped != camera.exposureBias {
                 camera.setExposureBias(snapped)
-                Haptics.selectionChanged()
+                if camera.settings.haptics { Haptics.selectionChanged() }
             }
             evHideTask?.cancel()
             withAnimation(.easeOut(duration: 0.12)) { evIndicator = snapped }
         case .cancelled, .failed:
-            // e.g. a second finger turned it into a pinch: no EV change.
+            // e.g. a second finger turned it into a pinch: restore EV so staggered pinches
+            // never leave a silent exposure shift behind.
+            if panAxis == .vertical, camera.exposureBias != panStartEV {
+                camera.setExposureBias(panStartEV)
+            }
             panAxis = nil
             withAnimation(.easeOut(duration: 0.3)) { evIndicator = nil }
         default:
@@ -708,8 +721,7 @@ private struct TooCloseHint: View {
     let camera: CameraController
 
     var body: some View {
-        VStack {
-            Spacer()
+        Group {
             if let lens = camera.tooCloseLens, lens == camera.currentLens {
                 let zoom = LensZoom.label(lens.relativeZoom)
                 Group {
@@ -732,7 +744,6 @@ private struct TooCloseHint: View {
                 .background(.ultraThinMaterial, in: Capsule())
                 .environment(\.colorScheme, .dark)
                 .accessibilityIdentifier("camera.tooClose")
-                .padding(.bottom, camera.exposureMode == .manual ? 60 : 12)
                 .transition(.opacity)
             }
         }
@@ -797,6 +808,8 @@ struct LensPicker: View {
                         .overlay(Circle().stroke(selected ? Color.tan : Color.white.opacity(0.15), lineWidth: 1.2))
                         .foregroundStyle(selected ? Color.tan : Color.white)
                         .rotationEffect(rotation)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
                 }
                 .buttonStyle(PressScaleStyle())
                 .accessibilityLabel("\(LensZoom.label(lens.relativeZoom))× lens")

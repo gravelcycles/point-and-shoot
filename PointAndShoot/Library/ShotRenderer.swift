@@ -126,6 +126,12 @@ enum ShotRenderer {
     /// sharpening), and a film look's fixed RAW develop exposure for this RAW type
     /// (`EditRecipe.filmRAWExposure(bayer:)`) where the grade doesn't carry one. The photo
     /// comes from its RAW alone: nothing is borrowed from the viewfinder.
+    /// Reads EXIF/TIFF/GPS metadata headers without decoding pixels or allocating a `CIImage`.
+    static func imageProperties(of data: Data) -> [String: Any]? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        return CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [String: Any]
+    }
+
     static func prepare(_ recipe: EditRecipe, shot: Shot, in dir: URL) -> EditRecipe {
         var r = recipe
         r.freezeFilmTuning()
@@ -138,7 +144,7 @@ enum ShotRenderer {
             // Brightness reports: how this RAW was exposed and is developed (first develop only).
             Diag.log(.bake, "RAW develop \(shot.id.uuidString.prefix(8)) (\(shot.kind.rawValue)): "
                      + EditPipeline.developReport(raw, recipe: r,
-                                                  properties: originalData(shot, in: dir).flatMap { CIImage(data: $0)?.properties },
+                                                  properties: originalData(shot, in: dir).flatMap(imageProperties(of:)),
                                                   shadowBiasStops: shot.shadowBiasStops ?? 0))
             let defaults = EditPipeline.readDefaults(raw, shadowBiasStops: shot.shadowBiasStops ?? 0)
             let nr = Double(defaults.noiseReduction * 100)
@@ -172,9 +178,15 @@ enum ShotRenderer {
     /// encoded, carrying the original's metadata (capture settings, GPS).
     static func exportData(_ shot: Shot, in dir: URL, recipe: EditRecipe, format: ExportFormat,
                            maxSide: CGFloat?, quality: Double) -> Data? {
-        guard var image = render(shot, in: dir, recipe: recipe, maxSide: nil) else { return nil }
+        // Scale the RAW demosaic up front (accounting for crop) instead of demosaicing full 48 MP
+        // only to shrink to `maxSide` afterwards; `scaled` still clamps exact output dimensions.
+        let decodeMaxSide: CGFloat? = maxSide.map { side in
+            let cropMin = max(0.05, min(recipe.crop.width, recipe.crop.height))
+            return ceil(side / cropMin)
+        }
+        guard var image = render(shot, in: dir, recipe: recipe, maxSide: decodeMaxSide) else { return nil }
         image = scaled(image, maxSide: maxSide)
-        if let data = originalData(shot, in: dir), let props = CIImage(data: data)?.properties {
+        if let data = originalData(shot, in: dir), let props = imageProperties(of: data) {
             image = image.settingProperties(RecipeBaker.uprightProperties(props))
         }
         let q = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)

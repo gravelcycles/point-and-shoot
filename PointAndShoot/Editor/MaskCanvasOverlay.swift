@@ -34,6 +34,7 @@ struct MaskCanvasOverlay: View {
     @State private var dragPushedUndo = false
     @State private var dragStartLinear: LinearMask?
     @State private var dragStartRadial: RadialMask?
+    @GestureState private var handleDragging = false
 
     var body: some View {
         GeometryReader { geo in
@@ -90,13 +91,13 @@ struct MaskCanvasOverlay: View {
                             .foregroundStyle(.white.opacity(0.92))
                             .padding(.horizontal, 12).padding(.vertical, 6)
                             .background(.ultraThinMaterial, in: Capsule())
-                            .padding(.top, 10)
-                        Spacer()
-                    }
-                    .frame(width: size.width, height: size.height)
-                    .allowsHitTesting(false)
-                    .transition(.opacity)
+                            .padding(.top, 52)
+                    Spacer()
                 }
+                .frame(width: size.width, height: size.height)
+                .allowsHitTesting(false)
+                .transition(.opacity)
+            }
 
                 // Top-left floating mask overlay toggle (+ semantic loading indicator).
                 if mask != nil {
@@ -134,6 +135,14 @@ struct MaskCanvasOverlay: View {
                 }
             }
             .frame(width: size.width, height: size.height, alignment: .topLeading)
+        }
+        .onChange(of: handleDragging) { _, active in
+            if !active, dragPushedUndo {
+                dragPushedUndo = false
+                dragStartLinear = nil
+                dragStartRadial = nil
+                onEndGeometryDrag()
+            }
         }
     }
 
@@ -211,6 +220,7 @@ struct MaskCanvasOverlay: View {
                 .position(mid)
                 .gesture(
                     DragGesture(minimumDistance: 0)
+                        .updating($handleDragging) { _, state, _ in state = true }
                         .onChanged { g in
                             if !dragPushedUndo {
                                 dragPushedUndo = true
@@ -240,6 +250,7 @@ struct MaskCanvasOverlay: View {
     private func linearDrag(_ linear: LinearMask, viewSize: CGSize,
                             transform: @escaping (LinearMask, CGPoint) -> LinearMask) -> some Gesture {
         DragGesture(minimumDistance: 0)
+            .updating($handleDragging) { _, state, _ in state = true }
             .onChanged { g in
                 if !dragPushedUndo {
                     dragPushedUndo = true
@@ -290,6 +301,7 @@ struct MaskCanvasOverlay: View {
                 .position(centerView)
                 .gesture(
                     DragGesture(minimumDistance: 0)
+                        .updating($handleDragging) { _, state, _ in state = true }
                         .onChanged { g in
                             if !dragPushedUndo {
                                 dragPushedUndo = true
@@ -317,6 +329,7 @@ struct MaskCanvasOverlay: View {
                 .position(rightView)
                 .gesture(
                     DragGesture(minimumDistance: 0)
+                        .updating($handleDragging) { _, state, _ in state = true }
                         .onChanged { g in
                             if !dragPushedUndo {
                                 dragPushedUndo = true
@@ -344,6 +357,7 @@ struct MaskCanvasOverlay: View {
                 .position(bottomView)
                 .gesture(
                     DragGesture(minimumDistance: 0)
+                        .updating($handleDragging) { _, state, _ in state = true }
                         .onChanged { g in
                             if !dragPushedUndo {
                                 dragPushedUndo = true

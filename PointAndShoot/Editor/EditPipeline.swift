@@ -311,10 +311,15 @@ enum EditPipeline {
             }
             if let overlayMask, !animateGrain,
                let assets = maskAssets ?? MaskEngine.quickAssets(from: base, cacheID: maskCacheID) {
+                var guide = orient(base, recipe: r)
+                if applyCrop && r.crop != CGRect(x: 0, y: 0, width: 1, height: 1) {
+                    guide = crop(guide, to: r.crop)
+                }
                 blended = MaskEngine.applyOverlay(blended, mask: overlayMask, assets: assets, cacheID: maskCacheID,
                                                   base: base.extent, recipe: r, applyCrop: applyCrop,
                                                   liveStroke: liveMaskStroke, liveRegion: liveMaskRegion,
-                                                  opacity: overlayOpacity)
+                                                  opacity: overlayOpacity,
+                                                  guide: guide)
             }
             return blended
         }

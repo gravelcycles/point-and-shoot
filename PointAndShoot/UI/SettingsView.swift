@@ -438,7 +438,7 @@ struct SettingsView: View {
                 s.defaultGrade = nil
             }
         }
-        Haptics.success()
+        if camera.settings.haptics { Haptics.success() }
     }
 }
 

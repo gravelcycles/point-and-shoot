@@ -130,16 +130,14 @@ enum Diag {
         }
     }
 
-    /// The log as a file for the share sheet.
+    /// The log as a file for the share sheet (written off the main thread).
     static func exportFile(_ completion: @escaping (URL?) -> Void) {
-        text { text in
+        let header = environment()
+        queue.async {
+            let content = header + "\n\n" + lines.joined(separator: "\n") + "\n"
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("PointAndShoot-diagnostics.txt")
-            do {
-                try text.write(to: url, atomically: true, encoding: .utf8)
-                completion(url)
-            } catch {
-                completion(nil)
-            }
+            let ok = (try? content.write(to: url, atomically: true, encoding: .utf8)) != nil
+            DispatchQueue.main.async { completion(ok ? url : nil) }
         }
     }
 

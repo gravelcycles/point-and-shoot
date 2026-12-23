@@ -1140,7 +1140,7 @@ struct PhotoViewer: View {
     }
 
     private func export(to album: PhotoLibrary.AlbumTarget? = nil, format: ShotExportFormat? = nil) {
-        guard let shot = selectedShot else { return }
+        guard !working, let shot = selectedShot else { return }
         var options = ShotExporter.Options(camera.settings)
         if let format { options.format = format }
         working = true
@@ -1158,12 +1158,16 @@ struct PhotoViewer: View {
     }
 
     private func share() {
-        guard let shot = selectedShot else { return }
+        guard !working, let shot = selectedShot else { return }
         working = true
         Task {
             let urls = await ShotExporter.shareFiles([shot], store: store, options: .init(camera.settings))
             working = false
-            if !urls.isEmpty { shareURL = ShareItem(urls: urls) }
+            if !urls.isEmpty {
+                shareURL = ShareItem(urls: urls)
+            } else {
+                show(Banner(text: "Couldn't prepare photo to share"), seconds: 3)
+            }
         }
     }
 
@@ -1873,7 +1877,9 @@ private struct ShotPage: View, Equatable {
         detailTask = Task {
             let start = Date()
             let rendered = await Task.detached(priority: .userInitiated) { () -> UIImage? in
-                guard let image = ShotRenderer.render(shot, in: dir, recipe: recipe, maxSide: maxPixels),
+                guard !Task.isCancelled,
+                      let image = ShotRenderer.render(shot, in: dir, recipe: recipe, maxSide: maxPixels),
+                      !Task.isCancelled,
                       let cg = EditPipeline.context.createCGImage(image, from: image.extent, format: .RGBA8,
                                                                   colorSpace: EditPipeline.displayColorSpace)
                 else { return nil }

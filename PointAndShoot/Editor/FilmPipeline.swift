@@ -95,6 +95,7 @@ enum FilmPipeline {
     private static let negativeCubes = TableCache<NegativeKey>(capacity: tableCapacity)
     private static let printCubes = TableCache<PrintKey>(capacity: tableCapacity)
     private static let exposureCubes = TableCache<NegativeKey>(capacity: 2)
+    private static let editedPrintCubes = TableCache<PrintKey>(capacity: 2)
     #else
     static let tableCapacity = FilmStock.all.count + 6
     private static let negativeCubes = TableCache<NegativeKey>(capacity: tableCapacity)
@@ -103,6 +104,9 @@ enum FilmPipeline {
     /// 1/100 stop, so dragging Exposure makes many. They get their own small cache, so a
     /// drag can never evict the viewfinder's and the LOOK strip's tables.
     private static let exposureCubes = TableCache<NegativeKey>(capacity: 4)
+    /// Tables with non-default Tone/Film controls baked in: isolated from `printCubes` so
+    /// dragging film sliders in the editor never evicts the viewfinder or LOOK-strip LUTs.
+    private static let editedPrintCubes = TableCache<PrintKey>(capacity: 4)
     #endif
 
     static func clearCaches() {
@@ -110,6 +114,7 @@ enum FilmPipeline {
         negativeCubes.clear()
         printCubes.clear()
         exposureCubes.clear()
+        editedPrintCubes.clear()
         lock.unlock()
     }
 
@@ -135,12 +140,13 @@ enum FilmPipeline {
     static func printCube(_ stock: FilmStock, _ controls: FilmControls) -> Data {
         let controls = controls.canonical      // one key per distinct table
         let key = PrintKey(stock: cacheKey(stock), controls: controls)
+        let cache = controls == FilmControls() ? printCubes : editedPrintCubes
         lock.lock()
-        if let cube = printCubes.get(key) { lock.unlock(); return cube }
+        if let cube = cache.get(key) { lock.unlock(); return cube }
         lock.unlock()
         let cube = FilmLUT.printCube(stock: stock, controls: controls).withUnsafeBufferPointer { Data(buffer: $0) }
         lock.lock()
-        printCubes.set(key, cube)
+        cache.set(key, cube)
         lock.unlock()
         return cube
     }

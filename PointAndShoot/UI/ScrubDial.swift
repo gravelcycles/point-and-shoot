@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// A horizontal "jog wheel" of tick marks — the feel of a real camera's command dial.
-/// Drag to scrub, fling to coast, with a selection haptic on every detent.
+/// Draws only visible ticks inside a `Canvas` so scrubbing stays 120 fps even on 101-tick
+/// Focus/WB dials, cleans up cancelled drags via `@GestureState`, and respects Haptics settings.
 struct ScrubDial: View {
     let count: Int
     let index: Int
@@ -9,24 +10,46 @@ struct ScrubDial: View {
     let label: (Int) -> String?
     let onChange: (Int) -> Void
     var accent: Color = .tan
+    var haptics: Bool = true
+    /// Optional double-tap reset action (e.g. Crop Straighten → 0°).
+    var onReset: (() -> Void)? = nil
     /// A drag started (true) or ended (false), after its last `onChange`.
     var onEditingChanged: (Bool) -> Void = { _ in }
 
     @State private var position: CGFloat?
     @State private var startIndex = 0
+    @GestureState private var dragging = false
 
     private let spacing: CGFloat = 13
 
     var body: some View {
-        GeometryReader { geo in
-            let current = position ?? CGFloat(index)
-            HStack(spacing: 0) {
-                ForEach(0..<count, id: \.self) { i in
-                    tick(i)
+        let current = position ?? CGFloat(index)
+        Canvas { context, size in
+            guard count > 0 else { return }
+            let centerX = size.width / 2
+            let halfSpan = Int(ceil(size.width / (2 * spacing))) + 2
+            let lo = max(0, Int(floor(current)) - halfSpan)
+            let hi = min(count - 1, Int(ceil(current)) + halfSpan)
+            guard lo <= hi else { return }
+            for i in lo...hi {
+                let x = centerX + (CGFloat(i) - current) * spacing
+                let text = label(i)
+                let selected = i == index
+                let color: Color = selected ? accent : Color.white.opacity(text == nil ? 0.38 : 0.85)
+                let tickW: CGFloat = text == nil ? 1 : 1.5
+                let tickH: CGFloat = text == nil ? 9 : 16
+                let rect = CGRect(x: x - tickW / 2, y: 0, width: tickW, height: tickH)
+                context.fill(Path(rect), with: .color(color))
+                if let text {
+                    let resolved = context.resolve(
+                        Text(text)
+                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(color)
+                    )
+                    context.draw(resolved, at: CGPoint(x: x, y: tickH + 5), anchor: .top)
                 }
             }
-            .offset(x: geo.size.width / 2 - spacing / 2 - current * spacing)
-            .frame(width: geo.size.width, height: geo.size.height, alignment: .leading)
         }
         .overlay(alignment: .top) {
             Capsule().fill(accent).frame(width: 2.5, height: 24).offset(y: -3)
@@ -40,43 +63,48 @@ struct ScrubDial: View {
             ], startPoint: .leading, endPoint: .trailing)
         )
         .contentShape(Rectangle())
+        .highPriorityGesture(
+            TapGesture(count: 2).onEnded {
+                guard let onReset else { return }
+                if haptics { Haptics.selectionChanged() }
+                onReset()
+            },
+            including: onReset != nil ? .all : .subviews
+        )
         .gesture(
             DragGesture(minimumDistance: 0)
+                .updating($dragging) { _, state, _ in state = true }
                 .onChanged { value in
                     if position == nil { startIndex = index; onEditingChanged(true) }
                     let p = clamp(CGFloat(startIndex) - value.translation.width / spacing)
                     position = p
                     let i = Int(p.rounded())
-                    if i != index { onChange(i) }
+                    if i != index {
+                        if haptics { Haptics.selectionChanged() }
+                        onChange(i)
+                    }
                 }
                 .onEnded { value in
                     let coast = CGFloat(startIndex) - value.predictedEndTranslation.width / spacing
                     let i = Int(clamp(coast).rounded())
-                    if i != index { onChange(i) }
+                    if i != index {
+                        if haptics { Haptics.selectionChanged() }
+                        onChange(i)
+                    }
                     onEditingChanged(false)
                     withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) { position = nil }
                 }
         )
-        // Detent clicks only while your finger is on it — not when auto values drift.
-        .sensoryFeedback(.selection, trigger: index) { _, _ in position != nil }
+        .onChange(of: dragging) { _, active in
+            // Gesture cancelled (interruption, edge swipe): settle cleanly instead of leaving
+            // `onEditingChanged(true)` stuck (e.g. Crop fine grid).
+            if !active, position != nil {
+                onEditingChanged(false)
+                position = nil
+            }
+        }
         .frame(height: 44)
     }
 
     private func clamp(_ v: CGFloat) -> CGFloat { min(max(v, 0), CGFloat(count - 1)) }
-
-    @ViewBuilder
-    private func tick(_ i: Int) -> some View {
-        let text = label(i)
-        let selected = i == index
-        VStack(spacing: 5) {
-            Rectangle()
-                .frame(width: text == nil ? 1 : 1.5, height: text == nil ? 9 : 16)
-            Text(text ?? " ")
-                .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                .monospacedDigit()
-                .fixedSize()
-        }
-        .frame(width: spacing, height: 44, alignment: .top)
-        .foregroundStyle(selected ? accent : Color.white.opacity(text == nil ? 0.38 : 0.85))
-    }
 }
