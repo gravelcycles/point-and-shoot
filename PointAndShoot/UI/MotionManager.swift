@@ -40,7 +40,7 @@ final class MotionManager {
     private func process(_ g: CMAcceleration) {
         let s = Self.step(State(angle: angle, bucket: bucket, isFlat: isFlat), gravity: (g.x, g.y, g.z))
         if s.isFlat != isFlat { isFlat = s.isFlat }
-        angle = s.angle
+        if !s.isFlat, abs(s.angle - angle) > 0.001 { angle = s.angle }
         if s.bucket != bucket {
             Diag.log(.ui, String(format: "orientation: %@ → %@ (%.0f°)", Self.name(bucket), Self.name(s.bucket), s.angle * 180 / .pi))
             withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) { bucket = s.bucket }

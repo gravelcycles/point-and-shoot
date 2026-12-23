@@ -66,6 +66,8 @@ final class EditSession {
         }
     }
     @ObservationIgnored private var histogramTask: Task<Void, Never>?
+    @ObservationIgnored private var thumbnailTask: Task<Void, Never>?
+    @ObservationIgnored private var framedMaskObserver: NSObjectProtocol?
     @ObservationIgnored private var histogramGeneration = 0
     nonisolated private static let histogramContext = CIContext(mtlDevice: EditPipeline.device, options: [
         .workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!,
@@ -242,8 +244,25 @@ final class EditSession {
                  + recipe.developSummary + (recipe != loaded ? " (settled from: \(loaded.developSummary))" : ""))
         previewGraphCache = nil
         isLoading = false
+        installFramedMaskObserver()
         if wantsHistogram { scheduleHistogram(immediate: true) }
-        Task { await renderLookThumbnails() }
+        thumbnailTask?.cancel()
+        thumbnailTask = Task { await renderLookThumbnails() }
+    }
+
+    private func installFramedMaskObserver() {
+        guard framedMaskObserver == nil else { return }
+        let targetID = shot.id.uuidString
+        framedMaskObserver = NotificationCenter.default.addObserver(
+            forName: MaskEngine.framedMaskDidBakeNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            guard let cid = note.userInfo?["cacheID"] as? String, cid == targetID else { return }
+            Task { @MainActor [weak self] in
+                guard let self, !self.isLoading else { return }
+                self.previewGraphCache = nil
+                self.overlayRevision &+= 1
+            }
+        }
     }
 
     /// Computes the edited photo's histogram off the main thread on a dedicated CIContext
@@ -260,7 +279,7 @@ final class EditSession {
                 try? await Task.sleep(for: .milliseconds(90))
                 guard !Task.isCancelled else { return }
             }
-            guard !isLoading, let edited = editedPreview() else { return }
+            guard !isLoading, let edited = editedPreview(includeOverlay: false) else { return }
             let box = CIImageBox(image: edited)
             let h = await Task.detached(priority: .utility) { () -> Histogram in
                 Histogram.compute(from: box.image, context: Self.histogramContext,
@@ -401,17 +420,17 @@ final class EditSession {
         return out
     }
 
-    func editedPreview() -> CIImage? {
+    func editedPreview(includeOverlay: Bool = true) -> CIImage? {
         let key = PreviewCacheKey(kind: .edited, revision: recipeRevision, overlayRevision: overlayRevision, detail: useDetail)
-        if let cached = previewGraphCache, cached.key == key { return cached.image }
+        if includeOverlay, let cached = previewGraphCache, cached.key == key { return cached.image }
         guard let source = sourcePreview() else { return placeholder }
-        let overlayMask = maskOverlayID.flatMap { id in recipe.maskList.first { $0.id == id } }
+        let overlayMask = includeOverlay ? maskOverlayID.flatMap { id in recipe.maskList.first { $0.id == id } } : nil
         let out = EditPipeline.apply(recipe, to: source.image, developedFromRAW: developsFromRAW, appleTone: appleToneMap,
                                      people: peopleMasks, appleToneOff: source.appleToneOff,
                                      maskAssets: maskAssets, maskCacheID: shot.id.uuidString,
-                                     overlayMask: overlayMask, liveMaskStroke: liveMaskStroke,
-                                     liveMaskRegion: liveMaskRegion)
-        previewGraphCache = (key, out)
+                                     overlayMask: overlayMask, liveMaskStroke: includeOverlay ? liveMaskStroke : nil,
+                                     liveMaskRegion: includeOverlay ? liveMaskRegion : nil)
+        if includeOverlay { previewGraphCache = (key, out) }
         return out
     }
 
@@ -569,6 +588,14 @@ final class EditSession {
     /// Releases loaded CoreML model weights and cancels background mask jobs when closing the
     /// editor so returning to the Camera frees ~200 MB of RAM immediately.
     func releaseMLMemory() {
+        if let observer = framedMaskObserver {
+            NotificationCenter.default.removeObserver(observer)
+            framedMaskObserver = nil
+        }
+        thumbnailTask?.cancel()
+        thumbnailTask = nil
+        histogramTask?.cancel()
+        histogramTask = nil
         maskAssetsTask?.cancel()
         maskAssetsTask = nil
         samPrewarmTask?.cancel()
@@ -641,8 +668,10 @@ final class EditSession {
                 for look in slice {
                     var r = recipe
                     r.resetTone()
+                    r.masks = nil
                     r.crop = CGRect(x: 0, y: 0, width: 1, height: 1)
                     look.apply(&r)
+                    r.grain = 0
                     let img = EditPipeline.apply(r, to: smallBox.image, developedFromRAW: false)
                     if let cg = Self.thumbnailContext.createCGImage(img, from: img.extent, format: .RGBA8,
                                                                     colorSpace: EditPipeline.displayColorSpace) {
@@ -725,6 +754,9 @@ final class EditSession {
     /// Saves the grade to the library (or via `onCommit` when editing a version or batch draft).
     @discardableResult
     func save() async -> Bool {
+        guard !isSaving else { return false }
+        isSaving = true
+        defer { isSaving = false }
         guard store.shots.contains(where: { $0.id == shot.id }) else {
             assetDeleted = true
             return false

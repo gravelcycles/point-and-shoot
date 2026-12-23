@@ -400,6 +400,9 @@ struct MaskPanel: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(PressScaleStyle(scale: 0.95))
+                    .simultaneousGesture(TapGesture(count: 2).onEnded {
+                        resetGroup(group, at: idx)
+                    })
                     .accessibilityIdentifier("editor.mask.group.\(group.rawValue)")
                 }
             }
@@ -412,9 +415,9 @@ struct MaskPanel: View {
                     maskSlider(id: "maskExposure", name: "Exposure", range: -150...150,
                                format: Adjustment.stops, index: idx, keyPath: \.exposure)
                     maskSlider(id: "maskHighlights", name: "Highlights", range: -100...100,
-                               index: idx, keyPath: \.highlights)
+                               format: Adjustment.unitScale, index: idx, keyPath: \.highlights)
                     maskSlider(id: "maskShadows", name: "Shadows", range: -100...100,
-                               index: idx, keyPath: \.shadows)
+                               format: Adjustment.unitScale, index: idx, keyPath: \.shadows)
                     maskSlider(id: "maskBlackPoint", name: "Black Point", range: -100...100,
                                index: idx, keyPath: \.blackPointValue)
                 }
@@ -448,7 +451,7 @@ struct MaskPanel: View {
             case .detail:
                 VStack(spacing: 8) {
                     maskSlider(id: "maskContrast", name: "Contrast", range: -100...100,
-                               index: idx, keyPath: \.contrast)
+                               format: Adjustment.contrastScale, index: idx, keyPath: \.contrast)
                     maskSlider(id: "maskStructure", name: "Structure", range: -100...100,
                                index: idx, keyPath: \.structure)
                     maskSlider(id: "maskDehaze", name: "Dehaze", range: -100...100,
@@ -460,6 +463,37 @@ struct MaskPanel: View {
             Spacer(minLength: 0)
         }
         .padding(.top, 4)
+    }
+
+    private func resetGroup(_ group: MaskAdjustmentGroup, at idx: Int) {
+        guard masks.indices.contains(idx), isGroupEdited(group, in: masks[idx].adjustments) else { return }
+        onSliderTouch()
+        onBeginEdit()
+        switch group {
+        case .light:
+            masks[idx].adjustments.exposure = 0
+            masks[idx].adjustments.highlights = 0
+            masks[idx].adjustments.shadows = 0
+            masks[idx].adjustments.blackPoint = nil
+        case .curve:
+            masks[idx].adjustments.curveHighlights = nil
+            masks[idx].adjustments.curveLights = nil
+            masks[idx].adjustments.curveDarks = nil
+            masks[idx].adjustments.curveShadows = nil
+            masks[idx].adjustments.pointCurveRGB = nil
+            masks[idx].adjustments.pointCurveR = nil
+            masks[idx].adjustments.pointCurveG = nil
+            masks[idx].adjustments.pointCurveB = nil
+        case .color:
+            masks[idx].adjustments.warmth = 0
+            masks[idx].adjustments.tint = 0
+            masks[idx].adjustments.saturation = 0
+        case .detail:
+            masks[idx].adjustments.contrast = 0
+            masks[idx].adjustments.structure = 0
+            masks[idx].adjustments.dehaze = 0
+        }
+        selectionTick += 1
     }
 
     private func isGroupEdited(_ group: MaskAdjustmentGroup, in a: MaskAdjustments) -> Bool {
@@ -549,9 +583,11 @@ struct MaskPanel: View {
                         .foregroundStyle(mask.inverted ? Color.black : Color.white)
                         .frame(width: 30, height: 30)
                         .background(mask.inverted ? Color.tan : Color.white.opacity(0.12), in: Capsule())
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(PressScaleStyle(scale: 0.94))
+                .padding(.horizontal, -7)
                 .accessibilityLabel("Invert mask")
                 .accessibilityIdentifier("editor.mask.refine.invert")
 

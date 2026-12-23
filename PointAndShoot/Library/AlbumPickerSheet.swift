@@ -17,6 +17,7 @@ struct AlbumPickerSheet: View {
     @State private var loading = true
     @State private var accessDenied = false
     @State private var loadError: String?
+    @State private var picked = false
 
     init(count: Int, defaultFormat: ShotExportFormat,
          onSave: @escaping (_ target: PhotoLibrary.AlbumTarget, _ format: ShotExportFormat) -> Void) {
@@ -48,20 +49,22 @@ struct AlbumPickerSheet: View {
                     }
                 }
 
-                Section("New Album") {
-                    HStack(spacing: 12) {
-                        TextField("Album name", text: $newName)
-                            .textInputAutocapitalization(.words)
-                            .submitLabel(.done)
-                            .onSubmit { createAndSave() }
-                            .accessibilityIdentifier("albumPicker.newName")
-                        Button("Create & Save") { createAndSave() }
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(trimmedNewName.isEmpty ? Color.secondary : Color.tan)
-                            .disabled(trimmedNewName.isEmpty)
-                            .frame(minHeight: 44)
-                            .contentShape(Rectangle())
-                            .accessibilityIdentifier("albumPicker.create")
+                if !accessDenied {
+                    Section("New Album") {
+                        HStack(spacing: 12) {
+                            TextField("Album name", text: $newName)
+                                .textInputAutocapitalization(.words)
+                                .submitLabel(.done)
+                                .onSubmit { createAndSave() }
+                                .accessibilityIdentifier("albumPicker.newName")
+                            Button("Create & Save") { createAndSave() }
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle((trimmedNewName.isEmpty || picked) ? Color.secondary : Color.tan)
+                                .disabled(trimmedNewName.isEmpty || picked)
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                                .accessibilityIdentifier("albumPicker.create")
+                        }
                     }
                 }
 
@@ -117,6 +120,8 @@ struct AlbumPickerSheet: View {
 
     private func albumRow(_ album: PhotoLibrary.AlbumInfo, id: String) -> some View {
         Button {
+            guard !picked else { return }
+            picked = true
             Haptics.impact(.light)
             dismiss()
             onSave(.existing(id: album.id, title: album.title), format)
@@ -142,7 +147,8 @@ struct AlbumPickerSheet: View {
 
     private func createAndSave() {
         let name = trimmedNewName
-        guard !name.isEmpty else { return }
+        guard !picked, !name.isEmpty else { return }
+        picked = true
         Haptics.impact(.light)
         dismiss()
         onSave(.create(title: name), format)

@@ -149,9 +149,20 @@ enum MLModelID: String, CaseIterable, Identifiable, Sendable {
 
 /// Thread-safe on-disk model registry for compiled `.mlmodelc` bundles.
 enum MLModelStorage {
+    private static let installedLock = NSLock()
+    nonisolated(unsafe) private static var installedCache: [String: Bool] = [:]
+
     /// Optional override used by offline benchmark/eval tests so pre-downloaded models in a
     /// local directory can be tested without duplicating 105 MB into the app container.
-    nonisolated(unsafe) static var overrideModelsDirectory: URL? = nil
+    nonisolated(unsafe) static var overrideModelsDirectory: URL? = nil {
+        didSet { invalidateInstalledCache() }
+    }
+
+    static func invalidateInstalledCache() {
+        installedLock.lock()
+        installedCache.removeAll()
+        installedLock.unlock()
+    }
 
     static var baseDirectory: URL {
         if let override = overrideModelsDirectory { return override }
@@ -173,11 +184,22 @@ enum MLModelStorage {
     }
 
     static func isInstalled(_ id: MLModelID) -> Bool {
+        let cacheKey = "\(baseDirectory.path)|\(id.rawValue)"
+        installedLock.lock()
+        if let hit = installedCache[cacheKey] {
+            installedLock.unlock()
+            return hit
+        }
+        installedLock.unlock()
         let fm = FileManager.default
-        return id.packageNames.allSatisfy { pkg in
+        let installed = id.packageNames.allSatisfy { pkg in
             fm.fileExists(atPath: compiledURL(for: id, package: pkg).path)
                 || fm.fileExists(atPath: rawPackageURL(for: id, package: pkg).path)
         }
+        installedLock.lock()
+        installedCache[cacheKey] = installed
+        installedLock.unlock()
+        return installed
     }
 
     /// Total bytes on disk for an installed model (0 if not installed).
@@ -232,6 +254,7 @@ enum MLModelStorage {
     static func remove(_ id: MLModelID) {
         let dir = modelDirectory(for: id)
         try? FileManager.default.removeItem(at: dir)
+        invalidateInstalledCache()
     }
 }
 
@@ -485,6 +508,7 @@ final class MLModelManager {
         }
         try fm.moveItem(at: compiledStage, to: finalDir)
         MLModelStorage.excludeFromBackup(finalDir)
+        MLModelStorage.invalidateInstalledCache()
     }
 
     nonisolated private static func downloadFile(

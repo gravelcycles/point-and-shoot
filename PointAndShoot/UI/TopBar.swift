@@ -20,14 +20,14 @@ struct TopBar: View {
     var body: some View {
         let s = camera.settings
         let haptics = s.haptics
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             // Each opens a dropdown of its choices: nothing cycles blindly.
             TopBarButton(symbol: s.flash.symbol, active: s.flash != .off || panel == .flash,
                          enabled: camera.supportsFlash, rotation: rotation, haptics: haptics,
                          label: "Flash \(s.flash.rawValue)") { toggle(.flash) }
             .accessibilityIdentifier("topbar.flash")
 
-            Spacer(minLength: 4)
+            Spacer(minLength: 0)
 
             FormatPill(title: CameraFormat.summary(s),
                        highlighted: CameraFormat.isPro(s),
@@ -36,7 +36,7 @@ struct TopBar: View {
             }
             .accessibilityIdentifier("topbar.format")
 
-            Spacer(minLength: 4)
+            Spacer(minLength: 0)
 
             TopBarButton(symbol: "timer", caption: s.selfTimer == .off ? nil : s.selfTimer.label,
                          active: s.selfTimer != .off || panel == .timer, rotation: rotation,
@@ -163,6 +163,8 @@ struct DropdownRow<Value: Hashable>: View {
                         .foregroundStyle(on ? Color.black : Color.white)
                         .frame(width: 62, height: 36)
                         .background(Capsule().fill(on ? Color.tan : Color.white.opacity(0.14)))
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(PressScaleStyle(scale: 0.92))
                 .accessibilityIdentifier("\(id).\(i)")

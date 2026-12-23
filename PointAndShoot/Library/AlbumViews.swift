@@ -16,23 +16,51 @@ struct AlbumEditImage: View {
     var fill = true
 
     @State private var image: UIImage?
+    @State private var loadedKey: String?
 
     private var key: String {
-        "\(shot.id.uuidString)-\(shot.revision)-\(attempt?.id.uuidString ?? "main")-\(tick)"
+        "\(shot.id.uuidString)-\(shot.revision)-\(attempt?.id.uuidString ?? "main")-\(tick)-\(fill ? 1 : 0)"
+    }
+
+    private var maxSide: CGFloat { fill ? 360 : 1280 }
+
+    private var cachedNow: UIImage? {
+        guard let attempt else {
+            return store.cachedImage(shot, fill ? .thumb : .preview)
+        }
+        guard let version = store.existingTryVersion(attempt.id, for: shot.id) else { return nil }
+        return store.cachedVersionPreview(shotID: shot.id, versionID: version.id,
+                                          revision: version.revision, maxSide: maxSide)
     }
 
     var body: some View {
+        let shown = loadedKey == key ? image : cachedNow
         ZStack {
             Color(white: 0.11)
-            if let image {
-                Image(uiImage: image)
+            if let shown {
+                Image(uiImage: shown)
                     .resizable()
                     .aspectRatio(contentMode: fill ? .fill : .fit)
             } else {
                 ProgressView().tint(.white)
             }
         }
-        .task(id: key) { image = await load() }
+        .task(id: key) {
+            if let hit = cachedNow {
+                image = hit
+                loadedKey = key
+                return
+            }
+            let currentKey = key
+            let loaded = await load()
+            guard !Task.isCancelled, currentKey == key else { return }
+            image = loaded
+            loadedKey = currentKey
+        }
+        .onDisappear {
+            image = nil
+            loadedKey = nil
+        }
     }
 
     private func load() async -> UIImage? {
@@ -42,10 +70,11 @@ struct AlbumEditImage: View {
             return await store.image(shot, kind)
         }
         guard let version = store.tryVersion(attempt, for: shot.id) else { return nil }
-        if let cached = store.cachedVersionPreview(shotID: shot.id, versionID: version.id, revision: version.revision) {
+        if let cached = store.cachedVersionPreview(shotID: shot.id, versionID: version.id,
+                                                   revision: version.revision, maxSide: maxSide) {
             return cached
         }
-        return await store.versionPreview(shot: shot, version: version)
+        return await store.versionPreview(shot: shot, version: version, maxSide: maxSide)
     }
 }
 
@@ -144,7 +173,7 @@ struct AddToAlbumSheet: View {
                 Section {
                     ForEach(store.albums) { album in
                         Button { onPick(album.id) } label: {
-                            AlbumRow(album: album, count: store.members(of: album).count)
+                            AlbumRow(album: album, count: store.memberCount(of: album))
                         }
                         .accessibilityIdentifier(album.isFavorites ? "addToAlbum.favorites" : "addToAlbum.album")
                     }
@@ -188,7 +217,7 @@ struct AlbumsView: View {
             List {
                 ForEach(store.albums) { album in
                     NavigationLink(value: album.id) {
-                        AlbumRow(album: album, count: store.members(of: album).count)
+                        AlbumRow(album: album, count: store.memberCount(of: album))
                     }
                     .accessibilityIdentifier(album.isFavorites ? "albums.favorites" : "albums.album")
                     .contextMenu {
@@ -348,15 +377,22 @@ struct AlbumView: View {
 
     private var sideways: Bool { verticalSizeClass == .compact }
 
-    /// The selected photos when selecting, otherwise all of them.
+    /// The selected photos when selecting (empty when nothing is checked), otherwise all of them.
     private func targets(_ shots: [Shot]) -> [Shot] {
-        selecting && !selectedIDs.isEmpty ? shots.filter { selectedIDs.contains($0.id) } : shots
+        selecting ? shots.filter { selectedIDs.contains($0.id) } : shots
+    }
+
+    private var navTitle: String {
+        if selecting {
+            return selectedIDs.isEmpty ? "Select Items" : "\(selectedIDs.count) Selected"
+        }
+        return album?.name ?? "Album"
     }
 
     var body: some View {
         let shots = album.map { store.members(of: $0) } ?? []
         content(shots)
-            .navigationTitle(album?.name ?? "Album")
+            .navigationTitle(navTitle)
             .navigationBarTitleDisplayMode(.inline)
             .navigationBarBackButtonHidden(selecting || pageID != nil)
             .toolbar { toolbar(shots) }
@@ -481,6 +517,7 @@ struct AlbumView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .disabled(working || editPending)
                     .accessibilityIdentifier("album.adjust")
                 }
             }
@@ -593,6 +630,7 @@ struct AlbumView: View {
                     Button { showPhotosAlbumPicker = true } label: { Label("Save to Photos Album…", systemImage: "photo.on.rectangle.angled") }
                 }
                 .disabled(disabled)
+                .opacity(disabled ? 0.35 : 1)
                 .accessibilityIdentifier("album.export")
 
                 Button { shareFiles(shots) } label: {
@@ -600,6 +638,7 @@ struct AlbumView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(disabled)
+                .opacity(disabled ? 0.35 : 1)
                 .accessibilityIdentifier("album.share")
 
                 if attempt != nil {
@@ -608,6 +647,7 @@ struct AlbumView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(disabled)
+                    .opacity(disabled ? 0.35 : 1)
                     .accessibilityIdentifier("album.applyMain")
                 }
 
@@ -622,6 +662,7 @@ struct AlbumView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(selectedIDs.isEmpty || working)
+                    .opacity((selectedIDs.isEmpty || working) ? 0.35 : 1)
                     .accessibilityIdentifier("album.remove")
                 }
             }
@@ -661,6 +702,7 @@ struct AlbumView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .disabled(working || editPending)
                 .accessibilityIdentifier("album.resetOne")
 
                 Spacer()
@@ -800,6 +842,7 @@ struct AlbumView: View {
     }
 
     private func export(_ shots: [Shot], to photosAlbum: PhotoLibrary.AlbumTarget? = nil, format: ShotExportFormat? = nil) {
+        guard !working else { return }
         let items = exportItems(targets(shots), edit: edit, album: album, store: store)
         guard !items.isEmpty else { return }
         var options = ShotExporter.Options(camera.settings)
@@ -823,6 +866,7 @@ struct AlbumView: View {
     }
 
     private func shareFiles(_ shots: [Shot]) {
+        guard !working else { return }
         let items = exportItems(targets(shots), edit: edit, album: album, store: store)
         guard !items.isEmpty else { return }
         working = true
@@ -832,13 +876,18 @@ struct AlbumView: View {
             }
             working = false
             progress = nil
-            if !urls.isEmpty { share = ShareItem(urls: urls) }
+            if !urls.isEmpty {
+                share = ShareItem(urls: urls)
+            } else {
+                flash("Couldn't prepare photos to share")
+            }
         }
     }
 
     private func applyToMain(_ shots: [Shot]) {
-        guard let attempt else { return }
-        let subset = selecting && !selectedIDs.isEmpty ? selectedIDs : nil
+        guard let attempt, !working else { return }
+        if selecting, selectedIDs.isEmpty { return }
+        let subset = selecting ? selectedIDs : nil
         let n = store.applyTryToMain(attempt, in: albumID, only: subset)
         tick += 1
         Haptics.success()
@@ -874,6 +923,7 @@ struct AlbumCompareView: View {
     @State private var working = false
     @State private var progress: BatchProgress?
     @State private var notice: String?
+    @State private var noticeID = UUID()
 
     init(albumID: UUID, store: ShotStore, camera: CameraController, first: AlbumEdit, second: AlbumEdit) {
         self.albumID = albumID
@@ -1017,7 +1067,9 @@ struct AlbumCompareView: View {
     }
 
     private func shareBoth(_ shots: [Shot]) {
+        guard !working else { return }
         let items = bothItems(shots)
+        guard !items.isEmpty else { return }
         working = true
         Task {
             let urls = await ShotExporter.shareFiles(items, store: store, options: .init(camera.settings)) { done, total in
@@ -1025,12 +1077,18 @@ struct AlbumCompareView: View {
             }
             working = false
             progress = nil
-            if !urls.isEmpty { share = ShareItem(urls: urls) }
+            if !urls.isEmpty {
+                share = ShareItem(urls: urls)
+            } else {
+                flash("Couldn't prepare photos to share")
+            }
         }
     }
 
     private func saveBoth(_ shots: [Shot]) {
+        guard !working else { return }
         let items = bothItems(shots)
+        guard !items.isEmpty else { return }
         working = true
         Task {
             do {
@@ -1039,12 +1097,22 @@ struct AlbumCompareView: View {
                     progress = BatchProgress(verb: "Exporting", done: done, total: total)
                 }
                 Haptics.success()
-                notice = "\(n) saved to Photos"
+                flash("\(n) saved to Photos")
             } catch {
-                notice = "Couldn't save: \(error.localizedDescription)"
+                flash("Couldn't save: \(error.localizedDescription)")
             }
             working = false
             progress = nil
+        }
+    }
+
+    private func flash(_ text: String) {
+        let id = UUID()
+        noticeID = id
+        withAnimation { notice = text }
+        Task {
+            try? await Task.sleep(for: .seconds(2.4))
+            if noticeID == id { withAnimation { notice = nil } }
         }
     }
 }

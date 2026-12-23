@@ -440,6 +440,12 @@ struct CropPanel: View {
                       index: Stops.nearestIndex(controller.straighten, in: angles),
                       label: { i in Int(angles[i] * 2) % 20 == 0 ? "\(Int(angles[i]))" : nil },
                       onChange: { controller.setStraighten(angles[$0]) },
+                      onReset: {
+                          guard abs(controller.straighten) >= 0.05 else { return }
+                          controller.beginStraighten()
+                          controller.setStraighten(0)
+                          controller.endStraighten()
+                      },
                       onEditingChanged: { editing in
                           if editing { controller.beginStraighten() } else { controller.endStraighten() }
                       })

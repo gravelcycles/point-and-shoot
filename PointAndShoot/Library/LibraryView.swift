@@ -78,6 +78,7 @@ struct RollGrid: View, Equatable {
     }
 
     @State private var selecting = false
+    @State private var messageID = UUID()
     @State private var selected: Set<UUID> = []
     @State private var share: ShareItem?
     @State private var working = false
@@ -258,6 +259,7 @@ struct RollGrid: View, Equatable {
         ToolbarItem(placement: .topBarLeading) {
             if selecting {
                 Button("Cancel") { withAnimation(.snappy(duration: 0.2)) { selecting = false }; selected = [] }
+                    .disabled(working)
                     .accessibilityIdentifier("grid.cancel")
             } else {
                 HStack(spacing: 14) {
@@ -277,6 +279,7 @@ struct RollGrid: View, Equatable {
                 Button(selected.count == store.shots.count ? "Deselect All" : "Select All") {
                     selected = selected.count == store.shots.count ? [] : Set(store.shots.map(\.id))
                 }
+                .disabled(working)
             } else {
                 HStack {
                     Button("Select") { withAnimation(.snappy(duration: 0.2)) { selecting = true } }
@@ -516,10 +519,12 @@ struct RollGrid: View, Equatable {
     }
 
     private func flash(_ text: String) {
+        let id = UUID()
+        messageID = id
         withAnimation { message = text }
         Task {
             try? await Task.sleep(for: .seconds(TestHooks.isUITest ? 6 : 2))
-            withAnimation { message = nil }
+            if messageID == id { withAnimation { message = nil } }
         }
     }
 
@@ -534,6 +539,7 @@ struct RollGrid: View, Equatable {
     }
 
     private func export(to album: PhotoLibrary.AlbumTarget? = nil, format: ShotExportFormat? = nil) {
+        guard !working else { return }
         let shots = selectedShots
         guard !shots.isEmpty else { return }
         var options = ShotExporter.Options(camera.settings)
@@ -562,7 +568,9 @@ struct RollGrid: View, Equatable {
     }
 
     private func archiveToPhotos() {
+        guard !working else { return }
         let shots = selectedShots
+        guard !shots.isEmpty else { return }
         working = true
         Task {
             do {
@@ -577,7 +585,9 @@ struct RollGrid: View, Equatable {
     }
 
     private func archiveZip() {
+        guard !working else { return }
         let shots = selectedShots
+        guard !shots.isEmpty else { return }
         working = true
         Task {
             do {
@@ -592,14 +602,20 @@ struct RollGrid: View, Equatable {
     }
 
     private func shareSelected() {
+        guard !working else { return }
         let shots = selectedShots
+        guard !shots.isEmpty else { return }
         working = true
         Task {
             let urls = await ShotExporter.shareFiles(shots, store: store, options: .init(camera.settings),
                                                      progress: track("Preparing"))
             working = false
             progress = nil
-            if !urls.isEmpty { share = ShareItem(urls: urls) }
+            if !urls.isEmpty {
+                share = ShareItem(urls: urls)
+            } else {
+                flash("Couldn't prepare photos to share")
+            }
         }
     }
 }

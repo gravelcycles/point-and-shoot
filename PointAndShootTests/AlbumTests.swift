@@ -158,6 +158,42 @@ final class AlbumTests: XCTestCase {
         XCTAssertEqual(albums[0].tries.map(\.name), ["Noir"], "a try with no source is dropped; a missing name defaults")
         XCTAssertTrue(AlbumCodec.decode(Data("garbage".utf8)).isEmpty)
     }
+
+    func testMemberCountMatchesMembersAndExcludesTrash() async throws {
+        let a = try await addShot(at: 0)
+        let b = try await addShot(at: 10)
+        let album = store.createAlbum(named: "Weekend", with: [a.id, b.id])
+        store.setFavorite(true, for: [a.id, b.id])
+
+        let fav = try XCTUnwrap(store.album(Album.favoritesID))
+        XCTAssertEqual(store.memberCount(of: fav), 2)
+        XCTAssertEqual(store.memberCount(of: fav), store.members(of: fav).count)
+        XCTAssertEqual(store.memberCount(of: album), 2)
+        XCTAssertEqual(store.memberCount(of: album), store.members(of: album).count)
+        XCTAssertTrue(store.shot(a.id)?.keep == true, "favoriting also keeps in one pass")
+
+        store.moveToTrash([a.id])
+        XCTAssertEqual(store.memberCount(of: fav), 1)
+        XCTAssertEqual(store.memberCount(of: album), 1)
+    }
+
+    func testEditRecipeDecodeSavedFastPathAndLegacyFallback() throws {
+        // Modern recipe hits direct JSONDecoder fast path and round-trips identically.
+        let look = try XCTUnwrap(Look.named("phromagraph"))
+        var modern = EditRecipe().withLook(look)
+        modern.exposure = 25
+        modern.contrast = 12
+        let encoded = try JSONEncoder().encode(modern)
+        let decoded = try XCTUnwrap(EditRecipe.decodeSaved(encoded))
+        XCTAssertEqual(decoded, modern)
+
+        // Legacy recipe missing newer keys still falls back to TolerantJSON cleanly.
+        let legacyJSON = #"{"exposure": 15, "contrast": -10}"#
+        let legacy = try XCTUnwrap(EditRecipe.decodeSaved(Data(legacyJSON.utf8)))
+        XCTAssertEqual(legacy.exposure, 15)
+        XCTAssertEqual(legacy.contrast, -10)
+        XCTAssertEqual(legacy.crop, CGRect(x: 0, y: 0, width: 1, height: 1))
+    }
 }
 
 private extension EditRecipe {

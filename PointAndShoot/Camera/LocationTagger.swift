@@ -49,7 +49,9 @@ final class LocationTagger: NSObject, CLLocationManagerDelegate {
             #endif
         case .authorizedWhenInUse, .authorizedAlways:
             if case .off = fix { fix = .searching }
-            if case .denied = fix { fix = .searching }
+            else if case .denied = fix { fix = .searching }
+            else if let loc = latest, -loc.timestamp.timeIntervalSinceNow >= 10 * 60 { fix = .searching }
+            else if latest == nil { fix = .searching }
             manager.startUpdatingLocation()
             if CLLocationManager.headingAvailable() { manager.startUpdatingHeading() }
         default:

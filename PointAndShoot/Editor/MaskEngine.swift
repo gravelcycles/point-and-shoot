@@ -1935,6 +1935,13 @@ enum MaskEngine {
         return c
     }()
 
+    /// Tracks async edge-preserved mask bakes currently queued on `assetQueue` so rapid main-thread
+    /// slider drags never schedule duplicate bakes for the same mask key.
+    private static let framedBakeLock = NSLock()
+    nonisolated(unsafe) private static var inFlightFramedBakes: Set<String> = []
+    /// Posted on the main queue when an async edge-preserved mask finishes baking into `framedMaskCache`.
+    static let framedMaskDidBakeNotification = Notification.Name("MaskEngine.framedMaskDidBake")
+
     /// Serializes `assets(for:in:options:)` so concurrent Editor + Save BakeQueue callers share
     /// the cached `Assets` instead of running Vision + Depth AI + SAM 2 twice in parallel.
     private static let assetBuildLock = NSLock()
@@ -1985,7 +1992,7 @@ enum MaskEngine {
             return ci
         }
         let vals = rasterize(mask, assets: assets, liveStroke: liveStroke, liveRegion: liveRegion,
-                             refineEdges: liveStroke == nil, options: options)
+                             refineEdges: liveStroke == nil && liveRegion == nil, options: options)
         return greyImage(vals, width: assets.width, height: assets.height)
     }
 
@@ -2103,6 +2110,52 @@ enum MaskEngine {
 
         if let hit = framedMaskCache.object(forKey: key) {
             return fitCached(hit.image)
+        }
+
+        // Never stall the main thread with a synchronous RAW demosaic + Metal bilateral upsample
+        // + CPU readback while dragging Feather/Depth/Foreground/Range sliders: return the smooth
+        // 512 px framed mask immediately and bake the crisp `.L8` edge-preserved mask off-main.
+        if Thread.isMainThread {
+            let keyStr = key as String
+            framedBakeLock.lock()
+            let shouldBake = inFlightFramedBakes.insert(keyStr).inserted
+            framedBakeLock.unlock()
+            if shouldBake {
+                // Capture a Sendable snapshot of the CIImages to bake off-main.
+                struct BakeInput: @unchecked Sendable {
+                    let rawMask: CIImage
+                    let guide: CIImage
+                }
+                let input = BakeInput(rawMask: rawMask, guide: guide)
+                assetQueue.async {
+                    defer {
+                        framedBakeLock.lock()
+                        inFlightFramedBakes.remove(keyStr)
+                        framedBakeLock.unlock()
+                    }
+                    let upsampled = framedMask(input.rawMask, guide: input.guide, base: base, recipe: recipe,
+                                               applyCrop: applyCrop, edgePreserve: true)
+                    let bakeBounds = CGRect(x: 0, y: 0, width: targetW, height: targetH)
+                    let scaledToBake = upsampled
+                        .transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY))
+                        .transformed(by: CGAffineTransform(scaleX: CGFloat(targetW) / e.width, y: CGFloat(targetH) / e.height))
+                        .cropped(to: bakeBounds)
+                    var rgba = [UInt8](repeating: 0, count: targetW * targetH * 4)
+                    assetContext.render(scaledToBake, toBitmap: &rgba, rowBytes: targetW * 4,
+                                        bounds: bakeBounds, format: .RGBA8, colorSpace: nil)
+                    var l8 = [UInt8](repeating: 0, count: targetW * targetH)
+                    for i in 0..<(targetW * targetH) { l8[i] = rgba[4 * i] }
+                    let baked = CIImage(bitmapData: Data(l8), bytesPerRow: targetW,
+                                        size: CGSize(width: targetW, height: targetH), format: .L8, colorSpace: nil)
+                        .samplingLinear()
+                    framedMaskCache.setObject(MaskImageBox(baked), forKey: keyStr as NSString)
+                    DispatchQueue.main.async {
+                        NotificationCenter.default.post(name: framedMaskDidBakeNotification, object: nil,
+                                                        userInfo: ["cacheID": cacheID])
+                    }
+                }
+            }
+            return PeopleMask.framed(rawMask, base: base, recipe: recipe, applyCrop: applyCrop).cropped(to: e)
         }
 
         let upsampled = framedMask(rawMask, guide: guide, base: base, recipe: recipe,

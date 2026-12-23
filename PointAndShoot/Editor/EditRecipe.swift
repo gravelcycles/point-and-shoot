@@ -574,9 +574,17 @@ struct EditRecipe: Codable, Equatable {
 
     /// Decodes a saved edit from any app version: fields it lacks take their defaults
     /// (including inside `film`), unknown ones are ignored. Never use plain JSONDecoder for
-    /// stored recipes: it fails on the first missing key.
+    /// stored recipes without falling back to `TolerantJSON`: synthesized `Decodable` fails
+    /// on the first missing non-optional key.
     static func decodeSaved(_ data: Data) -> EditRecipe? {
-        TolerantJSON.decode(EditRecipe.self, from: data, defaults: EditRecipe()) { saved in
+        // Fast path: recipes written by the current schema decode directly without the
+        // `JSONSerialization` parse → merge → re-serialize round-trip. Every optional field
+        // defaults to `nil`, so if direct decoding succeeds all required keys were present
+        // and the result is identical to the tolerant merge.
+        if let fast = try? JSONDecoder().decode(EditRecipe.self, from: data) {
+            return fast
+        }
+        return TolerantJSON.decode(EditRecipe.self, from: data, defaults: EditRecipe()) { saved in
             var saved = saved
             if var film = saved["film"] as? [String: Any], let base = TolerantJSON.object(FilmRecipe()) {
                 // A pinned tuning from an older app version may lack fields stocks gained

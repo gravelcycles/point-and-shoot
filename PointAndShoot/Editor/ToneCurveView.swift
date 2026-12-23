@@ -142,6 +142,7 @@ struct ToneCurveView: View {
     @State private var startedOnExistingPoint = false
     @State private var dragPushedUndo = false
     @State private var dragStartPoint: CGPoint? = nil
+    @GestureState private var curveDragging = false
     @State private var snapTick = 0
 
     private var activeChannel: ToneCurveChannel? {
@@ -391,6 +392,7 @@ struct ToneCurveView: View {
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
+                    .updating($curveDragging) { _, state, _ in state = true }
                     .onChanged { g in
                         let loc = g.location
                         let normX = min(max(Double((loc.x - box.minX) / box.width), 0), 1)
@@ -470,6 +472,14 @@ struct ToneCurveView: View {
                         }
                     }
             )
+            .onChange(of: curveDragging) { _, active in
+                if !active, activeIndex != nil {
+                    activeIndex = nil
+                    startedOnExistingPoint = false
+                    dragPushedUndo = false
+                    dragStartPoint = nil
+                }
+            }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(channel.label) Tone Curve")
             .accessibilityIdentifier("editor.curve.canvas")

@@ -130,6 +130,10 @@ struct MetalImageView: UIViewRepresentable {
         private let hold = UILongPressGestureRecognizer()
         private var brushActive = false
         private var activeGestures = 0
+        /// Bounds in-flight Metal frames so heavy edits drop/coalesce instead of stalling the
+        /// main thread inside `view.currentDrawable`.
+        private var inFlightFrames = 0
+        private var needsRedrawAfterFrame = false
         /// The pinch's scale before rubber-banding.
         private var rawScale: CGFloat = 1
         private var lastReportedScale: CGFloat = 1
@@ -495,8 +499,14 @@ struct MetalImageView: UIViewRepresentable {
         }
 
         func draw(in view: MTKView) {
+            if inFlightFrames >= 2 {
+                needsRedrawAfterFrame = true
+                return
+            }
             guard let drawable = view.currentDrawable,
                   let commandBuffer = EditPipeline.queue.makeCommandBuffer() else { return }
+            inFlightFrames += 1
+            needsRedrawAfterFrame = false
             let size = view.drawableSize
             let bounds = CGRect(origin: .zero, size: size)
             var output = CIImage(color: .black).cropped(to: bounds)
@@ -525,10 +535,19 @@ struct MetalImageView: UIViewRepresentable {
             }
             EditPipeline.context.render(output, to: drawable.texture, commandBuffer: commandBuffer,
                                         bounds: bounds, colorSpace: EditPipeline.displayColorSpace)
-            if activeGestures > 0 {
-                let stats = self.stats
-                commandBuffer.addCompletedHandler { cb in
+            let trackStats = activeGestures > 0
+            let stats = self.stats
+            commandBuffer.addCompletedHandler { [weak self] cb in
+                if trackStats {
                     stats.frame(gpuMs: (cb.gpuEndTime - cb.gpuStartTime) * 1000, fromBitmap: fromBitmap)
+                }
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.inFlightFrames = max(0, self.inFlightFrames - 1)
+                    if self.needsRedrawAfterFrame {
+                        self.needsRedrawAfterFrame = false
+                        self.view?.setNeedsDisplay()
+                    }
                 }
             }
             commandBuffer.present(drawable)

@@ -71,7 +71,10 @@ final class ShotStore {
     @ObservationIgnored private let previewCache = NSCache<NSString, UIImage>()
     @ObservationIgnored private let versionPreviewCache = NSCache<NSString, UIImage>()
     @ObservationIgnored private var inFlightImages: [NSString: Task<UIImage?, Never>] = [:]
+    @ObservationIgnored private var inFlightVersionPreviews: [NSString: Task<UIImage?, Never>] = [:]
     @ObservationIgnored private var prefetchTask: Task<Void, Never>?
+    @ObservationIgnored private var prewarmNewestTask: Task<Void, Never>?
+    nonisolated private static let versionPreviewLimiter = VersionPreviewLimiter(limit: 2)
     /// Serial background queue for shot metadata writes & folder removals so async deletes
     /// and subsequent Undos never race on disk and never block the main thread.
     @ObservationIgnored private let ioQueue = DispatchQueue(label: "shotstore.io", qos: .utility)
@@ -416,113 +419,163 @@ final class ShotStore {
             Self.ensureBuckets(in: documentsRoot, fm: fm)
             let scanStart = CACurrentMediaTime()
             let dirs = (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
+
+            // Parallelize per-shot disk I/O + JSON decoding across CPU cores so cold launch
+            // scales with hardware instead of stalling 1+ s serially on 300+ shots.
+            final class ChunkResult: @unchecked Sendable {
+                var shots: [Shot] = []
+                var recipes: [(UUID, EditRecipe)] = []
+                var versions: [(UUID, [EditVersion])] = []
+                var missingPreview: [UUID] = []
+                var redevelop: [UUID] = []
+                var logs: [(Diag.Area, String)] = []
+                var errors: [(Diag.Area, String, Error)] = []
+                var settledCount = 0
+                var migratedCount = 0
+                var scanMs: Double = 0
+                var recipeMs: Double = 0
+            }
+
+            let workerCount = min(max(1, ProcessInfo.processInfo.activeProcessorCount), max(1, (dirs.count + 15) / 16))
+            let chunks = (0..<workerCount).map { _ in ChunkResult() }
+            let chunkSize = max(1, (dirs.count + workerCount - 1) / workerCount)
+
+            DispatchQueue.concurrentPerform(iterations: workerCount) { wi in
+                let lo = wi * chunkSize
+                let hi = min(dirs.count, lo + chunkSize)
+                guard lo < hi else { return }
+                let out = chunks[wi]
+                let localFM = FileManager()
+                let decoder = JSONDecoder()
+                let encoder = JSONEncoder()
+                out.shots.reserveCapacity(hi - lo)
+
+                let tScan = CACurrentMediaTime()
+                for idx in lo..<hi {
+                    let dir = dirs[idx]
+                    let recordURL = dir.appendingPathComponent("shot.json")
+                    guard let data = try? Data(contentsOf: recordURL),
+                          var shot = try? decoder.decode(Shot.self, from: data) else { continue }
+                    // 1) One-time migration: move legacy originals out of Application Support/Shots/<id>/
+                    //    into the visible Files-app folders (Permanent / Temporary / Recently Deleted).
+                    // 2) Reconcile if the user manually dragged a file between those folders in Files.
+                    var recordChanged = false
+                    var migratedLegacyFrom: (source: URL, originalShot: Shot)?
+                    if let bucket = Self.reconcileBucketMove(&shot, documentsRoot: documentsRoot, fm: localFM) {
+                        recordChanged = true
+                        out.logs.append((.roll, "reconciled \(shot.id.uuidString.prefix(8)) moved to \(bucket.rawValue) in Files"))
+                    } else if shot.storedPath == nil, localFM.fileExists(atPath: dir.appendingPathComponent(shot.original).path) {
+                        let priorShot = shot
+                        let legacyURL = dir.appendingPathComponent(shot.original)
+                        if Self.moveOriginalToTargetBucket(&shot, sidecarDir: dir, documentsRoot: documentsRoot, fm: localFM) {
+                            recordChanged = true
+                            migratedLegacyFrom = (legacyURL, priorShot)
+                            out.logs.append((.roll, "migrated \(shot.id.uuidString.prefix(8)) to \(shot.storedPath ?? shot.targetBucket.rawValue)"))
+                        }
+                    }
+                    if recordChanged {
+                        do { try encoder.encode(shot).write(to: recordURL, options: .atomic) } catch {
+                            if let rollback = migratedLegacyFrom, let rel = shot.storedPath {
+                                let movedURL = documentsRoot.appendingPathComponent(rel)
+                                try? localFM.moveItem(at: movedURL, to: rollback.source)
+                                shot = rollback.originalShot
+                            }
+                            out.errors.append((.roll, "couldn't update storage path of \(shot.id.uuidString.prefix(8))", error))
+                        }
+                    }
+                    out.shots.append(shot)
+                    if shot.trashedAt == nil, !localFM.fileExists(atPath: dir.appendingPathComponent("preview.jpg").path) {
+                        out.missingPreview.append(shot.id)
+                    }
+                }
+                out.scanMs = (CACurrentMediaTime() - tScan) * 1000
+
+                let tRecipe = CACurrentMediaTime()
+                out.recipes.reserveCapacity(out.shots.count)
+                for shot in out.shots {
+                    let shotDir = root.appendingPathComponent(shot.id.uuidString, isDirectory: true)
+                    let recipeURL = shotDir.appendingPathComponent("recipe.json")
+                    var r = (try? Data(contentsOf: recipeURL)).flatMap(EditRecipe.decodeSaved) ?? EditRecipe()
+
+                    // Film shots still on an earlier build's automatic develop exposure (#42's +1.86,
+                    // #52's Bayer +0.54) move to the natural one for their scene and RAW type, once.
+                    if shot.isRAW {
+                        let settled = r.withFilmDevelopExposure(for: shot)
+                        if settled != r {
+                            do {
+                                try encoder.encode(settled).write(to: recipeURL, options: .atomic)
+                                out.logs.append((.bake, "film exposure of \(shot.kind.rawValue) shot \(shot.id.uuidString.prefix(8)) (EV100 \(shot.ev100.map { String(format: "%.1f", $0) } ?? "?")): "
+                                                 + String(format: "%@ → %+.2f EV", r.rawFilmExposure.map { String(format: "%+.2f", $0) } ?? "none",
+                                                          settled.rawFilmExposure ?? 0)))
+                                r = settled
+                                out.settledCount += 1
+                                if shot.trashedAt == nil { out.redevelop.append(shot.id) }
+                            } catch {
+                                out.errors.append((.editor, "couldn't settle the film exposure of \(shot.id.uuidString.prefix(8))", error))
+                            }
+                        }
+                    }
+
+                    // Film grades made with older film math move to the current engine once.
+                    let migrated = FilmMigration.migrate(r, developsFromRAW: shot.isRAW && r.useRAW)
+                    if migrated.changed {
+                        let backup = shotDir.appendingPathComponent(FilmMigration.backupName)
+                        do {
+                            if !localFM.fileExists(atPath: backup.path) {
+                                try encoder.encode(r).write(to: backup, options: .atomic)
+                            }
+                            try encoder.encode(migrated.recipe).write(to: recipeURL, options: .atomic)
+                            var sameSliders = migrated.recipe
+                            sameSliders.film?.engine = r.film?.engine
+                            out.logs.append((.editor, "grade \(shot.id.uuidString.prefix(8)) moved from film engine \(r.film?.renderEngine ?? 1) to \(FilmRecipe.currentEngine)"
+                                             + String(format: " (grey-scale fit error %.3f): ", migrated.toneError) + migrated.recipe.developSummary))
+                            if sameSliders != r, shot.trashedAt == nil { out.redevelop.append(shot.id) }
+                            r = migrated.recipe
+                            out.migratedCount += 1
+                        } catch {
+                            out.errors.append((.editor, "couldn't move the grade of \(shot.id.uuidString.prefix(8)) to film engine \(FilmRecipe.currentEngine)", error))
+                        }
+                    }
+
+                    out.recipes.append((shot.id, r))
+                    let versionsURL = shotDir.appendingPathComponent("versions.json")
+                    if localFM.fileExists(atPath: versionsURL.path),
+                       let vData = try? Data(contentsOf: versionsURL) {
+                        let list = EditVersion.decodeList(vData)
+                        if !list.isEmpty { out.versions.append((shot.id, list)) }
+                    }
+                }
+                out.recipeMs = (CACurrentMediaTime() - tRecipe) * 1000
+            }
+
             var loaded: [Shot] = []
             loaded.reserveCapacity(dirs.count)
+            var loadedRecipes: [UUID: EditRecipe] = Dictionary(minimumCapacity: dirs.count)
+            var loadedVersions: [UUID: [EditVersion]] = [:]
             var missingPreview: Set<UUID> = []
-            let encoder = JSONEncoder()
+            var redevelop: Set<UUID> = []
             var logs: [(Diag.Area, String)] = []
             var errors: [(Diag.Area, String, Error)] = []
-            for dir in dirs {
-                let recordURL = dir.appendingPathComponent("shot.json")
-                guard let data = try? Data(contentsOf: recordURL),
-                      var shot = try? JSONDecoder().decode(Shot.self, from: data) else { continue }
-                // 1) One-time migration: move legacy originals out of Application Support/Shots/<id>/
-                //    into the visible Files-app folders (Permanent / Temporary / Recently Deleted).
-                // 2) Reconcile if the user manually dragged a file between those folders in Files.
-                var recordChanged = false
-                var migratedLegacyFrom: (source: URL, originalShot: Shot)?
-                if let bucket = Self.reconcileBucketMove(&shot, documentsRoot: documentsRoot, fm: fm) {
-                    recordChanged = true
-                    logs.append((.roll, "reconciled \(shot.id.uuidString.prefix(8)) moved to \(bucket.rawValue) in Files"))
-                } else if shot.storedPath == nil, fm.fileExists(atPath: dir.appendingPathComponent(shot.original).path) {
-                    let priorShot = shot
-                    let legacyURL = dir.appendingPathComponent(shot.original)
-                    if Self.moveOriginalToTargetBucket(&shot, sidecarDir: dir, documentsRoot: documentsRoot, fm: fm) {
-                        recordChanged = true
-                        migratedLegacyFrom = (legacyURL, priorShot)
-                        logs.append((.roll, "migrated \(shot.id.uuidString.prefix(8)) to \(shot.storedPath ?? shot.targetBucket.rawValue)"))
-                    }
-                }
-                if recordChanged {
-                    do { try encoder.encode(shot).write(to: recordURL, options: .atomic) } catch {
-                        // Roll back legacy move if shot.json couldn't be persisted (e.g. disk full)
-                        // so the shot record and original file never become unlinked.
-                        if let rollback = migratedLegacyFrom, let rel = shot.storedPath {
-                            let movedURL = documentsRoot.appendingPathComponent(rel)
-                            try? fm.moveItem(at: movedURL, to: rollback.source)
-                            shot = rollback.originalShot
-                        }
-                        errors.append((.roll, "couldn't update storage path of \(shot.id.uuidString.prefix(8))", error))
-                    }
-                }
-                loaded.append(shot)
-                if shot.trashedAt == nil, !fm.fileExists(atPath: dir.appendingPathComponent("preview.jpg").path) {
-                    missingPreview.insert(shot.id)
-                }
-            }
-            let scanMs = (CACurrentMediaTime() - scanStart) * 1000
-
-            let recipeStart = CACurrentMediaTime()
-            var loadedRecipes: [UUID: EditRecipe] = Dictionary(minimumCapacity: loaded.count)
-            var loadedVersions: [UUID: [EditVersion]] = [:]
-            var redevelop: Set<UUID> = []
             var settledCount = 0
             var migratedCount = 0
-
-            for shot in loaded {
-                let shotDir = root.appendingPathComponent(shot.id.uuidString, isDirectory: true)
-                let recipeURL = shotDir.appendingPathComponent("recipe.json")
-                var r = (try? Data(contentsOf: recipeURL)).flatMap(EditRecipe.decodeSaved) ?? EditRecipe()
-
-                // Film shots still on an earlier build's automatic develop exposure (#42's +1.86,
-                // #52's Bayer +0.54) move to the natural one for their scene and RAW type, once.
-                if shot.isRAW {
-                    let settled = r.withFilmDevelopExposure(for: shot)
-                    if settled != r {
-                        do {
-                            try encoder.encode(settled).write(to: recipeURL, options: .atomic)
-                            logs.append((.bake, "film exposure of \(shot.kind.rawValue) shot \(shot.id.uuidString.prefix(8)) (EV100 \(shot.ev100.map { String(format: "%.1f", $0) } ?? "?")): "
-                                         + String(format: "%@ → %+.2f EV", r.rawFilmExposure.map { String(format: "%+.2f", $0) } ?? "none",
-                                                  settled.rawFilmExposure ?? 0)))
-                            r = settled
-                            settledCount += 1
-                            if shot.trashedAt == nil { redevelop.insert(shot.id) }
-                        } catch {
-                            errors.append((.editor, "couldn't settle the film exposure of \(shot.id.uuidString.prefix(8))", error))
-                        }
-                    }
-                }
-
-                // Film grades made with older film math move to the current engine once.
-                let migrated = FilmMigration.migrate(r, developsFromRAW: shot.isRAW && r.useRAW)
-                if migrated.changed {
-                    let backup = shotDir.appendingPathComponent(FilmMigration.backupName)
-                    do {
-                        if !fm.fileExists(atPath: backup.path) {
-                            try encoder.encode(r).write(to: backup, options: .atomic)
-                        }
-                        try encoder.encode(migrated.recipe).write(to: recipeURL, options: .atomic)
-                        var sameSliders = migrated.recipe
-                        sameSliders.film?.engine = r.film?.engine
-                        logs.append((.editor, "grade \(shot.id.uuidString.prefix(8)) moved from film engine \(r.film?.renderEngine ?? 1) to \(FilmRecipe.currentEngine)"
-                                     + String(format: " (grey-scale fit error %.3f): ", migrated.toneError) + migrated.recipe.developSummary))
-                        if sameSliders != r, shot.trashedAt == nil { redevelop.insert(shot.id) }
-                        r = migrated.recipe
-                        migratedCount += 1
-                    } catch {
-                        errors.append((.editor, "couldn't move the grade of \(shot.id.uuidString.prefix(8)) to film engine \(FilmRecipe.currentEngine)", error))
-                    }
-                }
-
-                loadedRecipes[shot.id] = r
-                let versionsURL = shotDir.appendingPathComponent("versions.json")
-                if fm.fileExists(atPath: versionsURL.path),
-                   let vData = try? Data(contentsOf: versionsURL) {
-                    let list = EditVersion.decodeList(vData)
-                    if !list.isEmpty { loadedVersions[shot.id] = list }
-                }
+            var maxScanMs: Double = 0
+            var maxRecipeMs: Double = 0
+            for c in chunks {
+                loaded.append(contentsOf: c.shots)
+                for (id, r) in c.recipes { loadedRecipes[id] = r }
+                for (id, v) in c.versions { loadedVersions[id] = v }
+                missingPreview.formUnion(c.missingPreview)
+                redevelop.formUnion(c.redevelop)
+                logs.append(contentsOf: c.logs)
+                errors.append(contentsOf: c.errors)
+                settledCount += c.settledCount
+                migratedCount += c.migratedCount
+                maxScanMs = max(maxScanMs, c.scanMs)
+                maxRecipeMs = max(maxRecipeMs, c.recipeMs)
             }
-            let recipeMs = (CACurrentMediaTime() - recipeStart) * 1000
+            let wallMs = (CACurrentMediaTime() - scanStart) * 1000
+            let scanMs = min(wallMs, maxScanMs)
+            let recipeMs = min(wallMs, maxRecipeMs)
 
             return DiskLoadResult(
                 shots: loaded,
@@ -550,9 +603,14 @@ final class ShotStore {
         for (id, recipe) in result.recipes where recipes[id] == nil {
             recipes[id] = recipe
         }
-        for (id, list) in result.versions where versionsCache[id] == nil {
-            versionsCache[id] = list
-            versionCounts[id] = list.count
+        // Pre-seed empty version lists too so `versions(for:)` never hits disk on `@MainActor`.
+        for shot in result.shots where versionsCache[shot.id] == nil {
+            if let list = result.versions[shot.id] {
+                versionsCache[shot.id] = list
+                versionCounts[shot.id] = list.count
+            } else {
+                versionsCache[shot.id] = []
+            }
         }
         let all = Array(byID.values)
         shots = all.filter { $0.trashedAt == nil }.sorted { $0.captured > $1.captured }
@@ -569,6 +627,7 @@ final class ShotStore {
         for id in toDevelop where shotIndexByID[id] != nil && !developing.contains(id) {
             develop(id)
         }
+        prewarmNewestPreview()
         let mainMs = (CACurrentMediaTime() - mainStart) * 1000
         let totalMs = (CACurrentMediaTime() - totalStart) * 1000
         let mem = Diag.memoryFootprintMB().map { ", mem \($0) MB" } ?? ""
@@ -947,10 +1006,36 @@ final class ShotStore {
     func setFavorite(_ on: Bool, for ids: [UUID]) {
         let changing = ids.filter { shot($0).map { $0.favorite != on } ?? false }
         guard !changing.isEmpty else { return }
-        batchUpdate(changing) { $0.favorite = on }
-        if on {
-            let unkept = changing.filter { shot($0)?.keep == false }
-            if !unkept.isEmpty { setKeep(true, for: unkept) }
+        let documentsRoot = self.documentsRoot
+        var updatedShots = shots
+        var updatedTrash = trash
+        var mutations: [BucketMutation] = []
+        mutations.reserveCapacity(changing.count)
+        var liveChanged: [Shot] = []
+        var trashChanged = false
+        for id in changing {
+            if let i = shotIndexByID[id], i < updatedShots.count, updatedShots[i].id == id {
+                updatedShots[i].favorite = on
+                if on { updatedShots[i].keep = true }
+                liveChanged.append(updatedShots[i])
+                mutations.append(BucketMutation(shot: updatedShots[i], sidecarDir: dir(id)))
+            } else if let i = trashIndexByID[id], i < updatedTrash.count, updatedTrash[i].id == id {
+                updatedTrash[i].favorite = on
+                if on { updatedTrash[i].keep = true }
+                trashChanged = true
+                mutations.append(BucketMutation(shot: updatedTrash[i], sidecarDir: dir(id)))
+            }
+        }
+        if !liveChanged.isEmpty {
+            shots = updatedShots
+            for s in liveChanged { syncUpdatedLiveShot(s) }
+        }
+        if trashChanged { trash = updatedTrash }
+        if !mutations.isEmpty {
+            let synced: [StoragePathSync] = ioQueue.sync {
+                Self.executeBucketMutations(mutations, documentsRoot: documentsRoot)
+            }
+            applySyncedStoragePaths(synced)
         }
         Diag.log(.roll, "\(on ? "favorite" : "unfavorite") \(changing.count)")
     }
@@ -991,6 +1076,18 @@ final class ShotStore {
         guard let i = albums.firstIndex(where: { $0.id == id }) else { return }
         change(&albums[i])
         saveAlbums()
+    }
+
+    /// Number of live (non-trashed) photos in `album`, without sorting or allocating `[Shot]`.
+    func memberCount(of album: Album) -> Int {
+        if album.isFavorites {
+            return shots.reduce(0) { $0 + ($1.favorite ? 1 : 0) }
+        }
+        var n = 0
+        for id in album.shotIDs {
+            if let i = shotIndexByID[id], i < shots.count, shots[i].id == id { n += 1 }
+        }
+        return n
     }
 
     /// An album's photos that are in the library (not in the Trash), oldest first like the grid.
@@ -1136,36 +1233,61 @@ final class ShotStore {
         return applied
     }
 
-    private func versionPreviewKey(shotID: UUID, versionID: UUID, revision: Int) -> NSString {
-        "\(shotID.uuidString)-\(versionID.uuidString)-r\(revision)" as NSString
+    private static func versionPreviewTier(for maxSide: CGFloat) -> Int {
+        if maxSide <= 480 { return 360 }
+        if maxSide <= 1000 { return 900 }
+        return 1800
     }
 
-    func cachedVersionPreview(shotID: UUID, versionID: UUID, revision: Int) -> UIImage? {
-        versionPreviewCache.object(forKey: versionPreviewKey(shotID: shotID, versionID: versionID, revision: revision))
+    private func versionPreviewKey(shotID: UUID, versionID: UUID, revision: Int, maxSide: CGFloat) -> NSString {
+        "\(shotID.uuidString)-\(versionID.uuidString)-r\(revision)-s\(Self.versionPreviewTier(for: maxSide))" as NSString
+    }
+
+    func cachedVersionPreview(shotID: UUID, versionID: UUID, revision: Int, maxSide: CGFloat = 1280) -> UIImage? {
+        versionPreviewCache.object(forKey: versionPreviewKey(shotID: shotID, versionID: versionID, revision: revision, maxSide: maxSide))
     }
 
     /// Renders a graded preview image for an alternate edit version off the main thread and
-    /// caches it by `(shotID, versionID, revision)`.
+    /// caches it by `(shotID, versionID, revision, sizeTier)` with bounded concurrency (2)
+    /// and in-flight deduplication so scrolling a try grid never sparks a concurrent RAW storm.
     func versionPreview(shot: Shot, version: EditVersion, maxSide: CGFloat = 1280) async -> UIImage? {
-        let key = versionPreviewKey(shotID: shot.id, versionID: version.id, revision: version.revision)
+        let key = versionPreviewKey(shotID: shot.id, versionID: version.id, revision: version.revision, maxSide: maxSide)
         if let hit = versionPreviewCache.object(forKey: key) { return hit }
+        if let existing = inFlightVersionPreviews[key] { return await existing.value }
         let currentShot = self.shot(shot.id) ?? shot
         let shotDir = dir(currentShot.id)
         let recipe = normalizedRecipe(version.recipe, for: currentShot.id)
-        let rendered = await Task.detached(priority: .userInitiated) { () -> UIImage? in
-            let r = (recipe.rawInitialized || !currentShot.isRAW) ? recipe
-                : ShotRenderer.prepare(recipe, shot: currentShot, in: shotDir)
-            guard let ci = ShotRenderer.render(currentShot, in: shotDir, recipe: r, maxSide: maxSide),
-                  let cg = EditPipeline.context.createCGImage(ci, from: ci.extent, format: .RGBA8,
-                                                              colorSpace: EditPipeline.displayColorSpace)
-            else { return nil }
-            return UIImage(cgImage: cg)
-        }.value
-        if let rendered {
-            let cost = Int(rendered.size.width * rendered.size.height * rendered.scale * rendered.scale * 4)
-            versionPreviewCache.setObject(rendered, forKey: key, cost: cost)
+        let targetSide = CGFloat(Self.versionPreviewTier(for: maxSide))
+        let task = Task<UIImage?, Never> { [weak self] in
+            let rendered = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+                guard !Task.isCancelled else { return nil }
+                await Self.versionPreviewLimiter.acquire()
+                defer { Task { await Self.versionPreviewLimiter.release() } }
+                guard !Task.isCancelled else { return nil }
+                let r = (recipe.rawInitialized || !currentShot.isRAW) ? recipe
+                    : ShotRenderer.prepare(recipe, shot: currentShot, in: shotDir)
+                guard !Task.isCancelled,
+                      let ci = ShotRenderer.render(currentShot, in: shotDir, recipe: r, maxSide: targetSide),
+                      !Task.isCancelled,
+                      let cg = EditPipeline.context.createCGImage(ci, from: ci.extent, format: .RGBA8,
+                                                                  colorSpace: EditPipeline.displayColorSpace)
+                else { return nil }
+                return UIImage(cgImage: cg)
+            }.value
+            guard let self else { return rendered }
+            self.inFlightVersionPreviews.removeValue(forKey: key)
+            if let rendered {
+                let cost = Self.bitmapByteCost(rendered)
+                self.versionPreviewCache.setObject(rendered, forKey: key, cost: cost)
+            }
+            return rendered
         }
-        return rendered
+        inFlightVersionPreviews[key] = task
+        return await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
     }
 
     /// Renders the graded preview and thumbnail, one shot at a time. The grade is settled
@@ -1210,6 +1332,7 @@ final class ShotStore {
                 stuckDeveloping.remove(id)
                 developWatchdogs[id]?.cancel()
                 developWatchdogs[id] = nil
+                if newest?.id == id { prewarmNewestPreview() }
             }
         }
     }
@@ -1811,9 +1934,46 @@ final class ShotStore {
         }
     }
 
+    /// Pre-decodes the newest shot's viewer preview in the background so tapping the camera
+    /// thumbnail opens the viewer immediately without a ~100 ms cold JPEG decode stall.
+    func prewarmNewestPreview() {
+        guard let shot = newest, !developing.contains(shot.id),
+              cachedImage(shot, .preview) == nil else { return }
+        prewarmNewestTask?.cancel()
+        prewarmNewestTask = Task(priority: .utility) { [weak self] in
+            guard !Task.isCancelled, let self else { return }
+            _ = await self.image(shot, .preview)
+        }
+    }
+
     func cancelPrefetch() {
         prefetchTask?.cancel()
         prefetchTask = nil
+    }
+}
+
+/// Bounds concurrent `versionPreview` RAW renders so scrolling an album try grid never sparks
+/// dozens of simultaneous 25–75 MB DNG decodes.
+private actor VersionPreviewLimiter {
+    private var available: Int
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    init(limit: Int) { self.available = max(1, limit) }
+
+    func acquire() async {
+        if available > 0 {
+            available -= 1
+            return
+        }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func release() {
+        if !waiters.isEmpty {
+            waiters.removeFirst().resume()
+        } else {
+            available += 1
+        }
     }
 }
 
