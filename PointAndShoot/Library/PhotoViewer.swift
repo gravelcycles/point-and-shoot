@@ -1003,12 +1003,14 @@ struct PhotoViewer: View {
     private func circleButton(_ symbol: String, id: String, tint: Color = .white,
                               action: @escaping () -> Void) -> some View {
         Button(action: action) {
+            // No symbol content transition: it waited for an animation, so a tapped heart or
+            // Keep didn't redraw until something else (a swipe) re-rendered the bar.
             Image(systemName: symbol)
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(tint)
                 .frame(width: 38, height: 38)
                 .background(.ultraThinMaterial, in: Circle())
-                .contentTransition(.symbolEffect(.replace))
+                .animation(.easeOut(duration: 0.15), value: symbol)
                 .frame(width: 44, height: 44)
         }
         .buttonStyle(PressScaleStyle())

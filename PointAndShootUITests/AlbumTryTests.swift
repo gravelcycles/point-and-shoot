@@ -37,6 +37,26 @@ final class AlbumTryTests: XCTestCase {
         return query.count == expected
     }
 
+    /// The owner: the heart "only updates when you're scrolling through photos". A tap must
+    /// redraw the icon itself (pixels, not just its label), with no swipe; Keep too.
+    func testHeartAndKeepRedrawTheMomentTheyAreTapped() {
+        openViewer()
+        for (id, on) in [("viewer.favorite", "Unfavorite"), ("viewer.keep", nil as String?)] {
+            let button = app.buttons[id]
+            XCTAssertTrue(button.waitForExistence(timeout: 3), "no \(id)")
+            let before = button.screenshot().pngRepresentation
+            button.tap()
+            if let on { XCTAssertEqual(button.label, on) }
+            Thread.sleep(forTimeInterval: 0.6)   // past the crossfade
+            let after = button.screenshot().pngRepresentation
+            XCTAssertNotEqual(before, after, "\(id) didn't redraw after the tap")
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = "\(id) after tap"
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+    }
+
     func testHeartAFavoriteThenTryALookOnFavoritesAndCompare() {
         openViewer()
         let heart = app.buttons["viewer.favorite"]
