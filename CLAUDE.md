@@ -58,7 +58,7 @@ Treat this as pointers for how to think, not a rigid checklist. Every change sho
 ## 1. Project & build basics
 
 - **Stack:** native iOS 17+ (Lock Screen / Control Center extension needs iOS 18), SwiftUI + AVFoundation + Core Image on Metal. Stills-only, RAW-only, in-app library (`ShotStore`) with non-destructive grades (`EditRecipe`) and export to Photos.
-- **Layout:** `PointAndShoot/` (app), `Shared/` (shared with extensions), `PointAndShootWidgets/` (Control Center / Lock Screen control), `PointAndShootLockedCapture/` (locked capture extension), `PointAndShootTests/`, `PointAndShootUITests/`, `scripts/`, `docs/`.
+- **Layout:** `PointAndShoot/` (app), `Shared/` (shared with extensions), `PointAndShootWidgets/` (Control Center / Lock Screen control), `PointAndShootLockedCapture/` (locked capture extension), `PointAndShootShare/` (share extension: copies shared RAWs into the App Group `group.$(APP_BUNDLE_ID)` inbox, `ShareInbox`; the app imports them on activation, `SharedImport`), `PointAndShootTests/`, `PointAndShootUITests/`, `scripts/`, `docs/`.
 - **Xcode project rules:**
   - Folders use Xcode synchronized groups (`objectVersion 77`): adding a Swift file needs no `.pbxproj` edit.
   - `Info.plist`s and `PointAndShoot-Bridging-Header.h` live in `Config/` (outside synced folders) to avoid duplicate-output errors. `App/ObjCExceptionCatcher.{h,m}` (`PSCatchException`) is the app's only Objective-C (catches AVFoundation ObjC exceptions).

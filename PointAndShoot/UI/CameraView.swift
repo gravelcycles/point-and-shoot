@@ -98,6 +98,7 @@ struct CameraView: View {
             consumeLaunchRequest()
             LockedCaptureImporter.startObserving()
             Task { await LockedCaptureImporter.importPending() }
+            Task { await importShared() }
             #endif
         }
         #if !APP_EXTENSION
@@ -119,6 +120,7 @@ struct CameraView: View {
                 Task {
                     await store.reconcileFilesAppChanges()
                     await LockedCaptureImporter.importPending()
+                    await importShared()
                 }
                 #endif
             case .active:
@@ -134,6 +136,7 @@ struct CameraView: View {
                     store.applyRetention(storeNewForever: camera.settings.storeForever)
                     store.redevelopMissing()
                     await LockedCaptureImporter.importPending()
+                    await importShared()
                 }
                 #endif
             case .background:
@@ -532,6 +535,12 @@ struct CameraView: View {
     }
 
     #if !APP_EXTENSION
+    /// RAWs shared to the app from Photos or Files while it was away.
+    private func importShared() async {
+        let count = await SharedImport.importInbox(store: store)
+        if count > 0 { camera.toast = SharedImport.toast(count) }
+    }
+
     /// Action button / Siri / Shortcuts asked for the camera: close the library.
     private func consumeLaunchRequest() {
         guard LaunchRequests.pending else { return }
