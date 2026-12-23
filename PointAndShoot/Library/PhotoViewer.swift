@@ -118,12 +118,17 @@ struct PhotoViewer: View {
     @State private var chromeHidden = false
     @State private var dragY: CGFloat = 0
     @State private var editing: Shot?
+    /// Full-screen multi-version comparison workspace for a photo.
+    @State private var comparingVersions: Shot?
+    /// Opens the editor to branch a brand-new persistent edit version without touching Main.
+    @State private var editingNewVersion: Shot?
     /// Held sideways, Edit turns the screen upright before the editor opens over it.
     @State private var editPending = false
     /// The library grid fills the screen in place of the photo (its own screen, with a way
     /// straight back to the camera).
     @State private var showGrid = false
     @State private var showSettings = false
+    @State private var showAlbumPicker = false
     @State private var confirmArchive = false
     /// The shot the trash button asked about (fixed when tapped, so paging meanwhile
     /// can't change what's deleted).
@@ -398,6 +403,38 @@ struct PhotoViewer: View {
                         .presentationDetents([.medium, .large])
                         .ignoresSafeArea()
                 }
+            Color.clear
+                .sheet(isPresented: $showAlbumPicker) {
+                    AlbumPickerSheet(count: 1, defaultFormat: camera.settings.exportFormat) { target, format in
+                        export(to: target, format: format)
+                    }
+                    .presentationDetents([.medium, .large])
+                }
+            Color.clear
+                .fullScreenCover(item: $comparingVersions) { shot in
+                    VersionCompareView(shot: shot, store: store, camera: camera)
+                }
+            Color.clear
+                .fullScreenCover(item: $editingNewVersion, onDismiss: {
+                    if ScreenOrientation.screen == .editor { ScreenOrientation.screen = .viewer }
+                }) { shot in
+                    EditorView(shot: shot, store: store, defaultGrade: camera.settings.savedDefaultGrade,
+                               initialRecipe: store.recipe(for: shot.id),
+                               editBadge: "NEW VERSION", saveUnchanged: true,
+                               onCommit: { created in
+                                   store.addVersion(for: shot.id, recipe: created) != nil
+                               },
+                               onSetDefault: { grade in
+                                   camera.update {
+                                       $0.defaultGrade = grade
+                                       if grade.look == nil || Look.named(grade.look) != nil {
+                                           $0.captureLook = grade.look
+                                       }
+                                   }
+                               }) { _ in
+                        show(Banner(text: "New version saved"))
+                    }
+                }
         }
     }
 
@@ -584,6 +621,24 @@ struct PhotoViewer: View {
         }
     }
 
+    /// Branches a new persistent edit version of `shot` directly from the roll, turning the
+    /// screen upright first when held sideways (just like `edit(_:)`).
+    private func editNewVersion(_ shot: Shot) {
+        guard editing == nil, editingNewVersion == nil, !editPending else { return }
+        let turnFirst = ScreenOrientation.isSideways
+        ScreenOrientation.screen = .editor
+        guard turnFirst else {
+            editingNewVersion = shot
+            return
+        }
+        editPending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + ScreenOrientation.turnUpright) {
+            editPending = false
+            guard ScreenOrientation.screen == .editor else { return }
+            editingNewVersion = shot
+        }
+    }
+
     /// iOS 17 Photos' Crop button over a zoomed-in photo: crop to exactly what's on screen.
     @ViewBuilder
     private func zoomCropButton(_ shot: Shot?) -> some View {
@@ -667,6 +722,15 @@ struct PhotoViewer: View {
                     infoLine(shot).frame(maxWidth: 440)
                     Spacer(minLength: 0)
                 }
+                circleButton(shot?.favorite == true ? "heart.fill" : "heart", id: "viewer.favorite",
+                             tint: shot?.favorite == true ? .tan : .white) {
+                    guard let shot else { return }
+                    Haptics.impact(.light)
+                    store.setFavorite(!shot.favorite, for: [shot.id])
+                    show(Banner(text: shot.favorite ? "Removed from Favorites" : "Added to Favorites — and kept"))
+                }
+                .disabled(shot == nil)
+                .accessibilityLabel(shot?.favorite == true ? "Unfavorite" : "Favorite")
                 moreMenu(shot)
                 circleButton(shot?.keep == true ? "bookmark.fill" : "bookmark", id: "viewer.keep",
                              tint: shot?.keep == true ? .tan : .white) {
@@ -715,29 +779,37 @@ struct PhotoViewer: View {
         }
     }
 
-    /// Upright: grid · Edit · Export above the filmstrip. Sideways: one row, with the
-    /// filmstrip between them, so more of the photo shows.
+    /// Upright: grid · (Versions + Edit) · (Album + Export) above the filmstrip. Sideways:
+    /// one row, with the filmstrip between grid and the action cluster, so more of the photo shows.
     private func bottomBar(_ shot: Shot?) -> some View {
         Group {
             if sideways {
-                HStack(spacing: 14) {
+                HStack(spacing: 10) {
                     circleButton("square.grid.2x2", id: "viewer.grid") { returnToGrid() }
                     Filmstrip(store: store, selectedID: $selectedID, scrubState: scrubState)
                         .frame(height: 54)
+                    versionsButton(shot)
                     editButton(shot)
+                    albumButton(shot)
                     exportButton(shot)
                 }
-                .padding(.horizontal, 20)
+                .padding(.horizontal, 16)
             } else {
                 VStack(spacing: 10) {
-                    HStack {
+                    HStack(spacing: 0) {
                         circleButton("square.grid.2x2", id: "viewer.grid") { returnToGrid() }
-                        Spacer()
-                        editButton(shot)
-                        Spacer()
-                        exportButton(shot)
+                        Spacer(minLength: 8)
+                        HStack(spacing: 8) {
+                            versionsButton(shot)
+                            editButton(shot)
+                        }
+                        Spacer(minLength: 8)
+                        HStack(spacing: 8) {
+                            albumButton(shot)
+                            exportButton(shot)
+                        }
                     }
-                    .padding(.horizontal, 20)
+                    .padding(.horizontal, 18)
                     Filmstrip(store: store, selectedID: $selectedID, scrubState: scrubState)
                         .frame(height: 54)
                 }
@@ -750,6 +822,65 @@ struct PhotoViewer: View {
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
         )
+    }
+
+    /// 1-tap Versions & Compare right beside Edit; glows tan with the count once a photo has
+    /// multiple edits. Hold to branch a new edit straight into the editor.
+    private func versionsButton(_ shot: Shot?) -> some View {
+        let extra = shot.flatMap { store.versionCounts[$0.id] } ?? 0
+        return Button {
+            guard let shot else { return }
+            Haptics.selectionChanged()
+            comparingVersions = shot
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "square.on.square")
+                    .font(.system(size: 16, weight: .semibold))
+                if extra > 0 {
+                    Text("\(extra + 1)")
+                        .font(.system(size: 12, weight: .bold).monospacedDigit())
+                }
+            }
+            .foregroundStyle(extra > 0 ? Color.tan : .white)
+            .padding(.horizontal, extra > 0 ? 11 : 0)
+            .frame(minWidth: 44, minHeight: 44, maxHeight: 44)
+            .background(.ultraThinMaterial, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(PressScaleStyle(scale: 0.94))
+        .contextMenu {
+            if let shot {
+                Button { comparingVersions = shot } label: {
+                    Label(extra > 0 ? "Compare \(extra + 1) Edits" : "Versions & Compare", systemImage: "square.on.square")
+                }
+                Button { editNewVersion(shot) } label: {
+                    Label("New Edit Version", systemImage: "plus.square.on.square")
+                }
+                .disabled(awaitingFirstSettle(shot) || editPending)
+            }
+        }
+        .disabled(shot == nil || working)
+        .accessibilityIdentifier("viewer.versions")
+        .accessibilityLabel(extra > 0 ? "Compare \(extra + 1) edit versions" : "Edit versions and compare")
+    }
+
+    /// 1-tap Save to Album (new or existing Photos album, with HEIF/JPEG toggle).
+    private func albumButton(_ shot: Shot?) -> some View {
+        Button {
+            Haptics.selectionChanged()
+            showAlbumPicker = true
+        } label: {
+            Image(systemName: "photo.on.rectangle.angled")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 44, height: 44)
+                .background(.ultraThinMaterial, in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(PressScaleStyle(scale: 0.94))
+        .disabled(shot == nil || working)
+        .accessibilityIdentifier("viewer.exportAlbum")
+        .accessibilityLabel("Save to a Photos album")
     }
 
     private func editButton(_ shot: Shot?) -> some View {
@@ -783,6 +914,11 @@ struct PhotoViewer: View {
             .frame(width: 44, height: 44)
         }
         .buttonStyle(PressScaleStyle(scale: 0.94))
+        .contextMenu {
+            Button { export() } label: { Label("Save to Photos", systemImage: "square.and.arrow.down") }
+            Button { export(format: .jpeg) } label: { Label("Save as JPEG", systemImage: "doc.richtext") }
+            Button { showAlbumPicker = true } label: { Label("Save to Photos Album…", systemImage: "photo.on.rectangle.angled") }
+        }
         .disabled(shot == nil || working)
         .accessibilityIdentifier("viewer.export")
     }
@@ -1003,14 +1139,17 @@ struct PhotoViewer: View {
         }
     }
 
-    private func export() {
+    private func export(to album: PhotoLibrary.AlbumTarget? = nil, format: ShotExportFormat? = nil) {
         guard let shot = selectedShot else { return }
+        var options = ShotExporter.Options(camera.settings)
+        if let format { options.format = format }
         working = true
         Task {
             do {
-                try await ShotExporter.exportToPhotos([shot], store: store, options: .init(camera.settings))
+                try await ShotExporter.exportToPhotos([shot], store: store, options: options, album: album)
                 Haptics.success()
-                show(Banner(text: "Saved to Photos"))
+                let dest = album.map { "“\($0.title)”" } ?? "Photos"
+                show(Banner(text: "Saved to \(dest)"))
             } catch {
                 show(Banner(text: "Couldn't save to Photos: \(error.localizedDescription)"), seconds: 5)
             }

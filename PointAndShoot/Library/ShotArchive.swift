@@ -16,7 +16,7 @@ import UniformTypeIdentifiers
 @MainActor
 enum ShotArchive {
     /// Files of one shot that go into an archive.
-    static let archivedFiles = ["shot.json", "recipe.json", "capture.jpg"]
+    static let archivedFiles = ["shot.json", "recipe.json", "versions.json", "capture.jpg"]
 
     // MARK: Archive
 
@@ -183,7 +183,8 @@ enum ShotArchive {
                     let original = try ZipArchive.extract(files[record.original]!, from: data)
                     let recipe = try files["recipe.json"].flatMap { EditRecipe.decodeSaved(try ZipArchive.extract($0, from: data)) }
                     let preview = try files["capture.jpg"].map { try ZipArchive.extract($0, from: data) }
-                    return ParsedShot(record: record, original: original, recipe: recipe, preview: preview)
+                    let versions = try files["versions.json"].map { EditVersion.decodeList(try ZipArchive.extract($0, from: data)) } ?? []
+                    return ParsedShot(record: record, original: original, recipe: recipe, preview: preview, versions: versions)
                 }.value
                 let ext = (record.original as NSString).pathExtension
                 _ = try await store.add(original: parsed.original, fileExtension: ext.isEmpty ? "dng" : ext,
@@ -197,6 +198,9 @@ enum ShotArchive {
                                         compareOf: record.compareOf,
                                         stackUnderexposure: record.stackUnderexposure,
                                         shadowBiasStops: record.shadowBiasStops)
+                for version in parsed.versions {
+                    store.restoreVersion(version, for: record.id)
+                }
                 result.imported += 1
             } catch {
                 Diag.error(.importer, "couldn't import archive folder \(group.name.prefix(8))", error)
@@ -346,6 +350,7 @@ private struct ParsedShot: @unchecked Sendable {
     let original: Data
     let recipe: EditRecipe?
     let preview: Data?
+    let versions: [EditVersion]
 }
 
 /// The system photo picker, limited to images (uses the shared library so picks carry their

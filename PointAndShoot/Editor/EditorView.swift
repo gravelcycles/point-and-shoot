@@ -188,12 +188,23 @@ struct EditorView: View {
     /// The grade new shots start with ("Reset This Image" goes back to it).
     private let defaultGrade: EditRecipe?
     private let onSetDefault: (EditRecipe) -> Void
+    /// Short badge shown in the info row when editing a version or batch draft.
+    private let editBadge: String?
+    /// When true, tapping Save commits even if no slider moved (e.g. creating a branched version).
+    private let saveUnchanged: Bool
 
     init(shot: Shot, store: ShotStore, defaultGrade: EditRecipe? = nil,
+         initialRecipe: EditRecipe? = nil,
+         editBadge: String? = nil,
+         saveUnchanged: Bool = false,
+         onCommit: ((EditRecipe) -> Bool)? = nil,
          onSetDefault: @escaping (EditRecipe) -> Void = { _ in },
          onSaved: @escaping (String) -> Void = { _ in }) {
-        _session = State(initialValue: EditSession(shot: shot, store: store))
+        _session = State(initialValue: EditSession(shot: shot, store: store,
+                                                   initialRecipe: initialRecipe, onCommit: onCommit))
         self.defaultGrade = defaultGrade
+        self.editBadge = editBadge
+        self.saveUnchanged = saveUnchanged
         self.onSetDefault = onSetDefault
         self.onSaved = onSaved
     }
@@ -524,6 +535,22 @@ struct EditorView: View {
 
             Spacer(minLength: 4)
 
+            if !session.isCustomTarget {
+                Button {
+                    saveAsNewVersion()
+                } label: {
+                    Image(systemName: "plus.square.on.square")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(0.9))
+                        .frame(width: 36, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressScaleStyle())
+                .disabled(session.isLoading || session.isSaving)
+                .accessibilityLabel("Save as new version")
+                .accessibilityIdentifier("editor.saveAsVersion")
+            }
+
             Button {
                 withAnimation(.snappy(duration: 0.2)) { showHistogram.toggle() }
                 Haptics.selectionChanged()
@@ -631,6 +658,14 @@ struct EditorView: View {
                 .font(.system(size: 9, weight: .bold, design: .rounded))
                 .padding(.horizontal, 5).padding(.vertical, 2)
                 .background(Color.white.opacity(0.18), in: RoundedRectangle(cornerRadius: 3))
+            if let badge = editBadge, !badge.isEmpty {
+                Text(badge)
+                    .font(.system(size: 9, weight: .bold, design: .rounded))
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(Color.tan, in: RoundedRectangle(cornerRadius: 3))
+                    .accessibilityIdentifier("editor.badge")
+            }
             if let name = Look.displayName(session.recipe.look) {   // retired looks keep their name
                 Text(name).font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.tan)
             }
@@ -653,8 +688,18 @@ struct EditorView: View {
     /// Saves the grade in the app's library (the RAW is untouched; reset any time).
     private func saveAndClose() async {
         if tool == .crop { cropper.commitNow() }
-        guard session.hasChanges else { dismiss(); return }
+        guard session.hasChanges || saveUnchanged else { dismiss(); return }
         if await session.save() { finish("Saved") }
+    }
+
+    /// Branches the current editor grade into a persistent alternate version, leaving Main alone.
+    private func saveAsNewVersion() {
+        if tool == .crop { cropper.commitNow() }
+        guard let version = session.store.addVersion(for: session.shot.id, recipe: session.recipe) else {
+            session.errorMessage = "Couldn't save the version. Is the phone's storage full?"
+            return
+        }
+        finish("Saved version “\(version.name)”")
     }
 
     private func finish(_ message: String) {

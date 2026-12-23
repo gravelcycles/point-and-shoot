@@ -88,6 +88,17 @@ struct RollGrid: View, Equatable {
     @State private var confirmArchive = false
     @State private var confirmTrash = false
     @State private var showLookPicker = false
+    /// Save to Photos: a Photos album picked for an export.
+    @State private var showAlbumPicker = false
+    /// Album: adding the selection to an album in the app.
+    @State private var showAddToAlbum = false
+    @State private var showAlbums = false
+    /// The album opened from Add to Album (or the Albums list).
+    @State private var openAlbum: AlbumLaunch?
+
+    struct AlbumLaunch: Identifiable {
+        let id: UUID
+    }
     /// The long press or sweep selecting a run of photos right now.
     @State private var sweep: GridSweep?
     /// When the last long press ended: its finger lifting is not a tap.
@@ -117,6 +128,7 @@ struct RollGrid: View, Equatable {
                                         isSelected: isSelected,
                                         isDeveloping: store.developing.contains(shot.id),
                                         isHidden: shot.id == hiding,
+                                        versionCount: store.versionCounts[shot.id] ?? 0,
                                         onTap: { tap(shot) },
                                         onAccessibilitySelect: {
                                             if selecting { tap(shot) } else { startSelecting(with: shot.id) }
@@ -195,6 +207,26 @@ struct RollGrid: View, Equatable {
                     }
                     .presentationDetents([.medium, .large])
                 }
+                Color.clear.sheet(isPresented: $showAlbumPicker) {
+                    AlbumPickerSheet(count: selected.count, defaultFormat: camera.settings.exportFormat) { target, format in
+                        export(to: target, format: format)
+                    }
+                    .presentationDetents([.medium, .large])
+                }
+                Color.clear.sheet(isPresented: $showAddToAlbum) {
+                    AddToAlbumSheet(store: store, count: selected.count) { albumID in
+                        addSelected(to: albumID)
+                    }
+                    .presentationDetents([.medium, .large])
+                }
+                Color.clear.fullScreenCover(isPresented: $showAlbums) {
+                    AlbumsView(store: store, camera: camera)
+                }
+                Color.clear.fullScreenCover(item: $openAlbum) { launch in
+                    NavigationStack {
+                        AlbumView(albumID: launch.id, store: store, camera: camera, closesWithDone: true)
+                    }
+                }
             }
             .confirmationDialog(selected.count == 1 ? "Archive 1 RAW Photo" : "Archive \(selected.count) RAW Photos",
                                 isPresented: $confirmArchive, titleVisibility: .visible) {
@@ -228,10 +260,16 @@ struct RollGrid: View, Equatable {
                 Button("Cancel") { withAnimation(.snappy(duration: 0.2)) { selecting = false }; selected = [] }
                     .accessibilityIdentifier("grid.cancel")
             } else {
-                Button { showTrash = true } label: {
-                    Label("Trash", systemImage: "trash")
+                HStack(spacing: 14) {
+                    Button { showTrash = true } label: {
+                        Label("Trash", systemImage: "trash")
+                    }
+                    .accessibilityIdentifier("grid.trash")
+                    Button { showAlbums = true } label: {
+                        Label("Albums", systemImage: "rectangle.stack")
+                    }
+                    .accessibilityIdentifier("grid.albums")
                 }
-                .accessibilityIdentifier("grid.trash")
             }
         }
         ToolbarItem(placement: .topBarTrailing) {
@@ -259,20 +297,45 @@ struct RollGrid: View, Equatable {
     }
 
     private var selectionBar: some View {
-        HStack(spacing: 22) {
-            Text(selected.count == 1 ? "1 photo" : "\(selected.count) photos")
-                .font(.system(size: 13)).foregroundStyle(.secondary)
-            Spacer()
-            Button { export() } label: { Image(systemName: "square.and.arrow.down") }
-                .accessibilityIdentifier("grid.export")
-            Button { shareSelected() } label: { Image(systemName: "square.and.arrow.up") }
-                .accessibilityIdentifier("grid.share")
+        let disabled = selected.isEmpty || working
+        return HStack(spacing: 0) {
+            // Into an album in the app, where tries put a grade on all of them as a second edit.
+            Button {
+                Haptics.selectionChanged()
+                showAddToAlbum = true
+            } label: {
+                dockLabel("Album", icon: "rectangle.stack.badge.plus", tint: .tan)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("grid.addToAlbum")
+
+            Button { export() } label: {
+                dockLabel("Export", icon: "square.and.arrow.down")
+            }
+            .buttonStyle(.plain)
+            .contextMenu {
+                Button { export() } label: { Label("Save to Photos", systemImage: "square.and.arrow.down") }
+                Button { export(format: .jpeg) } label: { Label("Save as JPEG", systemImage: "doc.richtext") }
+                Button { showAlbumPicker = true } label: { Label("Save to Photos Album…", systemImage: "photo.on.rectangle.angled") }
+                    .accessibilityIdentifier("grid.exportAlbum")
+            }
+            .accessibilityIdentifier("grid.export")
+
+            Button { shareSelected() } label: {
+                dockLabel("Share", icon: "square.and.arrow.up")
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("grid.share")
+
             Menu {
+                Button { export(format: .jpeg) } label: { Label("Export as JPEG", systemImage: "doc.richtext") }
+                    .accessibilityIdentifier("grid.exportJPEG")
+                Divider()
+                Button { store.setFavorite(true, for: Array(selected)) } label: { Label("Favorite", systemImage: "heart") }
+                    .accessibilityIdentifier("grid.favorite")
+                Button { store.setFavorite(false, for: Array(selected)) } label: { Label("Unfavorite", systemImage: "heart.slash") }
                 Button { store.setKeep(true, for: Array(selected)) } label: { Label("Keep", systemImage: "bookmark") }
                 Button { store.setKeep(false, for: Array(selected)) } label: { Label("Don't Keep", systemImage: "bookmark.slash") }
-                Divider()
-                Button { confirmArchive = true } label: { Label("Archive RAW…", systemImage: "archivebox") }
-                    .accessibilityIdentifier("grid.archive")
                 Divider()
                 // A look onto every selected photo (a sheet: 20 looks don't fit a submenu).
                 Button { showLookPicker = true } label: { Label("Apply Look…", systemImage: "camera.filters") }
@@ -289,24 +352,59 @@ struct RollGrid: View, Equatable {
                     flash("Grade pasted onto \(selected.count)")
                 } label: { Label("Paste Grade", systemImage: "doc.on.clipboard") }
                 .disabled(EditClipboard.recipe == nil)
-            } label: { Image(systemName: "ellipsis.circle") }
+                Divider()
+                Button { confirmArchive = true } label: { Label("Archive RAW…", systemImage: "archivebox") }
+                    .accessibilityIdentifier("grid.archive")
+            } label: {
+                dockLabel("More", icon: "ellipsis.circle")
+            }
             .accessibilityIdentifier("grid.more")
-            Button(role: .destructive) { confirmTrash = true } label: { Image(systemName: "trash") }
-                .tint(.red)
-                // Its own anchor (one presentation per view).
-                .confirmationDialog(selected.count == 1 ? "Delete this photo?" : "Delete \(selected.count) photos?",
-                                    isPresented: $confirmTrash, titleVisibility: .visible) {
-                    Button("Move to Trash", role: .destructive) { trashSelected() }
-                } message: {
-                    Text(selected.count == 1 ? "It moves to the Trash, where you can put it back for 30 days."
-                         : "They move to the Trash, where you can put them back for 30 days.")
-                }
-                .accessibilityIdentifier("grid.delete")
+
+            Button(role: .destructive) { confirmTrash = true } label: {
+                dockLabel("Delete", icon: "trash", tint: .red)
+            }
+            .buttonStyle(.plain)
+            // Its own anchor (one presentation per view).
+            .confirmationDialog(selected.count == 1 ? "Delete this photo?" : "Delete \(selected.count) photos?",
+                                isPresented: $confirmTrash, titleVisibility: .visible) {
+                Button("Move to Trash", role: .destructive) { trashSelected() }
+            } message: {
+                Text(selected.count == 1 ? "It moves to the Trash, where you can put it back for 30 days."
+                     : "They move to the Trash, where you can put them back for 30 days.")
+            }
+            .accessibilityIdentifier("grid.delete")
         }
-        .font(.system(size: 19))
-        .disabled(selected.isEmpty || working)
-        .padding(.horizontal, 20).padding(.vertical, 12)
+        .opacity(disabled ? 0.35 : 1)
+        .disabled(disabled)
+        .padding(.horizontal, 6).padding(.vertical, 6)
         .background(.bar)
+    }
+
+    private func dockLabel(_ title: String, icon: String, tint: Color = .white) -> some View {
+        VStack(spacing: 4) {
+            Image(systemName: icon)
+                .font(.system(size: 18, weight: .semibold))
+                .frame(height: 20)
+            Text(title)
+                .font(.system(size: 10, weight: .medium))
+                .lineLimit(1)
+        }
+        .foregroundStyle(tint)
+        .frame(maxWidth: .infinity, minHeight: 48)
+        .contentShape(Rectangle())
+    }
+
+    /// Adds the selection to an album and opens it, ready for a try.
+    private func addSelected(to albumID: UUID) {
+        let ids = selectedShots.map(\.id)
+        guard !ids.isEmpty else { return }
+        store.addToAlbum(albumID, ids: ids)
+        showAddToAlbum = false
+        withAnimation(.snappy(duration: 0.2)) { selecting = false }
+        selected = []
+        Haptics.success()
+        // After the sheet has gone (one presentation at a time).
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { openAlbum = AlbumLaunch(id: albumID) }
     }
 
     private func applyLook(_ look: Look) {
@@ -435,15 +533,19 @@ struct RollGrid: View, Equatable {
         }
     }
 
-    private func export() {
+    private func export(to album: PhotoLibrary.AlbumTarget? = nil, format: ShotExportFormat? = nil) {
         let shots = selectedShots
+        guard !shots.isEmpty else { return }
+        var options = ShotExporter.Options(camera.settings)
+        if let format { options.format = format }
         working = true
         Task {
             do {
-                let n = try await ShotExporter.exportToPhotos(shots, store: store, options: .init(camera.settings),
-                                                              progress: track("Exporting"))
+                let n = try await ShotExporter.exportToPhotos(shots, store: store, options: options,
+                                                              album: album, progress: track("Exporting"))
                 Haptics.success()
-                flash(n == 1 ? "Saved to Photos" : "\(n) saved to Photos")
+                let dest = album.map { "“\($0.title)”" } ?? "Photos"
+                flash(n == 1 ? "Saved to \(dest)" : "\(n) saved to \(dest)")
                 selecting = false
                 selected = []
             } catch {
@@ -511,6 +613,7 @@ private struct GridCell: View, Equatable {
     let isSelected: Bool
     let isDeveloping: Bool
     let isHidden: Bool
+    let versionCount: Int
     let onTap: () -> Void
     let onAccessibilitySelect: () -> Void
 
@@ -518,19 +621,32 @@ private struct GridCell: View, Equatable {
         lhs.shot.id == rhs.shot.id
             && lhs.shot.revision == rhs.shot.revision
             && lhs.shot.keep == rhs.shot.keep
+            && lhs.shot.favorite == rhs.shot.favorite
             && lhs.selecting == rhs.selecting
             && lhs.isSelected == rhs.isSelected
             && lhs.isDeveloping == rhs.isDeveloping
             && lhs.isHidden == rhs.isHidden
+            && lhs.versionCount == rhs.versionCount
     }
 
     var body: some View {
         ShotThumbnail(shot: shot, store: store)
             .aspectRatio(1, contentMode: .fill)
             .clipped()
+            .overlay(alignment: .topLeading) {
+                if versionCount > 0 && !selecting {
+                    Image(systemName: "square.on.square.fill")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.white)
+                        .padding(4)
+                        .shadow(radius: 2)
+                }
+            }
             .overlay(alignment: .topTrailing) {
-                if shot.keep && !selecting {
-                    Image(systemName: "bookmark.fill").font(.system(size: 10)).foregroundStyle(Color.tan)
+                // A favorite is always kept, so the heart stands for both.
+                if (shot.favorite || shot.keep) && !selecting {
+                    Image(systemName: shot.favorite ? "heart.fill" : "bookmark.fill")
+                        .font(.system(size: 10)).foregroundStyle(Color.tan)
                         .padding(4).shadow(radius: 2)
                 }
             }
@@ -569,10 +685,20 @@ private struct GridCell: View, Equatable {
 /// Apply Look: every look by set, with its description. Picking one applies it to the
 /// selected photos as the editor's Looks tool would (tone and colour reset to the look;
 /// crop and RAW develop kept).
-private struct LookPickerSheet: View {
-    let count: Int
+struct LookPickerSheet: View {
+    let title: String
     let onPick: (Look) -> Void
     @Environment(\.dismiss) private var dismiss
+
+    init(count: Int, onPick: @escaping (Look) -> Void) {
+        self.title = count == 1 ? "Apply Look" : "Apply Look to \(count)"
+        self.onPick = onPick
+    }
+
+    init(title: String, onPick: @escaping (Look) -> Void) {
+        self.title = title
+        self.onPick = onPick
+    }
 
     var body: some View {
         NavigationStack {
@@ -591,7 +717,7 @@ private struct LookPickerSheet: View {
                     }
                 }
             }
-            .navigationTitle(count == 1 ? "Apply Look" : "Apply Look to \(count)")
+            .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }

@@ -8,7 +8,16 @@ import UniformTypeIdentifiers
 
 enum PhotoLibraryError: LocalizedError {
     case notAuthorized
-    var errorDescription: String? { "Photo library access is off. Enable it in Settings." }
+    case albumNotFound
+    case invalidAlbumName
+
+    var errorDescription: String? {
+        switch self {
+        case .notAuthorized: "Photo library access is off. Enable it in Settings."
+        case .albumNotFound: "Couldn't find that album in Photos."
+        case .invalidAlbumName: "Enter an album name first."
+        }
+    }
 }
 
 enum PhotoLibrary {
@@ -31,6 +40,13 @@ enum PhotoLibrary {
             return await PHPhotoLibrary.requestAuthorization(for: .readWrite)
         }
         return status
+    }
+
+    static func ensureReadWriteAccess() async throws {
+        let status = await requestReadWrite()
+        guard status == .authorized || status == .limited else {
+            throw PhotoLibraryError.notAuthorized
+        }
     }
 
     /// Holds the new asset's identifier out of the change block.
@@ -111,16 +127,138 @@ enum PhotoLibrary {
     }
 
     @discardableResult
-    static func saveCopy(data: Data, location: CLLocation? = nil) async throws -> String? {
-        try await ensureAddAccess()
+    static func saveCopy(data: Data, location: CLLocation? = nil,
+                         toAlbum album: PHAssetCollection? = nil) async throws -> String? {
+        if album == nil {
+            try await ensureAddAccess()
+        } else {
+            try await ensureReadWriteAccess()
+        }
         let box = IDBox()
         try await PHPhotoLibrary.shared().performChanges {
             let request = PHAssetCreationRequest.forAsset()
             request.location = location
             request.addResource(with: .photo, data: data, options: nil)
-            box.value = request.placeholderForCreatedAsset?.localIdentifier
+            if let placeholder = request.placeholderForCreatedAsset {
+                box.value = placeholder.localIdentifier
+                if let album {
+                    PHAssetCollectionChangeRequest(for: album)?.addAssets([placeholder] as NSArray)
+                }
+            }
         }
         return box.value
+    }
+
+    // MARK: Albums
+
+    /// A user-created album in the iOS Photos library.
+    struct AlbumInfo: Identifiable, Equatable, Hashable {
+        let id: String
+        let title: String
+        let count: Int
+        /// When its newest photo was taken (nil: empty album).
+        var newest: Date? = nil
+    }
+
+    /// Photos albums this app saved to, most recent first (local identifiers).
+    private static let recentAlbumsKey = "photos.recentAlbums"
+
+    static var recentAlbumIDs: [String] {
+        UserDefaults.standard.stringArray(forKey: recentAlbumsKey) ?? []
+    }
+
+    static func noteAlbumUsed(_ id: String) {
+        let ids = [id] + recentAlbumIDs.filter { $0 != id }
+        UserDefaults.standard.set(Array(ids.prefix(10)), forKey: recentAlbumsKey)
+    }
+
+    /// The picker's Recent section: albums this app saved to last, then (Photos doesn't tell
+    /// apps which albums you used last) the albums holding your newest photos.
+    static func recentAlbums(_ albums: [AlbumInfo], savedTo: [String], limit: Int = 5) -> [AlbumInfo] {
+        let byID = Dictionary(albums.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var picked = savedTo.compactMap { byID[$0] }
+        let newestFirst = albums.filter { $0.newest != nil }.sorted { $0.newest! > $1.newest! }
+        for album in newestFirst where !picked.contains(album) { picked.append(album) }
+        return Array(picked.prefix(limit))
+    }
+
+    /// Where an album export saves: an existing Photos album, or a new one to create.
+    enum AlbumTarget: Equatable {
+        case existing(id: String, title: String)
+        case create(title: String)
+
+        /// Display title (trimmed).
+        var title: String {
+            switch self {
+            case .existing(_, let title): title
+            case .create(let title): title.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+    }
+
+    /// Lists user-created regular albums in Photos, sorted alphabetically. Requires read-write
+    /// access (iOS add-only permission cannot read albums).
+    static func userAlbums() async throws -> [AlbumInfo] {
+        try await ensureReadWriteAccess()
+        return await Task.detached(priority: .userInitiated) {
+            let fetched = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .albumRegular, options: nil)
+            var albums: [AlbumInfo] = []
+            albums.reserveCapacity(fetched.count)
+            fetched.enumerateObjects { collection, _, _ in
+                guard let title = collection.localizedTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !title.isEmpty else { return }
+                let count = PHAsset.fetchAssets(in: collection, options: nil).count
+                let newestOnly = PHFetchOptions()
+                newestOnly.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+                newestOnly.fetchLimit = 1
+                let newest = PHAsset.fetchAssets(in: collection, options: newestOnly).firstObject?.creationDate
+                albums.append(AlbumInfo(id: collection.localIdentifier, title: title, count: count, newest: newest))
+            }
+            return albums.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+        }.value
+    }
+
+    /// Finds an existing album or creates a new one in Photos, ready to receive saved exports.
+    static func resolveAlbum(_ target: AlbumTarget) async throws -> PHAssetCollection {
+        try await ensureReadWriteAccess()
+        switch target {
+        case .existing(let id, _):
+            guard let collection = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [id], options: nil).firstObject else {
+                throw PhotoLibraryError.albumNotFound
+            }
+            noteAlbumUsed(id)
+            return collection
+        case .create(let rawTitle):
+            let title = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !title.isEmpty else { throw PhotoLibraryError.invalidAlbumName }
+            // Reuse an existing regular album with the same name rather than creating duplicates.
+            let existing = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .albumRegular, options: nil)
+            var match: PHAssetCollection?
+            existing.enumerateObjects { collection, _, stop in
+                if let existingTitle = collection.localizedTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   existingTitle.caseInsensitiveCompare(title) == .orderedSame {
+                    match = collection
+                    stop.pointee = true
+                }
+            }
+            if let match {
+                noteAlbumUsed(match.localIdentifier)
+                return match
+            }
+
+            let box = IDBox()
+            try await PHPhotoLibrary.shared().performChanges {
+                let request = PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: title)
+                box.value = request.placeholderForCreatedAssetCollection.localIdentifier
+            }
+            guard let id = box.value,
+                  let created = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [id], options: nil).firstObject else {
+                throw PhotoLibraryError.albumNotFound
+            }
+            Diag.log(.save, "created Photos album \"\(title)\"")
+            noteAlbumUsed(id)
+            return created
+        }
     }
 
     static func toggleFavorite(_ asset: PHAsset) async throws {
