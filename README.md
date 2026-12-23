@@ -325,6 +325,14 @@ clean `.dng` files. Nothing reaches your camera roll until you tap Export, or tu
   (with each photo's grade), and import that zip back later. RAW+JPEG/HEIF pairs (how this
   app, Chromagraph and Halide save) and RAWs edited in Photos import their RAW too: the
   picker only offers the JPEG, so the RAW is read from the library (asks for Photos access).
+- **Duplicates**: a photo already in the library isn't imported twice: the same file, or
+  the same RAW pixels under rewritten metadata (location, dates, an editor's tags). At the end of an import or share, **Add Duplicates?** asks; **Don't Add** is
+  the default.
+- **Share to Point & Shoot** (no Photos access needed): in Photos, select photos → Share →
+  **Options** → turn on **All Photos Data** → **Point & Shoot**; or share a .DNG from Files.
+  The RAWs come in, with your starting look, the next time the app opens (a JPEG/HEIF half of
+  a pair is ignored). Without All Photos Data, Photos sends only the JPEG/HEIF, and the share
+  sheet says how to turn it on.
 
 ## Lock Screen, Control Center & the Action button (iOS 18)
 

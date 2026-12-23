@@ -9,6 +9,9 @@
 	<true/>
 	<!-- Expose Documents/ (Permanent, Temporary, Recently Deleted RAW folders) in the iOS
 	     Files app (On My iPhone → Point & Shoot) and Mac Finder File Sharing. -->
+	<!-- The App Group whose Inbox folder the share extension leaves shared RAWs in. -->
+	<key>PSAppGroup</key>
+	<string>group.$(APP_BUNDLE_ID)</string>
 	<key>UIFileSharingEnabled</key>
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
