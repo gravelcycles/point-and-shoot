@@ -28,6 +28,8 @@ struct CameraView: View {
     @State private var viewerLaunchGrid = false
     /// Shown while waiting for iOS to finish handing off a Lock Screen shot for Edit.
     @State private var openingLockedShot = false
+    /// Delayed orientation unlock after the viewer slides up over the camera.
+    @State private var viewerSettleTask: Task<Void, Never>?
     #endif
     @State private var reticle: CGPoint?
     @State private var reticleLocked = false
@@ -150,13 +152,17 @@ struct CameraView: View {
                 #if !APP_EXTENSION
                 // The viewer turns with the phone once it has slid up over the camera, so
                 // the camera underneath never turns sideways.
-                Task {
+                viewerSettleTask?.cancel()
+                viewerSettleTask = Task {
                     try? await Task.sleep(for: ScreenOrientation.viewerSettle)
+                    guard !Task.isCancelled else { return }
                     if showLibrary, ScreenOrientation.screen == .camera { ScreenOrientation.screen = .viewer }
                 }
                 #endif
             } else {
                 #if !APP_EXTENSION
+                viewerSettleTask?.cancel()
+                viewerSettleTask = nil
                 // Upright again as the viewer (and any editor over it) closes.
                 ScreenOrientation.screen = .camera
                 #endif

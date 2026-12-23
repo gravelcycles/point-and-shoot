@@ -10,6 +10,10 @@ private final class ViewerTracker {
     var screenFrame: CGRect = .zero
     /// The pager's size, to notice the screen turning.
     var pagerSize: CGSize = .zero
+    /// The last user-settled photo id, preserved across rotation layout passes.
+    var settledID: String?
+    var isRotating = false
+    var rotationGeneration = 0
     var dismissing = false
     var lastMultiTouch = Date.distantPast
     var pinchedDuringDrag = false
@@ -299,6 +303,7 @@ struct PhotoViewer: View {
         }
         .onAppear {
             configureBridges()
+            tracker.settledID = selectedID
             let initialShot = store.shot(forStringID: selectedID)
             gridBridge.focus = initialShot?.id
             if let initialShot {
@@ -340,6 +345,13 @@ struct PhotoViewer: View {
             }
         }
         .onChange(of: selectedID) { _, id in
+            if !tracker.isRotating {
+                // Commit on the next tick so a synchronous scrollPosition glitch during a
+                // rotation layout pass doesn't overwrite the photo we're turning on.
+                DispatchQueue.main.async {
+                    if !tracker.isRotating, selectedID == id { tracker.settledID = id }
+                }
+            }
             pageZoomed = false
             canZoomCrop = false
             if pinned != nil, pinned?.shot.uuidString != id { pinned = nil }
@@ -429,6 +441,7 @@ struct PhotoViewer: View {
     private func configureBridges() {
         gridBridge.onSelect = { shot in
             selectedID = shot.id.uuidString
+            tracker.settledID = shot.id.uuidString
             cameFromGrid = true
             withAnimation(.easeOut(duration: 0.2)) { showGrid = false }
         }
@@ -501,15 +514,31 @@ struct PhotoViewer: View {
             // Opens at the newest end (the right).
             .defaultScrollAnchor(.trailing)
             .scrollTargetBehavior(.paging)
-            .scrollPosition(id: $selectedID)
+            .scrollPosition(id: Binding<String?>(
+                get: { selectedID },
+                set: { id in
+                    // Ignore spurious offset changes while a rotation is resizing every page.
+                    guard !tracker.isRotating else { return }
+                    selectedID = id
+                }
+            ))
             .ignoresSafeArea()
             .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
                 // Turned sideways or upright: every page changed width, so land squarely on
-                // the same photo (never between two).
+                // the same photo (never between two, and never jumped by an intermediate offset).
                 let turned = tracker.pagerSize != .zero && size != tracker.pagerSize
                 tracker.pagerSize = size
-                guard turned, let id = selectedID else { return }
-                DispatchQueue.main.async { proxy.scrollTo(id) }
+                guard turned, let id = tracker.settledID ?? selectedID else { return }
+                tracker.isRotating = true
+                tracker.rotationGeneration &+= 1
+                let gen = tracker.rotationGeneration
+                DispatchQueue.main.async {
+                    if selectedID != id { selectedID = id }
+                    proxy.scrollTo(id)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                        if tracker.rotationGeneration == gen { tracker.isRotating = false }
+                    }
+                }
             }
             .simultaneousGesture(
                 DragGesture(minimumDistance: 24, coordinateSpace: .global)
@@ -670,7 +699,10 @@ struct PhotoViewer: View {
             assetIDs: store.shots.map(\.id.uuidString),
             lastIndex: tracker.lastIndex)
         if next.awaitingCapture != awaitingCapture { awaitingCapture = next.awaitingCapture }
-        if next.selectedID != selectedID { selectedID = next.selectedID }
+        if next.selectedID != selectedID {
+            selectedID = next.selectedID
+            tracker.settledID = next.selectedID
+        }
     }
 
     // MARK: Chrome
@@ -895,9 +927,17 @@ struct PhotoViewer: View {
         editPending = true
         DispatchQueue.main.asyncAfter(deadline: .now() + ScreenOrientation.turnUpright) {
             editPending = false
-            // Not if the viewer was closed meanwhile.
+            // Not if the viewer closed meanwhile.
             guard ScreenOrientation.screen == .editor else { return }
-            editing = shot
+            // Also abort (and re-allow landscape) if the user navigated away, opened
+            // another sheet, or trashed the photo while the screen was turning upright.
+            guard !showGrid, !showSettings, shareURL == nil,
+                  selectedID == shot.id.uuidString,
+                  let current = store.shot(shot.id) else {
+                ScreenOrientation.screen = .viewer
+                return
+            }
+            editing = current
         }
     }
 
@@ -928,7 +968,7 @@ struct PhotoViewer: View {
             Button { pasteGrade() } label: { Label("Paste Grade", systemImage: "doc.on.clipboard") }
                 .accessibilityIdentifier("viewer.pasteGrade")
             // Only when there's something to reset: cropped, straightened, turned or flipped.
-            if let shot, !(store.cachedRecipe(for: shot.id) ?? store.recipe(for: shot.id)).isGeometryIdentity {
+            if let shot, !store.recipe(for: shot.id).isGeometryIdentity {
                 Button { resetCrop(shot) } label: { Label("Reset Crop", systemImage: "crop") }
                     .accessibilityIdentifier("viewer.resetCrop")
             }
@@ -999,14 +1039,22 @@ struct PhotoViewer: View {
 
     /// The banner's Undo.
     private func takeBack(_ undo: Banner.Undo) {
+        withAnimation { banner = nil }
         switch undo {
         case .trash(let ids):
             store.restoreAsync(ids)
-            if let first = ids.first { selectedID = first.uuidString }
+            if let first = ids.first {
+                selectedID = first.uuidString
+                tracker.settledID = first.uuidString
+            }
         case .crop(let id, let geometry):
+            guard store.shot(id) != nil else { return }
+            if selectedID != id.uuidString {
+                selectedID = id.uuidString
+                tracker.settledID = id.uuidString
+            }
             setGeometry(geometry, for: id)
         }
-        withAnimation { banner = nil }
     }
 
     /// The whole photo again (crop, straighten, quarter turns and flip undone), grade kept,

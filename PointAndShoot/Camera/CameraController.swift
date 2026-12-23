@@ -227,6 +227,10 @@ final class CameraController: NSObject {
     /// The telephoto in use can't focus as close as the subject (autofocus rests at its
     /// nearest): the camera offers the main lens cropped to the same framing.
     private(set) var tooCloseLens: Lens?
+    /// Telephoto zoom avoided after tapping "use 1× lens", so a small pinch doesn't jump
+    /// straight back onto the lens that couldn't focus. Cleared on any lens-chip tap or
+    /// switching off the main glass.
+    @ObservationIgnored private var closeFocusAvoidedZoom: CGFloat?
     /// The latest live reading, logged at the shutter next to the RAW's own check.
     @ObservationIgnored private var liveExposure = LiveExposureStats()
 
@@ -653,8 +657,10 @@ final class CameraController: NSObject {
             self.session.commitConfiguration()
 
             // Restore the photographer's exposure/focus/WB choices on the new lens.
+            var appliedZoom = zoom ?? lens.zoom
             self.withLockedDevice { d in
-                d.videoZoomFactor = max(d.minAvailableVideoZoomFactor, min(zoom ?? lens.zoom, d.maxAvailableVideoZoomFactor))
+                appliedZoom = max(d.minAvailableVideoZoomFactor, min(appliedZoom, d.maxAvailableVideoZoomFactor))
+                d.videoZoomFactor = appliedZoom
                 d.isSubjectAreaChangeMonitoringEnabled = true
                 if d.isSmoothAutoFocusSupported { d.isSmoothAutoFocusEnabled = false }
                 if d.isLowLightBoostSupported { d.automaticallyEnablesLowLightBoostWhenAvailable = false }
@@ -669,14 +675,16 @@ final class CameraController: NSObject {
             let caps = self.readCapabilities(device: device)
             // The main camera says whether this phone has ProRAW at all (an iPhone Pro).
             let isMainCamera = lens.position == .back && lens.device.deviceType == .builtInWideAngleCamera
+            let finalZoom = appliedZoom
             DispatchQueue.main.async {
                 self.currentLens = lens
+                if !isMainCamera || lens.device.isVirtualDevice { self.closeFocusAvoidedZoom = nil }
                 // The virtual device is a mode, not a lens to come back to.
                 if !lens.device.isVirtualDevice, self.settings.lastLensID != lens.id {
                     self.settings.lastLensID = lens.id
                     self.settings.save()
                 }
-                self.zoomFactor = zoom ?? lens.zoom
+                self.zoomFactor = finalZoom
                 self.apply(capabilities: caps)
                 self.pushRendererConfig()
                 if isMainCamera { self.learnProRAWSupport(caps.proRAW) }
@@ -796,7 +804,8 @@ final class CameraController: NSObject {
                  + "depth \(photoOutput.isDepthDataDeliverySupported ? "yes" : "no"), "
                  + "portrait matte \(photoOutput.isPortraitEffectsMatteDeliverySupported ? "yes" : "no"), "
                  + "semantic mattes [\(semanticMattes)]")
-        Diag.log(.session, "focus on \(device.localizedName): nearest \(device.minimumFocusDistance) mm, "
+        let nearest = device.minimumFocusDistance >= 0 ? "\(device.minimumFocusDistance) mm" : "fixed"
+        Diag.log(.session, "focus on \(device.localizedName): nearest \(nearest), "
                  + "manual focus \(c.manualFocus ? "yes" : "no")")
         return c
     }
@@ -924,6 +933,7 @@ final class CameraController: NSObject {
     // MARK: - Lens & zoom
 
     func select(lens: Lens) {
+        closeFocusAvoidedZoom = nil
         guard lens != currentLens else {
             // Tapping the chosen chip while pinched (1.5×) goes back to its own zoom (1×),
             // like the Camera app.
@@ -988,7 +998,8 @@ final class CameraController: NSObject {
             pendingRelativeZoom = z
             return
         }
-        let target = glass[LensZoom.lensIndex(for: z, lensZooms: zooms, current: currentIndex)]
+        let maxSwitch = closeFocusAvoidedZoom.map { $0 - 0.001 }
+        let target = glass[LensZoom.lensIndex(for: z, lensZooms: zooms, current: currentIndex, maxSwitchZoom: maxSwitch)]
         let factor = z / target.relativeZoom * target.zoom
         if target == current {
             setDeviceZoom(factor)
@@ -1367,14 +1378,16 @@ final class CameraController: NSObject {
               let main = lenses.first(where: {
                   $0.position == tele.position && $0.device.deviceType == .builtInWideAngleCamera && $0.zoom == 1
               }) else { return }
-        let zoom = relativeZoom
+        let zoom = min(relativeZoom, 15 * main.relativeZoom / main.zoom)
+        let factor = zoom / main.relativeZoom * main.zoom
         tooCloseLens = nil
+        closeFocusAvoidedZoom = tele.relativeZoom
         haptic(.light)
         if focusMode != .auto { focusMode = .auto }
         aeafLocked = false
         Diag.log(.session, String(format: "too close for the %@ lens: the 1× lens cropped to %.1f×",
                                   LensZoom.label(tele.relativeZoom), zoom))
-        reconfigure(settings, lens: main, zoom: zoom / main.relativeZoom * main.zoom)
+        reconfigure(settings, lens: main, zoom: factor)
     }
 
     // MARK: - Heat

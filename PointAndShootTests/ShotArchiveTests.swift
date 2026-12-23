@@ -203,5 +203,17 @@ final class ShotArchiveTests: XCTestCase {
         r.skipped = 1
         r.notRAW = 2
         XCTAssertEqual(r.summary, "3 photos imported · 1 already in the library · 2 not RAW")
+
+        var oneAccess = ShotArchive.ImportResult()
+        oneAccess.needAccess = 1
+        oneAccess.failed = 1
+        XCTAssertEqual(oneAccess.summary,
+                       "0 photos imported · 1 needs Photos access (Settings → Point & Shoot → Photos) · 1 couldn't be read")
+
+        var manyAccess = ShotArchive.ImportResult()
+        manyAccess.imported = 1
+        manyAccess.needAccess = 2
+        XCTAssertEqual(manyAccess.summary,
+                       "1 photo imported · 2 need Photos access (Settings → Point & Shoot → Photos)")
     }
 }

@@ -32,14 +32,19 @@ enum LensZoom {
     /// own numbers (`lensZooms`, ascending) and the one in use: the longest lens at or below
     /// `zoom`. Going up waits until 3% past a lens's number, so a pinch resting right at 2×
     /// doesn't flip between the 1× crop and the telephoto; going down switches as soon as the
-    /// lens in use can't zoom out that far.
-    static func lensIndex(for zoom: CGFloat, lensZooms: [CGFloat], current: Int) -> Int {
+    /// lens in use can't zoom out that far. `maxSwitchZoom`, when set (after switching off a
+    /// telephoto that couldn't focus close), keeps pinches from jumping back up to lenses
+    /// above that zoom.
+    static func lensIndex(for zoom: CGFloat, lensZooms: [CGFloat], current: Int,
+                          maxSwitchZoom: CGFloat? = nil) -> Int {
         guard !lensZooms.isEmpty else { return 0 }
         let current = min(max(current, 0), lensZooms.count - 1)
         if zoom < lensZooms[current] - 0.001 {
             return lensZooms.lastIndex { $0 <= zoom + 0.001 } ?? 0
         }
-        let up = lensZooms.lastIndex { $0 * 1.03 <= zoom } ?? current
+        let up = lensZooms.lastIndex { z in
+            z * 1.03 <= zoom && (maxSwitchZoom.map { z <= $0 } ?? true)
+        } ?? current
         return max(up, current)
     }
 
