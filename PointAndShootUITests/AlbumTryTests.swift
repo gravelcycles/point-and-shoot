@@ -88,6 +88,31 @@ final class AlbumTryTests: XCTestCase {
         XCTAssertTrue(chip.isSelected, "the new try isn't the edit showing")
         XCTAssertTrue(waitForCount(tiles, 1))
 
+        // Tap the tile in Try mode to open full screen and verify zoom works (double-tap & pinch).
+        tiles.element(boundBy: 0).tap()
+        let photo = element("album.photo")
+        XCTAssertTrue(photo.waitForExistence(timeout: 4), "full-screen try photo didn't appear")
+        let probe = element("album.zoomProbe")
+        XCTAssertTrue(probe.waitForExistence(timeout: 3), "zoom probe didn't appear")
+        XCTAssertTrue(probe.label.contains("zoomed=0"), "expected 1x initially, got: \(probe.label)")
+
+        photo.doubleTap()
+        let zoomedDeadline = Date().addingTimeInterval(3)
+        while Date() < zoomedDeadline && !probe.label.contains("zoomed=1") {
+            Thread.sleep(forTimeInterval: 0.15)
+        }
+        XCTAssertTrue(probe.label.contains("zoomed=1"), "double-tap didn't zoom in Try mode: \(probe.label)")
+
+        // Double-tap again to zoom back to 1x, then return to grid.
+        photo.doubleTap()
+        let resetDeadline = Date().addingTimeInterval(3)
+        while Date() < resetDeadline && !probe.label.contains("zoomed=0") {
+            Thread.sleep(forTimeInterval: 0.15)
+        }
+        XCTAssertTrue(probe.label.contains("zoomed=0"), "second double-tap didn't reset zoom: \(probe.label)")
+        element("album.grid").tap()
+        XCTAssertTrue(waitForCount(tiles, 1))
+
         element("album.compare").tap()
         XCTAssertTrue(element("compare.done").waitForExistence(timeout: 4), "Compare didn't open")
         XCTAssertGreaterThanOrEqual(elements("compare.side").count, 2, "Compare should show two edits")

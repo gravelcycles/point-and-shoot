@@ -9,6 +9,7 @@ import UniformTypeIdentifiers
 enum ShotRenderer {
     static let previewSide: CGFloat = 2048
     static let thumbSide: CGFloat = 360
+    static let detailSide: CGFloat = 4096
 
     /// The original, opened for rendering at most `maxSide` pixels on the long side
     /// (nil = full resolution).
@@ -119,6 +120,18 @@ enum ShotRenderer {
         return EditPipeline.apply(recipe, to: source.image, developedFromRAW: source.fromRAW, appleTone: appleTone,
                                   people: people, appleToneOff: source.appleToneOff,
                                   maskAssets: maskAssets, maskCacheID: shot.id.uuidString)
+    }
+
+    /// Renders a sharp high-resolution `UIImage` (up to `detailSide`, 4096 px) for pinch-to-zoom
+    /// inspection in both the main viewer and album tries. Settles RAW defaults when needed.
+    static func renderZoomDetail(_ shot: Shot, in dir: URL, recipe: EditRecipe,
+                                 maxSide: CGFloat = detailSide) -> UIImage? {
+        let settled = (recipe.rawInitialized || !shot.isRAW) ? recipe : prepare(recipe, shot: shot, in: dir)
+        guard let image = render(shot, in: dir, recipe: settled, maxSide: maxSide),
+              let cg = EditPipeline.context.createCGImage(image, from: image.extent, format: .RGBA8,
+                                                          colorSpace: EditPipeline.displayColorSpace)
+        else { return nil }
+        return UIImage(cgImage: cg)
     }
 
     /// Settles the RAW develop a fresh shot starts from, as the editor would: the camera's

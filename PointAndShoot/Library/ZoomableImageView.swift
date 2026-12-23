@@ -13,6 +13,8 @@ struct ZoomableImageView: UIViewRepresentable {
     var pixelSize: CGSize
     /// False while the page is off screen: snap back to fit (like Photos).
     var isCurrent = true
+    /// Accessibility identifier when current (offscreen pages get `".offscreen"` appended).
+    var accessibilityID = "viewer.photo"
     var onTap: () -> Void = {}
     /// Zoom scale (1 = fit) as it changes, including while pinching from 1×.
     var onZoom: (CGFloat) -> Void = { _ in }
@@ -29,7 +31,7 @@ struct ZoomableImageView: UIViewRepresentable {
         let view = ZoomingScrollView()
         view.coordinator = context.coordinator
         context.coordinator.view = view
-        view.accessibilityIdentifier = "viewer.photo"
+        view.accessibilityIdentifier = accessibilityID
         return view
     }
 
@@ -40,9 +42,9 @@ struct ZoomableImageView: UIViewRepresentable {
         c.onTouches = onTouches
         view.pixelSize = pixelSize
         view.setImage(image)
-        // Only the page on screen answers to "viewer.photo" (UI tests pinch it); the
+        // Only the page on screen answers to `accessibilityID` (UI tests pinch it); the
         // pager's other pages are off screen.
-        let aid = isCurrent ? "viewer.photo" : "viewer.photo.offscreen"
+        let aid = isCurrent ? accessibilityID : "\(accessibilityID).offscreen"
         if view.accessibilityIdentifier != aid { view.accessibilityIdentifier = aid }
         if !isCurrent { view.resetZoom(animated: false) }
         if isCurrent { cropHandle?.view = view }
