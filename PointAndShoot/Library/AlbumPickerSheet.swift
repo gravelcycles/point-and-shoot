@@ -3,7 +3,7 @@ import UIKit
 
 /// Picks an existing Photos album or creates a new one for saving rendered exports, with a
 /// quick HEIF/JPEG toggle prefilled from Preferences. Reused across Viewer, Grid, Versions
-/// Compare, and Batch Try-Grade.
+/// Compare, and albums. Recent albums come first.
 struct AlbumPickerSheet: View {
     let count: Int
     @State private var format: ShotExportFormat
@@ -12,6 +12,8 @@ struct AlbumPickerSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var newName = ""
     @State private var albums: [PhotoLibrary.AlbumInfo] = []
+    /// Albums last saved to from here, then those with your newest photos.
+    @State private var recent: [PhotoLibrary.AlbumInfo] = []
     @State private var loading = true
     @State private var accessDenied = false
     @State private var loadError: String?
@@ -40,6 +42,12 @@ struct AlbumPickerSheet: View {
                     Text(count == 1 ? "Save 1 photo as" : "Save \(count) photos as")
                 }
 
+                if !recent.isEmpty {
+                    Section("Recent") {
+                        ForEach(recent) { albumRow($0, id: "albumPicker.recent") }
+                    }
+                }
+
                 Section("New Album") {
                     HStack(spacing: 12) {
                         TextField("Album name", text: $newName)
@@ -57,7 +65,7 @@ struct AlbumPickerSheet: View {
                     }
                 }
 
-                Section("Your Albums") {
+                Section(recent.isEmpty ? "Your Albums" : "All Albums") {
                     if loading {
                         HStack {
                             Spacer()
@@ -89,30 +97,7 @@ struct AlbumPickerSheet: View {
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     } else {
-                        ForEach(albums) { album in
-                            Button {
-                                Haptics.impact(.light)
-                                dismiss()
-                                onSave(.existing(id: album.id, title: album.title), format)
-                            } label: {
-                                HStack {
-                                    Image(systemName: "rectangle.stack")
-                                        .foregroundStyle(Color.tan)
-                                        .frame(width: 24)
-                                    Text(album.title)
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(1)
-                                    Spacer()
-                                    Text("\(album.count)")
-                                        .font(.footnote.monospacedDigit())
-                                        .foregroundStyle(.secondary)
-                                }
-                                .frame(minHeight: 44)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("albumPicker.album")
-                        }
+                        ForEach(albums) { albumRow($0, id: "albumPicker.album") }
                     }
                 }
             }
@@ -130,6 +115,31 @@ struct AlbumPickerSheet: View {
         .preferredColorScheme(.dark)
     }
 
+    private func albumRow(_ album: PhotoLibrary.AlbumInfo, id: String) -> some View {
+        Button {
+            Haptics.impact(.light)
+            dismiss()
+            onSave(.existing(id: album.id, title: album.title), format)
+        } label: {
+            HStack {
+                Image(systemName: "rectangle.stack")
+                    .foregroundStyle(Color.tan)
+                    .frame(width: 24)
+                Text(album.title)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Spacer()
+                Text("\(album.count)")
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(id)
+    }
+
     private func createAndSave() {
         let name = trimmedNewName
         guard !name.isEmpty else { return }
@@ -144,6 +154,7 @@ struct AlbumPickerSheet: View {
         loadError = nil
         do {
             albums = try await PhotoLibrary.userAlbums()
+            recent = PhotoLibrary.recentAlbums(albums, savedTo: PhotoLibrary.recentAlbumIDs)
         } catch PhotoLibraryError.notAuthorized {
             accessDenied = true
         } catch {

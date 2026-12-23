@@ -219,7 +219,8 @@ clean `.dng` files. Nothing reaches your camera roll until you tap Export, or tu
   - **♡ Favorite** (top bar) puts the photo in the **Favorites** album, and keeps it.
   - **Keep** (bookmark) saves a photo from the 30-day clean-up. **Trash** asks first, then
     offers Undo. **Photos Album** (beside Export) saves directly to a new or existing Photos
-    album with an inline HEIF/JPEG toggle. **Export** (tan) saves the finished photo to Photos
+    album with an inline HEIF/JPEG toggle; **Recent** at the top lists the albums you last
+    saved to from Point & Shoot, then the albums holding your newest photos. **Export** (tan) saves the finished photo to Photos
     (hold it for **Save as JPEG** or **Save to Photos Album…**); **Share** sends it anywhere;
     **⋯** has Copy/Paste Grade, Reset Crop, and Archive RAW.
   - **Grid** (bottom left): the whole library by day, newest at the bottom right, as its

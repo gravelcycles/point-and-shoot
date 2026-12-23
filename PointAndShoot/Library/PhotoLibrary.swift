@@ -156,6 +156,30 @@ enum PhotoLibrary {
         let id: String
         let title: String
         let count: Int
+        /// When its newest photo was taken (nil: empty album).
+        var newest: Date? = nil
+    }
+
+    /// Photos albums this app saved to, most recent first (local identifiers).
+    private static let recentAlbumsKey = "photos.recentAlbums"
+
+    static var recentAlbumIDs: [String] {
+        UserDefaults.standard.stringArray(forKey: recentAlbumsKey) ?? []
+    }
+
+    static func noteAlbumUsed(_ id: String) {
+        let ids = [id] + recentAlbumIDs.filter { $0 != id }
+        UserDefaults.standard.set(Array(ids.prefix(10)), forKey: recentAlbumsKey)
+    }
+
+    /// The picker's Recent section: albums this app saved to last, then (Photos doesn't tell
+    /// apps which albums you used last) the albums holding your newest photos.
+    static func recentAlbums(_ albums: [AlbumInfo], savedTo: [String], limit: Int = 5) -> [AlbumInfo] {
+        let byID = Dictionary(albums.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var picked = savedTo.compactMap { byID[$0] }
+        let newestFirst = albums.filter { $0.newest != nil }.sorted { $0.newest! > $1.newest! }
+        for album in newestFirst where !picked.contains(album) { picked.append(album) }
+        return Array(picked.prefix(limit))
     }
 
     /// Where an album export saves: an existing Photos album, or a new one to create.
@@ -184,7 +208,11 @@ enum PhotoLibrary {
                 guard let title = collection.localizedTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
                       !title.isEmpty else { return }
                 let count = PHAsset.fetchAssets(in: collection, options: nil).count
-                albums.append(AlbumInfo(id: collection.localIdentifier, title: title, count: count))
+                let newestOnly = PHFetchOptions()
+                newestOnly.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+                newestOnly.fetchLimit = 1
+                let newest = PHAsset.fetchAssets(in: collection, options: newestOnly).firstObject?.creationDate
+                albums.append(AlbumInfo(id: collection.localIdentifier, title: title, count: count, newest: newest))
             }
             return albums.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
         }.value
@@ -198,6 +226,7 @@ enum PhotoLibrary {
             guard let collection = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [id], options: nil).firstObject else {
                 throw PhotoLibraryError.albumNotFound
             }
+            noteAlbumUsed(id)
             return collection
         case .create(let rawTitle):
             let title = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -212,7 +241,10 @@ enum PhotoLibrary {
                     stop.pointee = true
                 }
             }
-            if let match { return match }
+            if let match {
+                noteAlbumUsed(match.localIdentifier)
+                return match
+            }
 
             let box = IDBox()
             try await PHPhotoLibrary.shared().performChanges {
@@ -224,6 +256,7 @@ enum PhotoLibrary {
                 throw PhotoLibraryError.albumNotFound
             }
             Diag.log(.save, "created Photos album \"\(title)\"")
+            noteAlbumUsed(id)
             return created
         }
     }
