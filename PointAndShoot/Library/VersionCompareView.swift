@@ -430,7 +430,7 @@ struct VersionCompareView: View {
                 Button {
                     albumExport = AlbumExportBox(entries: [current])
                 } label: {
-                    dockLabel("Album", icon: "rectangle.stack.badge.plus")
+                    dockLabel("Photos Album", icon: "photo.on.rectangle.angled")
                 }
                 .buttonStyle(.plain)
                 .disabled(working)
@@ -443,7 +443,7 @@ struct VersionCompareView: View {
                 .contextMenu {
                     Button { export([current]) } label: { Label("Save to Photos", systemImage: "square.and.arrow.down") }
                     Button { export([current], format: .jpeg) } label: { Label("Save as JPEG", systemImage: "doc.richtext") }
-                    Button { albumExport = AlbumExportBox(entries: [current]) } label: { Label("Save to Album…", systemImage: "rectangle.stack.badge.plus") }
+                    Button { albumExport = AlbumExportBox(entries: [current]) } label: { Label("Save to Photos Album…", systemImage: "photo.on.rectangle.angled") }
                 }
                 .disabled(working)
                 .accessibilityIdentifier("versions.export")
@@ -485,7 +485,7 @@ struct VersionCompareView: View {
         let canDelete = selectedEntries.contains { !$0.isMain }
         return HStack(spacing: 0) {
             Button { albumExport = AlbumExportBox(entries: selectedEntries) } label: {
-                dockLabel("Album", icon: "rectangle.stack.badge.plus")
+                dockLabel("Photos Album", icon: "photo.on.rectangle.angled")
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("versions.batchAlbum")
@@ -497,7 +497,7 @@ struct VersionCompareView: View {
             .contextMenu {
                 Button { export(selectedEntries) } label: { Label("Save to Photos", systemImage: "square.and.arrow.down") }
                 Button { export(selectedEntries, format: .jpeg) } label: { Label("Save as JPEG", systemImage: "doc.richtext") }
-                Button { albumExport = AlbumExportBox(entries: selectedEntries) } label: { Label("Save to Album…", systemImage: "rectangle.stack.badge.plus") }
+                Button { albumExport = AlbumExportBox(entries: selectedEntries) } label: { Label("Save to Photos Album…", systemImage: "photo.on.rectangle.angled") }
             }
             .accessibilityIdentifier("versions.batchExport")
 
@@ -555,7 +555,7 @@ struct VersionCompareView: View {
         Divider()
         Button { export([entry]) } label: { Label("Save to Photos", systemImage: "square.and.arrow.down") }
         Button { export([entry], format: .jpeg) } label: { Label("Save as JPEG", systemImage: "doc.richtext") }
-        Button { albumExport = AlbumExportBox(entries: [entry]) } label: { Label("Save to Album…", systemImage: "rectangle.stack.badge.plus") }
+        Button { albumExport = AlbumExportBox(entries: [entry]) } label: { Label("Save to Photos Album…", systemImage: "photo.on.rectangle.angled") }
         Button { shareEntries([entry]) } label: { Label("Share…", systemImage: "square.and.arrow.up") }
         Button {
             EditClipboard.recipe = entry.recipe
@@ -804,7 +804,7 @@ private struct VersionCard<MenuContent: View>: View {
                         if let onMakeMain {
                             cardIcon("star", tint: .tan, label: "Make \(entry.name) Main", action: onMakeMain)
                         }
-                        cardIcon("rectangle.stack.badge.plus", label: "Save \(entry.name) to album", action: onAlbum)
+                        cardIcon("photo.on.rectangle.angled", label: "Save \(entry.name) to a Photos album", action: onAlbum)
                         if let onDelete {
                             cardIcon("trash", tint: Color.red.opacity(0.9), label: "Delete \(entry.name)", action: onDelete)
                         } else {

@@ -11,13 +11,17 @@ struct EditVersion: Codable, Identifiable, Equatable, Sendable {
     var created: Date
     /// Bumped whenever this version's recipe is edited, so cached preview images refresh.
     var revision: Int
+    /// Set when this version is a photo's edit in an album's try (`AlbumTry.id`).
+    var tryID: UUID?
 
-    init(id: UUID = UUID(), name: String, recipe: EditRecipe, created: Date = Date(), revision: Int = 0) {
+    init(id: UUID = UUID(), name: String, recipe: EditRecipe, created: Date = Date(), revision: Int = 0,
+         tryID: UUID? = nil) {
         self.id = id
         self.name = name
         self.recipe = recipe
         self.created = created
         self.revision = revision
+        self.tryID = tryID
     }
 
     /// Picks a clean default name for a new version: the look's name if one is active
@@ -69,7 +73,9 @@ struct EditVersion: Codable, Identifiable, Equatable, Sendable {
                 created = Date()
             }
             let revision = (dict["revision"] as? Int) ?? 0
-            out.append(EditVersion(id: id, name: name, recipe: recipe, created: created, revision: revision))
+            let tryID = (dict["tryID"] as? String).flatMap(UUID.init(uuidString:))
+            out.append(EditVersion(id: id, name: name, recipe: recipe, created: created, revision: revision,
+                                   tryID: tryID))
         }
         return out
     }

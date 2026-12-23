@@ -722,6 +722,15 @@ struct PhotoViewer: View {
                     infoLine(shot).frame(maxWidth: 440)
                     Spacer(minLength: 0)
                 }
+                circleButton(shot?.favorite == true ? "heart.fill" : "heart", id: "viewer.favorite",
+                             tint: shot?.favorite == true ? .tan : .white) {
+                    guard let shot else { return }
+                    Haptics.impact(.light)
+                    store.setFavorite(!shot.favorite, for: [shot.id])
+                    show(Banner(text: shot.favorite ? "Removed from Favorites" : "Added to Favorites — and kept"))
+                }
+                .disabled(shot == nil)
+                .accessibilityLabel(shot?.favorite == true ? "Unfavorite" : "Favorite")
                 moreMenu(shot)
                 circleButton(shot?.keep == true ? "bookmark.fill" : "bookmark", id: "viewer.keep",
                              tint: shot?.keep == true ? .tan : .white) {
@@ -861,7 +870,7 @@ struct PhotoViewer: View {
             Haptics.selectionChanged()
             showAlbumPicker = true
         } label: {
-            Image(systemName: "rectangle.stack.badge.plus")
+            Image(systemName: "photo.on.rectangle.angled")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: 44, height: 44)
@@ -871,7 +880,7 @@ struct PhotoViewer: View {
         .buttonStyle(PressScaleStyle(scale: 0.94))
         .disabled(shot == nil || working)
         .accessibilityIdentifier("viewer.exportAlbum")
-        .accessibilityLabel("Save to album")
+        .accessibilityLabel("Save to a Photos album")
     }
 
     private func editButton(_ shot: Shot?) -> some View {
@@ -908,7 +917,7 @@ struct PhotoViewer: View {
         .contextMenu {
             Button { export() } label: { Label("Save to Photos", systemImage: "square.and.arrow.down") }
             Button { export(format: .jpeg) } label: { Label("Save as JPEG", systemImage: "doc.richtext") }
-            Button { showAlbumPicker = true } label: { Label("Save to Album…", systemImage: "rectangle.stack.badge.plus") }
+            Button { showAlbumPicker = true } label: { Label("Save to Photos Album…", systemImage: "photo.on.rectangle.angled") }
         }
         .disabled(shot == nil || working)
         .accessibilityIdentifier("viewer.export")

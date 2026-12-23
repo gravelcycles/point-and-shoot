@@ -116,7 +116,7 @@ struct AlbumPickerSheet: View {
                     }
                 }
             }
-            .navigationTitle("Save to Album")
+            .navigationTitle("Save to Photos Album")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

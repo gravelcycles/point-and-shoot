@@ -88,13 +88,16 @@ struct RollGrid: View, Equatable {
     @State private var confirmArchive = false
     @State private var confirmTrash = false
     @State private var showLookPicker = false
+    /// Save to Photos: a Photos album picked for an export.
     @State private var showAlbumPicker = false
-    @State private var batchTrySession: BatchTryLaunch?
+    /// Album: adding the selection to an album in the app.
+    @State private var showAddToAlbum = false
+    @State private var showAlbums = false
+    /// The album opened from Add to Album (or the Albums list).
+    @State private var openAlbum: AlbumLaunch?
 
-    private struct BatchTryLaunch: Identifiable {
-        let id = UUID()
-        let shots: [Shot]
-        let source: BatchGradeDraft.Source
+    struct AlbumLaunch: Identifiable {
+        let id: UUID
     }
     /// The long press or sweep selecting a run of photos right now.
     @State private var sweep: GridSweep?
@@ -210,8 +213,19 @@ struct RollGrid: View, Equatable {
                     }
                     .presentationDetents([.medium, .large])
                 }
-                Color.clear.fullScreenCover(item: $batchTrySession) { launch in
-                    BatchTryGradeView(shots: launch.shots, source: launch.source, store: store, camera: camera)
+                Color.clear.sheet(isPresented: $showAddToAlbum) {
+                    AddToAlbumSheet(store: store, count: selected.count) { albumID in
+                        addSelected(to: albumID)
+                    }
+                    .presentationDetents([.medium, .large])
+                }
+                Color.clear.fullScreenCover(isPresented: $showAlbums) {
+                    AlbumsView(store: store, camera: camera)
+                }
+                Color.clear.fullScreenCover(item: $openAlbum) { launch in
+                    NavigationStack {
+                        AlbumView(albumID: launch.id, store: store, camera: camera, closesWithDone: true)
+                    }
                 }
             }
             .confirmationDialog(selected.count == 1 ? "Archive 1 RAW Photo" : "Archive \(selected.count) RAW Photos",
@@ -246,10 +260,16 @@ struct RollGrid: View, Equatable {
                 Button("Cancel") { withAnimation(.snappy(duration: 0.2)) { selecting = false }; selected = [] }
                     .accessibilityIdentifier("grid.cancel")
             } else {
-                Button { showTrash = true } label: {
-                    Label("Trash", systemImage: "trash")
+                HStack(spacing: 14) {
+                    Button { showTrash = true } label: {
+                        Label("Trash", systemImage: "trash")
+                    }
+                    .accessibilityIdentifier("grid.trash")
+                    Button { showAlbums = true } label: {
+                        Label("Albums", systemImage: "rectangle.stack")
+                    }
+                    .accessibilityIdentifier("grid.albums")
                 }
-                .accessibilityIdentifier("grid.trash")
             }
         }
         ToolbarItem(placement: .topBarTrailing) {
@@ -279,26 +299,15 @@ struct RollGrid: View, Equatable {
     private var selectionBar: some View {
         let disabled = selected.isEmpty || working
         return HStack(spacing: 0) {
-            Button {
-                let shots = selectedShots
-                guard !shots.isEmpty else { return }
-                Haptics.selectionChanged()
-                let initial: BatchGradeDraft.Source = EditClipboard.recipe.map { .copiedGrade($0) } ?? .current
-                batchTrySession = BatchTryLaunch(shots: shots, source: initial)
-            } label: {
-                dockLabel("Try", icon: "wand.and.stars", tint: .tan)
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("grid.tryGrade")
-
+            // Into an album in the app, where tries put a grade on all of them as a second edit.
             Button {
                 Haptics.selectionChanged()
-                showAlbumPicker = true
+                showAddToAlbum = true
             } label: {
-                dockLabel("Album", icon: "rectangle.stack.badge.plus")
+                dockLabel("Album", icon: "rectangle.stack.badge.plus", tint: .tan)
             }
             .buttonStyle(.plain)
-            .accessibilityIdentifier("grid.exportAlbum")
+            .accessibilityIdentifier("grid.addToAlbum")
 
             Button { export() } label: {
                 dockLabel("Export", icon: "square.and.arrow.down")
@@ -307,7 +316,8 @@ struct RollGrid: View, Equatable {
             .contextMenu {
                 Button { export() } label: { Label("Save to Photos", systemImage: "square.and.arrow.down") }
                 Button { export(format: .jpeg) } label: { Label("Save as JPEG", systemImage: "doc.richtext") }
-                Button { showAlbumPicker = true } label: { Label("Save to Album…", systemImage: "rectangle.stack.badge.plus") }
+                Button { showAlbumPicker = true } label: { Label("Save to Photos Album…", systemImage: "photo.on.rectangle.angled") }
+                    .accessibilityIdentifier("grid.exportAlbum")
             }
             .accessibilityIdentifier("grid.export")
 
@@ -321,6 +331,9 @@ struct RollGrid: View, Equatable {
                 Button { export(format: .jpeg) } label: { Label("Export as JPEG", systemImage: "doc.richtext") }
                     .accessibilityIdentifier("grid.exportJPEG")
                 Divider()
+                Button { store.setFavorite(true, for: Array(selected)) } label: { Label("Favorite", systemImage: "heart") }
+                    .accessibilityIdentifier("grid.favorite")
+                Button { store.setFavorite(false, for: Array(selected)) } label: { Label("Unfavorite", systemImage: "heart.slash") }
                 Button { store.setKeep(true, for: Array(selected)) } label: { Label("Keep", systemImage: "bookmark") }
                 Button { store.setKeep(false, for: Array(selected)) } label: { Label("Don't Keep", systemImage: "bookmark.slash") }
                 Divider()
@@ -379,6 +392,19 @@ struct RollGrid: View, Equatable {
         .foregroundStyle(tint)
         .frame(maxWidth: .infinity, minHeight: 48)
         .contentShape(Rectangle())
+    }
+
+    /// Adds the selection to an album and opens it, ready for a try.
+    private func addSelected(to albumID: UUID) {
+        let ids = selectedShots.map(\.id)
+        guard !ids.isEmpty else { return }
+        store.addToAlbum(albumID, ids: ids)
+        showAddToAlbum = false
+        withAnimation(.snappy(duration: 0.2)) { selecting = false }
+        selected = []
+        Haptics.success()
+        // After the sheet has gone (one presentation at a time).
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { openAlbum = AlbumLaunch(id: albumID) }
     }
 
     private func applyLook(_ look: Look) {
@@ -595,6 +621,7 @@ private struct GridCell: View, Equatable {
         lhs.shot.id == rhs.shot.id
             && lhs.shot.revision == rhs.shot.revision
             && lhs.shot.keep == rhs.shot.keep
+            && lhs.shot.favorite == rhs.shot.favorite
             && lhs.selecting == rhs.selecting
             && lhs.isSelected == rhs.isSelected
             && lhs.isDeveloping == rhs.isDeveloping
@@ -616,8 +643,10 @@ private struct GridCell: View, Equatable {
                 }
             }
             .overlay(alignment: .topTrailing) {
-                if shot.keep && !selecting {
-                    Image(systemName: "bookmark.fill").font(.system(size: 10)).foregroundStyle(Color.tan)
+                // A favorite is always kept, so the heart stands for both.
+                if (shot.favorite || shot.keep) && !selecting {
+                    Image(systemName: shot.favorite ? "heart.fill" : "bookmark.fill")
+                        .font(.system(size: 10)).foregroundStyle(Color.tan)
                         .padding(4).shadow(radius: 2)
                 }
             }
