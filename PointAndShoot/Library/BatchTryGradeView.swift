@@ -397,11 +397,7 @@ struct BatchTryGradeView: View {
                 }
 
                 if let copied = EditClipboard.recipe {
-                    let isCopied: Bool = {
-                        if case .copiedGrade = draft.source { return true }
-                        return false
-                    }()
-                    gradeChip(title: "Copied", icon: "doc.on.clipboard", active: isCopied,
+                    gradeChip(title: "Copied", icon: "doc.on.clipboard", active: draft.source.isCopiedGrade,
                               id: "batchTry.source.copied") {
                         draft.applyCopiedGradeToAll(copied, mainRecipes: currentMainRecipes())
                         Haptics.selectionChanged()
@@ -409,11 +405,7 @@ struct BatchTryGradeView: View {
                 }
 
                 ForEach(Look.all) { look in
-                    let isActive: Bool = {
-                        if case .look(let active) = draft.source { return active.id == look.id }
-                        return false
-                    }()
-                    gradeChip(title: look.name, active: isActive, id: "batchTry.look.\(look.id)") {
+                    gradeChip(title: look.name, active: draft.source.isLook(look.id), id: "batchTry.look.\(look.id)") {
                         draft.applyLookToAll(look, mainRecipes: currentMainRecipes())
                         Haptics.selectionChanged()
                     }

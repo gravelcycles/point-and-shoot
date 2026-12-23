@@ -35,6 +35,16 @@ struct BatchGradeDraft: Equatable {
             }
         }
 
+        var isCopiedGrade: Bool {
+            if case .copiedGrade = self { return true }
+            return false
+        }
+
+        func isLook(_ id: String) -> Bool {
+            if case .look(let active) = self { return active.id == id }
+            return false
+        }
+
         func apply(to mainRecipe: EditRecipe) -> EditRecipe {
             switch self {
             case .current:

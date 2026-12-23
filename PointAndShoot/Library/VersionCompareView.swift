@@ -806,7 +806,7 @@ private struct VersionCard<MenuContent: View>: View {
                         }
                         cardIcon("rectangle.stack.badge.plus", label: "Save \(entry.name) to album", action: onAlbum)
                         if let onDelete {
-                            cardIcon("trash", tint: .red.opacity(0.9), label: "Delete \(entry.name)", action: onDelete)
+                            cardIcon("trash", tint: Color.red.opacity(0.9), label: "Delete \(entry.name)", action: onDelete)
                         } else {
                             cardIcon("square.and.arrow.down", tint: .tan, label: "Save \(entry.name) to Photos", action: onExport)
                         }
@@ -824,7 +824,7 @@ private struct VersionCard<MenuContent: View>: View {
         .accessibilityIdentifier("versions.card.\(entry.id)")
     }
 
-    private func cardIcon(_ icon: String, tint: Color = .white.opacity(0.9), label: String,
+    private func cardIcon(_ icon: String, tint: Color = Color.white.opacity(0.9), label: String,
                           action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)

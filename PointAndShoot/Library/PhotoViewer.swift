@@ -802,7 +802,7 @@ struct PhotoViewer: View {
             }
             .foregroundStyle(extra > 0 ? Color.tan : .white)
             .padding(.horizontal, extra > 0 ? 11 : 0)
-            .frame(minWidth: 44, height: 44)
+            .frame(minWidth: 44, minHeight: 44, maxHeight: 44)
             .background(.ultraThinMaterial, in: Capsule())
             .contentShape(Capsule())
         }
