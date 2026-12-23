@@ -158,6 +158,32 @@ enum DNGPatcher {
         throw Failure.noRawImage
     }
 
+    /// Where the main image's pixels sit (its tiles or strips, in order): the largest
+    /// full-resolution IFD (NewSubfileType 0), Bayer or linear (ProRAW). Metadata never moves
+    /// into these ranges, so they identify the photo however its tags were rewritten.
+    static func mainImageRanges(in data: Data) -> [Range<Int>]? {
+        guard let r = try? reader(data) else { return nil }
+        var best: (area: Int, ranges: [Range<Int>])?
+        for entries in allIFDs(r) {
+            var map: [UInt16: Entry] = [:]
+            for e in entries { map[e.tag] = e }
+            guard (map[254].flatMap { r.uint($0) } ?? 0) == 0,
+                  let w = map[256].flatMap({ r.uint($0) }), let h = map[257].flatMap({ r.uint($0) }),
+                  let offsets = map[324] ?? map[273], let counts = map[325] ?? map[279],
+                  offsets.count == counts.count, offsets.count > 0, w * h > (best?.area ?? 0) else { continue }
+            var ranges: [Range<Int>] = []
+            for k in 0..<Int(offsets.count) {
+                guard let o = r.uint(offsets, k), let c = r.uint(counts, k), c > 0, o + c <= data.count else {
+                    ranges = []
+                    break
+                }
+                ranges.append(o..<(o + c))
+            }
+            if !ranges.isEmpty { best = (w * h, ranges) }
+        }
+        return best?.ranges
+    }
+
     /// The largest power-of-two scale (≤ `limit`) the DNG's levels can take: the white level
     /// must stay under 65,536 and the levels must be stored as integers we can rewrite.
     static func usableScale(in data: Data, white: Double, limit: Int = 4) -> Int {

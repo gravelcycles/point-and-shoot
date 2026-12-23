@@ -60,12 +60,12 @@ final class SharedImportTests: XCTestCase {
         try bytes.write(to: inbox.appendingPathComponent("AAAAAAAA-IMG_1.dng"))
         let first = await SharedImport.importInbox(store: store, folder: inbox)
         XCTAssertEqual(first.imported, 1)
-        XCTAssertNotNil(store.duplicate(of: bytes))
-        XCTAssertNil(store.duplicate(of: other))
+        XCTAssertNotNil(store.duplicate(of: bytes, captured: nil))
+        XCTAssertNil(store.duplicate(of: other, captured: nil))
         // Same size, one byte different: not the same file.
         var changed = bytes
         changed[changed.count / 2] ^= 0xFF
-        XCTAssertNil(store.duplicate(of: changed))
+        XCTAssertNil(store.duplicate(of: changed, captured: nil))
 
         // The same file again, and a different one taken at the same moment.
         try bytes.write(to: inbox.appendingPathComponent("BBBBBBBB-IMG_1.dng"))
@@ -83,6 +83,32 @@ final class SharedImportTests: XCTestCase {
         XCTAssertEqual(added, 0)
         XCTAssertEqual(store.shots.count, 2)
         XCTAssertFalse(FileManager.default.fileExists(atPath: held.file.path))
+    }
+
+    func testTheSameRAWWithRewrittenMetadataIsADuplicateAndOtherPixelsAreNot() async throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("dupes-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: base) }
+        let store = ShotStore(root: base)
+        await store.load()
+        let dng = TestDNG.make(width: 64, height: 48, bayer: true)
+        let taken = Date(timeIntervalSince1970: 1_800_000_000)
+        try await store.add(original: dng, fileExtension: "dng", kind: .imported, capturePreview: nil,
+                            recipe: EditRecipe(), captured: taken)
+
+        // A tag added (the file grows; its directory moves), pixels untouched.
+        let retagged = try DNGPatcher.withBaselineExposure(adding: 1, to: dng)
+        XCTAssertNotEqual(retagged.count, dng.count)
+        XCTAssertEqual(PixelFingerprint(retagged), PixelFingerprint(dng))
+        XCTAssertNotNil(store.duplicate(of: retagged, captured: taken.addingTimeInterval(1)))
+        // Found by time only: with no date and a different size it isn't looked at.
+        XCTAssertNil(store.duplicate(of: retagged, captured: nil))
+
+        // Same layout, different pixels: another photo.
+        let samples = (0..<(64 * 48)).map { UInt16(($0 * 37) & 0x3FFF) }
+        let other = try DNGPatcher.replacingRaw(in: dng, samples: samples, width: 64, height: 48)
+        XCTAssertNotEqual(PixelFingerprint(other), PixelFingerprint(dng))
+        XCTAssertNil(store.duplicate(of: other, captured: taken))
+        XCTAssertNil(PixelFingerprint(Data("not a raw".utf8)))
     }
 
     func testLargeFilesAreComparedAtTheStartMiddleAndEnd() {

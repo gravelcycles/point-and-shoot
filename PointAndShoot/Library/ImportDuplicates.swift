@@ -1,6 +1,6 @@
 import UIKit
 
-/// A photo being imported that's already in the library (the same file), held in a temporary file until the
+/// A photo being imported that's already in the library (the same file or pixels), held in a temporary file until the
 /// "Add duplicates?" answer at the end of the import (default: don't add).
 struct HeldDuplicate: Equatable, Sendable {
     let file: URL
@@ -8,22 +8,55 @@ struct HeldDuplicate: Equatable, Sendable {
     let captured: Date
 }
 
+/// A RAW's pixels, sampled: their length and 16 KB at the start, middle and end. Two files
+/// with the same pixels match even when their metadata (location, dates, an editor's tags)
+/// was rewritten and the file grew or shrank.
+struct PixelFingerprint: Equatable {
+    let bytes: Int
+    let samples: [Data]
+
+    init?(_ data: Data, chunk: Int = 16 * 1024) {
+        guard let ranges = DNGPatcher.mainImageRanges(in: data) else { return nil }
+        bytes = ranges.reduce(0) { $0 + $1.count }
+        let n = min(chunk, bytes)
+        // Positions in the pixel stream (all tiles end to end), mapped back into the file.
+        samples = Set([0, bytes / 2 - n / 2, bytes - n].map { max(0, $0) }).sorted().map { at in
+            var out = Data()
+            var skip = at, need = n
+            for range in ranges where need > 0 {
+                if skip >= range.count { skip -= range.count; continue }
+                let take = min(need, range.count - skip)
+                let from = data.startIndex + range.lowerBound + skip
+                out.append(data[from..<(from + take)])
+                need -= take
+                skip = 0
+            }
+            return out
+        }
+    }
+}
+
 extension ShotStore {
-    /// The library photo `data` is a copy of: an original of exactly the same size whose bytes
-    /// match at the start, middle and end (64 KB each; the whole file if it's smaller), so a
-    /// check reads at most 192 KB per same-size photo. A different photo never matches:
-    /// a RAW's first bytes hold its own capture time and preview.
-    func duplicate(of data: Data) -> Shot? {
+    /// The library photo `data` is a copy of. Looked for among photos taken within 2 s of
+    /// `captured` or with an original of exactly the same size (cheap: no file is read for
+    /// the rest). A match is the same file (start, middle and end bytes), or the same pixels
+    /// under different metadata (`PixelFingerprint`). Files are memory-mapped, so a check
+    /// reads only the pages it compares.
+    func duplicate(of data: Data, captured: Date?) -> Shot? {
         let size = data.count
+        var incoming: PixelFingerprint??
         return shots.first { shot in
             let url = originalURL(for: shot)
-            guard (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) == size,
-                  let handle = try? FileHandle(forReadingFrom: url) else { return false }
-            defer { try? handle.close() }
-            return Self.sampleRanges(size: size).allSatisfy { range in
-                (try? handle.seek(toOffset: UInt64(range.lowerBound))) != nil
-                    && (try? handle.read(upToCount: range.count)) == data.subdata(in: range)
+            let sameSize = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) == size
+            let sameTime = captured.map { abs(shot.captured.timeIntervalSince($0)) < 2 } ?? false
+            guard sameSize || sameTime,
+                  let file = try? Data(contentsOf: url, options: .alwaysMapped) else { return false }
+            if sameSize, Self.sampleRanges(size: size).allSatisfy({ file.subdata(in: $0) == data.subdata(in: $0) }) {
+                return true
             }
+            if incoming == nil { incoming = .some(PixelFingerprint(data)) }
+            guard let mine = incoming ?? nil, let theirs = PixelFingerprint(file) else { return false }
+            return mine == theirs
         }
     }
 
