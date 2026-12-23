@@ -1,7 +1,8 @@
 import Foundation
 
-/// Reads a DNG's TIFF structure: Apple's semantic mattes and the orientation.
-enum DNGPatcher {
+/// Reads a DNG's TIFF structure: Apple's semantic mattes, the orientation, and where the main
+/// image's pixels sit (duplicate checks). It never writes one.
+enum DNGReader {
     enum Failure: Error, Equatable {
         case notTIFF
     }
