@@ -258,15 +258,14 @@ struct FormatPill: View {
 
 enum CameraFormat {
     static func summary(_ s: CameraSettings) -> String {
-        let format = s.rawStack ? "RAW ×\(RawStackFrames.clamp(s.rawStackFrames))"
-            : (s.shootsProRAW ? "ProRAW" : "RAW")
+        let format = s.shootsProRAW ? "ProRAW" : "RAW"
         let look = Look.named(s.activeLook)?.name
         return [format, look].compactMap { $0 }.joined(separator: " · ")
     }
 
-    /// Highlight the pill while shooting ProRAW or Stacked RAW.
+    /// Highlight the pill while shooting ProRAW.
     static func isPro(_ s: CameraSettings) -> Bool {
-        s.shootsProRAW || s.rawStack
+        s.shootsProRAW
     }
 }
 
@@ -281,10 +280,8 @@ struct CaptureFormatPanel: View {
 
     /// Initial sheet height before layout measures the exact content height.
     static func height(_ camera: CameraController) -> CGFloat {
-        let s = camera.settings
-        var h: CGFloat = 310
+        var h: CGFloat = 220
         if showsResolution(camera) { h += 96 }
-        if s.rawStack { h += s.proRAWAvailable ? 275 : 205 }
         return h
     }
 
@@ -296,30 +293,6 @@ struct CaptureFormatPanel: View {
         let uiTest = false
         #endif
         return camera.settings.shootsProRAW && (camera.supportsMaxResolution || uiTest)
-    }
-
-    static func framesHint(_ frames: Int) -> String {
-        switch RawStackFrames.clamp(frames) {
-        case ...4: "Faster · ~1 stop cleaner"
-        case ...8: "~1½ stops cleaner"
-        default: "Cleanest · ~2 stops"
-        }
-    }
-
-    static func protectChoiceLabel(_ setting: Int) -> String {
-        switch setting {
-        case HighlightProtect.auto: "Auto"
-        case ...0: "Off"
-        default: "−\(min(setting, HighlightProtect.maxStops))"
-        }
-    }
-
-    static func protectHint(_ setting: Int) -> String {
-        switch setting {
-        case HighlightProtect.auto: "Auto · 0–3 EV"
-        case ...0: "Off · metered"
-        default: "−\(min(setting, HighlightProtect.maxStops)) EV"
-        }
     }
 
     private var sheetHeight: CGFloat {
@@ -367,8 +340,6 @@ struct CaptureFormatPanel: View {
                             .accessibilityIdentifier("format.resolution")
                         }
                     }
-
-                    stackedRAWCard(s)
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 4)
@@ -383,128 +354,15 @@ struct CaptureFormatPanel: View {
         .presentationDragIndicator(.visible)
     }
 
-    private func stackedRAWCard(_ s: CameraSettings) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Toggle(isOn: Binding(
-                get: { s.rawStack },
-                set: { on in
-                    withAnimation(.snappy(duration: 0.25)) {
-                        camera.update { $0.rawStack = on }
-                    }
-                }
-            )) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Stacked RAW")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(.white)
-                    Text(s.rawStack
-                         ? "Merges Bayer RAW frames · hold still, 1×, no flash"
-                         : "Merge a burst of Bayer RAW frames for less noise")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.6))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .tint(.tan)
-            .accessibilityIdentifier("format.rawStack")
-
-            if s.rawStack {
-                Divider().overlay(Color.white.opacity(0.1))
-
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text("FRAMES")
-                            .font(.system(size: 11, weight: .semibold))
-                            .tracking(0.6)
-                            .foregroundStyle(.white.opacity(0.55))
-                        Spacer(minLength: 4)
-                        Text(Self.framesHint(s.rawStackFrames))
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.55))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                    }
-                    Picker("Frames", selection: camera.binding(\.rawStackFrames)) {
-                        ForEach(RawStackFrames.choices, id: \.self) { Text("\($0)").tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    .accessibilityIdentifier("format.rawStackFrames")
-                }
-
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text("PROTECT HIGHLIGHTS")
-                            .font(.system(size: 11, weight: .semibold))
-                            .tracking(0.6)
-                            .foregroundStyle(.white.opacity(0.55))
-                            .lineLimit(1)
-                        Spacer(minLength: 4)
-                        Text(Self.protectHint(s.rawStackProtect))
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.55))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                    }
-                    Picker("Protect highlights", selection: camera.binding(\.rawStackProtect)) {
-                        ForEach(HighlightProtect.choices, id: \.self) { choice in
-                            Text(Self.protectChoiceLabel(choice)).tag(choice)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .accessibilityIdentifier("format.rawStackProtect")
-                    Text("Shoots frames darker to save skies and windows, then lifts the merge back.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.6))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                if s.proRAWAvailable {
-                    Divider().overlay(Color.white.opacity(0.1))
-
-                    Toggle(isOn: camera.binding(\.rawStackCompare)) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Also shoot normal ProRAW")
-                                .font(.system(size: 14, weight: .medium))
-                                .foregroundStyle(.white)
-                            Text("Saves a standard ProRAW alongside the stack to compare")
-                                .font(.system(size: 12))
-                                .foregroundStyle(.white.opacity(0.6))
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    .tint(.tan)
-                    .accessibilityIdentifier("format.rawStackCompare")
-                }
-            }
-        }
-        .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color.white.opacity(0.07))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(s.rawStack ? Color.tan.opacity(0.45) : Color.white.opacity(0.08), lineWidth: 1)
-        )
-    }
-
     private func rawNote(_ s: CameraSettings) -> String {
         if let reason = s.proRAWUnavailableReason {
-            return s.rawStack ? reason : (reason + " " + RawMode.bayer.tradeoff)
-        }
-        if s.rawStack {
-            return "Used when a shot can't stack (zoomed in or flash on)."
+            return reason + " " + RawMode.bayer.tradeoff
         }
         return (s.shootsProRAW ? RawMode.proRAW : .bayer).tradeoff
     }
 
-    private func resolutionNote(_ s: CameraSettings) -> String {
-        if s.rawStack {
-            return s.stackComparesProRAW
-                ? "For the normal ProRAW shot alongside the stack (12 MP is faster)."
-                : "For ProRAW when a shot can't stack (12 MP is faster)."
-        }
-        return "ProRAW at the sensor's full 48 MP, or 12 MP (smaller files, faster)."
+    private func resolutionNote(_: CameraSettings) -> String {
+        "ProRAW at the sensor's full 48 MP, or 12 MP (smaller files, faster)."
     }
 }
 

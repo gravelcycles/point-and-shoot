@@ -72,21 +72,14 @@ struct Shot: Codable, Identifiable, Hashable {
     /// frame clipped at the sensor, and the picture's middle in stops below clipping.
     var rawClipped: Double?
     var rawStopsUnder: Double?
-    /// Bayer frames merged into this RAW (Stacked RAW, `BayerStack`); nil = one frame.
-    var stackFrames: Int?
-    /// The stacked shot this ProRAW was taken next to, to compare (Stacked RAW's "Also shoot
-    /// ProRAW to compare"); nil for every other shot. The stack may since be deleted.
-    var compareOf: UUID?
-    /// Stops a Protect-highlights stack was shot under (`HighlightProtect`); its DNG's
-    /// baseline exposure carries them back. nil = shot at the metered exposure.
+    /// Photos from the retired Stacked RAW (removed Dec 2026) only, so they develop as they
+    /// always did. Stops its frames were shot under to protect highlights; its DNG's baseline
+    /// exposure carries them back. nil = shot at the metered exposure.
     var stackUnderexposure: Double?
-    /// Stops the RAW's samples sit below a normal exposure of the scene, that the develop
-    /// takes out of Core Image's shadow bias (`EditPipeline.readDefaults`): a protected
-    /// stack's frames were shot k stops under and its baseline brings them back, but
-    /// CIRAWFilter's black offset (`shadowBias`) is in sensor units, so without this it
-    /// crushes k stops more of the shadows (blue first: darker, more saturated, warmer).
-    /// Set on stacks saved from 2026-12-10; nil = the camera's own shadow bias, so older
-    /// stacks keep the look they were made with.
+    /// Retired Stacked RAW only: stops the RAW's samples sit below a normal exposure, taken
+    /// out of Core Image's shadow bias (`EditPipeline.readDefaults`), which is in sensor
+    /// units and would otherwise crush that many more stops of the shadows. nil = the
+    /// camera's own shadow bias.
     var shadowBiasStops: Double?
     /// All lenses at once: the shots from one press share a group, each with its lens's
     /// zoom relative to the main lens (0.5, 1, 2…).
@@ -115,14 +108,9 @@ struct Shot: Codable, Identifiable, Hashable {
         let ext = fileExtension.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
         return "PS_\(f.string(from: captured))\(suffix).\(ext.isEmpty ? "dng" : ext)"
     }
-    /// The viewer's format badge: "PRORAW (COMPARE)" for a stack's comparison ProRAW,
-    /// "RAW ×8" for a stack, else "PRORAW", "RAW" or "HEIF".
-    /// A protected stack adds its stops: "RAW ×16 · −2 EV".
+    /// The viewer's format badge: "PRORAW", "RAW" or "HEIF".
     var badge: String {
-        if kind == .proRAW { return compareOf == nil ? "PRORAW" : "PRORAW (COMPARE)" }
-        let base = stackFrames.map { "RAW ×\($0)" } ?? (isRAW ? "RAW" : "HEIF")
-        if let k = stackUnderexposure, k > 0 { return base + " · " + HighlightProtect.badge(k) }
-        return base
+        kind == .proRAW ? "PRORAW" : isRAW ? "RAW" : "HEIF"
     }
     /// The scene's light from the photo's own saved exposure: EV at ISO 100,
     /// log2(N²/t) − log2(ISO/100). nil without exposure metadata.
@@ -130,7 +118,7 @@ struct Shot: Codable, Identifiable, Hashable {
         guard let t = exposureTime, let n = fNumber, let iso, t > 0, n > 0, iso > 0 else { return nil }
         return log2(n * n / t) - log2(Double(iso) / 100)
     }
-    /// The scene's light as metered: `ev100` less a protected stack's underexposure (its
+    /// The scene's light as metered: `ev100` less an old protected stack's underexposure (its
     /// EXIF holds the shorter shutter or lower ISO, which reads k stops brighter). What the
     /// film develop exposure (`filmRAWExposure`) is set from.
     var sceneEV100: Double? {
@@ -159,7 +147,7 @@ struct Shot: Codable, Identifiable, Hashable {
     private enum CodingKeys: String, CodingKey {
         case id, captured, kind, original, storedPath, keep, trashedAt, exportedAt, revision, added, restoredAt
         case pixelWidth, pixelHeight, lens, focalLength35, exposureTime, fNumber, iso, kelvin, latitude, longitude
-        case rawClipped, rawStopsUnder, stackFrames, groupID, groupZoom, compareOf, stackUnderexposure
+        case rawClipped, rawStopsUnder, groupID, groupZoom, stackUnderexposure
         case shadowBiasStops, favorite
     }
 
@@ -189,8 +177,6 @@ struct Shot: Codable, Identifiable, Hashable {
         longitude = try c.decodeIfPresent(Double.self, forKey: .longitude)
         rawClipped = try c.decodeIfPresent(Double.self, forKey: .rawClipped)
         rawStopsUnder = try c.decodeIfPresent(Double.self, forKey: .rawStopsUnder)
-        stackFrames = try c.decodeIfPresent(Int.self, forKey: .stackFrames)
-        compareOf = try? c.decodeIfPresent(UUID.self, forKey: .compareOf)
         stackUnderexposure = try? c.decodeIfPresent(Double.self, forKey: .stackUnderexposure)
         shadowBiasStops = try? c.decodeIfPresent(Double.self, forKey: .shadowBiasStops)
         groupID = try c.decodeIfPresent(UUID.self, forKey: .groupID)
@@ -261,7 +247,7 @@ enum ShotRetention {
 
 extension EditRecipe {
     /// `withFilmDevelopExposure` for this shot: its RAW type and its scene light.
-    /// A protected stack's film grade also keeps the develop's highlight headroom
+    /// An old protected stack's film grade also keeps the develop's highlight headroom
     /// (`rawHeadroom`), so the SDR develop doesn't clip what the stack protected.
     func withFilmDevelopExposure(for shot: Shot) -> EditRecipe {
         var r = withFilmDevelopExposure(hasRAW: shot.isRAW, bayer: shot.kind == .bayerRAW, ev100: shot.sceneEV100)

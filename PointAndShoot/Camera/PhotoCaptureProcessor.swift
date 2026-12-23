@@ -16,20 +16,6 @@ struct PhotoPlan {
     var captureLookID: String?
     /// Count the RAW's clipped and dark share from its sensor buffer (`RawExposureCheck`).
     var checkExposure = true
-    /// Stacked RAW: frames to capture and merge (0 = one frame).
-    var stackFrames = 0
-    /// Stacked RAW's comparison ProRAW: one ordinary ProRAW after the stack's frames.
-    var compareProRAW = false
-    /// The shot's id, chosen up front (a stack's, so its comparison can name it).
-    var shotID = UUID()
-    /// This shot is the ProRAW taken to compare with that stacked shot (`Shot.compareOf`).
-    var compareOf: UUID?
-    /// When the shutter was pressed (nil: when the shot is stored).
-    var captured: Date?
-    /// Protect highlights: the stops a stack's frames were asked to go under, and what the
-    /// device's limits let them (the DNG's baseline gets the second back).
-    var protectStops = 0
-    var underexposure: Double = 0
 }
 
 /// Captured payload handed to either `ShotStore` (main app) or the Lock Screen session folder.
@@ -43,7 +29,6 @@ struct CapturedPhoto: Sendable {
     let captureLookID: String?
     let captured: Date
     let exposureCheck: RawExposureCheck?
-    let compareOf: UUID?
 }
 
 /// Writes GPS (and compass heading) into the photo file's own EXIF.
@@ -73,8 +58,6 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
     private var exposureCheck: RawExposureCheck?
     private var sentThumbnail = false
     private var captureError: Error?
-    /// Each photo as it arrives (Stacked RAW's comparison logs its capture time).
-    var onPhoto: ((AVCapturePhoto) -> Void)?
 
     init(plan: PhotoPlan,
          savePhoto: @escaping @Sendable (CapturedPhoto) async throws -> UUID,
@@ -97,7 +80,6 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
             captureError = error
             return
         }
-        onPhoto?(photo)
         let data = plan.location.map { photo.fileDataRepresentation(with: GPSCustomizer($0)) }
             ?? photo.fileDataRepresentation()
         if photo.isRawPhoto {
@@ -140,16 +122,15 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
         }
         let check = rawData != nil ? exposureCheck : nil
         let captured = CapturedPhoto(
-            id: plan.shotID,
+            id: UUID(),
             original: original,
             fileExtension: ext,
             kind: kind,
             capturePreview: previewJPEG,
             recipe: plan.look ?? EditRecipe(),
             captureLookID: plan.captureLookID,
-            captured: plan.captured ?? Date(),
-            exposureCheck: check,
-            compareOf: plan.compareOf
+            captured: Date(),
+            exposureCheck: check
         )
         let note = plan.fallbackNote
         let savePhoto = self.savePhoto

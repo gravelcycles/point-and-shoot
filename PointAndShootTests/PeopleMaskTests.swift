@@ -308,18 +308,18 @@ final class PeopleMaskTests: XCTestCase {
             (name: portraitName, width: 4, height: 2, rowsPerStrip: 1, strips: [a, b]),
             (name: skyName, width: 4, height: 2, rowsPerStrip: 2, strips: [c]),
         ], orientation: 6)
-        let portrait = DNGPatcher.semanticImage(named: portraitName, in: tiff)
+        let portrait = DNGReader.semanticImage(named: portraitName, in: tiff)
         XCTAssertEqual(portrait?.width, 4); XCTAssertEqual(portrait?.height, 2)
         XCTAssertEqual(portrait?.rowsPerStrip, 1); XCTAssertEqual(portrait?.compression, 34892)
         XCTAssertEqual(portrait?.pieces, [a, b])
         XCTAssertNil(portrait?.tileWidth)
-        XCTAssertEqual(DNGPatcher.semanticImage(named: skyName, in: tiff)?.pieces, [c])
-        XCTAssertNil(DNGPatcher.semanticImage(named: "urn:com:apple:photo:2019:aux:semanticskinmatte", in: tiff))
-        XCTAssertEqual(DNGPatcher.semanticImages(in: tiff).count, 2)
-        XCTAssertEqual(DNGPatcher.orientation(in: tiff), 6)
-        XCTAssertTrue(DNGPatcher.semanticImages(in: TestDNG.make()).isEmpty, "a Bayer-style DNG has no mattes")
-        XCTAssertEqual(DNGPatcher.orientation(in: TestDNG.make(orientation: 3)), 3)
-        XCTAssertTrue(DNGPatcher.semanticImages(in: Data([1, 2, 3])).isEmpty)
+        XCTAssertEqual(DNGReader.semanticImage(named: skyName, in: tiff)?.pieces, [c])
+        XCTAssertNil(DNGReader.semanticImage(named: "urn:com:apple:photo:2019:aux:semanticskinmatte", in: tiff))
+        XCTAssertEqual(DNGReader.semanticImages(in: tiff).count, 2)
+        XCTAssertEqual(DNGReader.orientation(in: tiff), 6)
+        XCTAssertTrue(DNGReader.semanticImages(in: TestDNG.make()).isEmpty, "a Bayer-style DNG has no mattes")
+        XCTAssertEqual(DNGReader.orientation(in: TestDNG.make(orientation: 3)), 3)
+        XCTAssertTrue(DNGReader.semanticImages(in: Data([1, 2, 3])).isEmpty)
     }
 
     private func jpeg(_ v: Double, width: Int, height: Int) throws -> Data {

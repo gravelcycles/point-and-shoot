@@ -216,12 +216,12 @@ extension PeopleMask {
     /// (`source` "ImageIO"), else the SubIFD found by SemanticName with its JPEG strips or tiles
     /// decoded ("DNG SubIFD").
     static func appleMatte(_ kind: AppleMatte, in dng: Data) -> (image: CIImage, source: String)? {
-        let orientation = DNGPatcher.orientation(in: dng).flatMap { CGImagePropertyOrientation(rawValue: UInt32($0)) } ?? .up
+        let orientation = DNGReader.orientation(in: dng).flatMap { CGImagePropertyOrientation(rawValue: UInt32($0)) } ?? .up
         if let m = CIImage(data: dng, options: [kind.option: true, .colorSpace: NSNull()]),
            m.extent.width > 1, m.extent.height > 1, !m.extent.isInfinite {
             return (upright(m, orientation), "ImageIO")
         }
-        guard let stored = DNGPatcher.semanticImage(named: kind.rawValue, in: dng), let m = decode(stored) else { return nil }
+        guard let stored = DNGReader.semanticImage(named: kind.rawValue, in: dng), let m = decode(stored) else { return nil }
         return (upright(m, orientation), "DNG SubIFD")
     }
 
@@ -230,7 +230,7 @@ extension PeopleMask {
     /// `isDisparity == false` means distance depth (smaller values are closer, inverted on normalize).
     static func embeddedDepth(in data: Data) -> (image: CIImage, isDisparity: Bool, source: String)? {
         let orientation: CGImagePropertyOrientation = {
-            if let raw = DNGPatcher.orientation(in: data), let o = CGImagePropertyOrientation(rawValue: UInt32(raw)) {
+            if let raw = DNGReader.orientation(in: data), let o = CGImagePropertyOrientation(rawValue: UInt32(raw)) {
                 return o
             }
             if let src = CGImageSourceCreateWithData(data as CFData, nil),
@@ -259,7 +259,7 @@ extension PeopleMask {
 
     /// A stored semantic image's strips (or tiles) decoded and put together, y up like Core
     /// Image (strip 0 is the top), cropped to its size. nil when a piece won't decode.
-    static func decode(_ stored: DNGPatcher.SemanticImage) -> CIImage? {
+    static func decode(_ stored: DNGReader.SemanticImage) -> CIImage? {
         let w = CGFloat(stored.width), h = CGFloat(stored.height)
         var canvas = CIImage(color: CIColor(red: 0, green: 0, blue: 0)).cropped(to: CGRect(x: 0, y: 0, width: w, height: h))
         let across = stored.tileWidth.map { max(1, (stored.width + $0 - 1) / $0) } ?? 1

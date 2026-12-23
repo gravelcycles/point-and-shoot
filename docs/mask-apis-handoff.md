@@ -11,7 +11,7 @@ The owner's words that started this:
 
 | Mask | Where it comes from | Code |
 |---|---|---|
-| Person `P` | ProRAW's embedded Apple portrait matte (`DNGPatcher.semanticImage`). Bayer RAW falls back to `VNGeneratePersonSegmentationRequest` (`.accurate`) | `Editor/PeopleMask+Image.swift` |
+| Person `P` | ProRAW's embedded Apple portrait matte (`DNGReader.semanticImage`). Bayer RAW falls back to `VNGeneratePersonSegmentationRequest` (`.accurate`) | `Editor/PeopleMask+Image.swift` |
 | Edge refinement | A CPU guided filter at 512 px on the long side, guided by the develop's luminance. Radius is `guideRadiusPerMille` 10 (about 5 px); `guideEps` is 1e-3. Both are untuned guesses. | `PeopleMask.guidedFilter` |
 | People (what the slider lifts) | max(P, 0.4 × glow). The glow is P dilated (`glowDilatePerMille` 15), then blurred (`glowBlurPerMille` 40). | `PeopleMask.swift` |
 | Faces | Apple's skin matte. Fallback: `VNDetectFaceRectanglesRequest` boxes turned into feathered ellipses, times P. | `PeopleMask.swift` |

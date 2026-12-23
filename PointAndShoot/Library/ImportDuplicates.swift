@@ -16,7 +16,7 @@ struct PixelFingerprint: Equatable {
     let samples: [Data]
 
     init?(_ data: Data, chunk: Int = 16 * 1024) {
-        guard let ranges = DNGPatcher.mainImageRanges(in: data) else { return nil }
+        guard let ranges = DNGReader.mainImageRanges(in: data) else { return nil }
         bytes = ranges.reduce(0) { $0 + $1.count }
         let n = min(chunk, bytes)
         // Positions in the pixel stream (all tiles end to end), mapped back into the file.
