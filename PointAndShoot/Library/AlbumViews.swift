@@ -35,16 +35,18 @@ struct AlbumEditImage: View {
 
     var body: some View {
         let shown = loadedKey == key ? image : cachedNow
-        ZStack {
-            Color(white: 0.11)
-            if let shown {
-                Image(uiImage: shown)
-                    .resizable()
-                    .aspectRatio(contentMode: fill ? .fill : .fit)
-            } else {
-                ProgressView().tint(.white)
+        // The photo is an overlay, so only the background sizes the view: in a ZStack a
+        // filled photo set the size and spilled over its neighbours in the album grid.
+        Color(white: 0.11)
+            .overlay {
+                if let shown {
+                    Image(uiImage: shown)
+                        .resizable()
+                        .aspectRatio(contentMode: fill ? .fill : .fit)
+                } else {
+                    ProgressView().tint(.white)
+                }
             }
-        }
         .task(id: key) {
             if let hit = cachedNow {
                 image = hit
