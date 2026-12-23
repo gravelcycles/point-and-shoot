@@ -537,8 +537,10 @@ struct CameraView: View {
     #if !APP_EXTENSION
     /// RAWs shared to the app from Photos or Files while it was away.
     private func importShared() async {
-        let count = await SharedImport.importInbox(store: store)
-        if count > 0 { camera.toast = SharedImport.toast(count) }
+        let outcome = await SharedImport.importInbox(store: store)
+        if outcome.imported > 0 { camera.toast = SharedImport.toast(outcome.imported) }
+        let grade = camera.settings.startingGrade ?? EditRecipe()
+        await ImportDuplicates.resolve(outcome.duplicates, store: store, grade: grade)
     }
 
     /// Action button / Siri / Shortcuts asked for the camera: close the library.

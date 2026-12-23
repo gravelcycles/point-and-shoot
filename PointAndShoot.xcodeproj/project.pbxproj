@@ -94,6 +94,7 @@
 				Editor/RecipeBaker.swift,
 				Editor/ToneCurveView.swift,
 				Library/GridSelectGestures.swift,
+				Library/ImportDuplicates.swift,
 				Library/LibraryView.swift,
 				Library/LockedCaptureImporter.swift,
 				Library/PhotoLibrary.swift,

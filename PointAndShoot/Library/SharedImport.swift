@@ -7,20 +7,26 @@ import Foundation
 enum SharedImport {
     private static var running = false
 
-    /// How many photos came in (0: none waiting, or an import is already running).
+    struct Outcome: Equatable {
+        var imported = 0
+        /// Already in the library: held for "Add duplicates?".
+        var duplicates: [HeldDuplicate] = []
+    }
+
+    /// What came in (nothing: none waiting, or an import is already running).
     @discardableResult
-    static func importInbox(store: ShotStore = .shared, folder: URL? = ShareInbox.folder) async -> Int {
-        guard !running, let folder else { return 0 }
+    static func importInbox(store: ShotStore = .shared, folder: URL? = ShareInbox.folder) async -> Outcome {
+        var outcome = Outcome()
+        guard !running, let folder else { return outcome }
         let files = ((try? FileManager.default.contentsOfDirectory(
             at: folder, includingPropertiesForKeys: [.creationDateKey], options: [.skipsHiddenFiles])) ?? [])
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
-        guard !files.isEmpty else { return 0 }
+        guard !files.isEmpty else { return outcome }
         running = true
         defer { running = false }
         // At launch the library may still be loading.
         for _ in 0..<50 where !store.isLoaded { try? await Task.sleep(for: .milliseconds(200)) }
         let grade = CameraSettings.load().startingGrade ?? EditRecipe()
-        var imported = 0
         for file in files {
             guard ShareInbox.isRAW(fileName: file.lastPathComponent) else {
                 try? FileManager.default.removeItem(at: file)
@@ -33,17 +39,24 @@ enum SharedImport {
             let captured = ShotArchive.captureDate(of: data)
                 ?? (try? file.resourceValues(forKeys: [.creationDateKey]).creationDate)
                 ?? Date()
+            if store.duplicate(ofSize: data.count, captured: captured) != nil {
+                if let held = ImportDuplicates.hold(moving: file, captured: captured) {
+                    outcome.duplicates.append(held)
+                }
+                continue
+            }
             do {
                 try await store.add(original: data, fileExtension: file.pathExtension.lowercased(), kind: .imported,
                                     capturePreview: nil, recipe: grade, captured: captured)
                 try? FileManager.default.removeItem(at: file)
-                imported += 1
+                outcome.imported += 1
             } catch {
                 Diag.error(.importer, "couldn't import shared RAW \(file.lastPathComponent)", error)
             }
         }
-        Diag.log(.importer, "shared RAWs: \(imported) of \(files.count) imported")
-        return imported
+        Diag.log(.importer, "shared RAWs: \(outcome.imported) of \(files.count) imported, "
+                 + "\(outcome.duplicates.count) duplicate(s)")
+        return outcome
     }
 
     static func toast(_ count: Int) -> String {

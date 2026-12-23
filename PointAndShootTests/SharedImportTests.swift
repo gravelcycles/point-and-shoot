@@ -34,14 +34,66 @@ final class SharedImportTests: XCTestCase {
         try bytes.write(to: inbox.appendingPathComponent(".BBBBBBBB-IMG_2.dng"))   // still copying
         try bytes.write(to: inbox.appendingPathComponent("notes.txt"))
 
-        let count = await SharedImport.importInbox(store: store, folder: inbox)
-        XCTAssertEqual(count, 1)
+        let first = await SharedImport.importInbox(store: store, folder: inbox)
+        XCTAssertEqual(first.imported, 1)
+        XCTAssertTrue(first.duplicates.isEmpty)
         XCTAssertEqual(store.shots.count, 1)
         XCTAssertEqual(store.shots.first?.kind, .imported)
         let left = try FileManager.default.contentsOfDirectory(atPath: inbox.path)
         XCTAssertEqual(left, [".BBBBBBBB-IMG_2.dng"])
 
         let again = await SharedImport.importInbox(store: store, folder: inbox)
-        XCTAssertEqual(again, 0)
+        XCTAssertEqual(again, SharedImport.Outcome())
+    }
+
+    func testSharingThePhotoAgainIsHeldAsADuplicateAndNotAddedByDefault() async throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("dupes-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: base) }
+        let inbox = base.appendingPathComponent("Inbox")
+        try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+        let store = ShotStore(root: base.appendingPathComponent("Library"))
+        await store.load()
+        let bytes = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).image { _ in }.jpegData(compressionQuality: 0.5)!
+        let other = UIGraphicsImageRenderer(size: CGSize(width: 9, height: 9)).image { _ in }.jpegData(compressionQuality: 0.5)!
+        XCTAssertNotEqual(bytes.count, other.count)
+
+        try bytes.write(to: inbox.appendingPathComponent("AAAAAAAA-IMG_1.dng"))
+        let first = await SharedImport.importInbox(store: store, folder: inbox)
+        XCTAssertEqual(first.imported, 1)
+        let shot = try XCTUnwrap(store.shots.first)
+        XCTAssertNotNil(store.duplicate(ofSize: bytes.count, captured: shot.captured.addingTimeInterval(0.9)))
+        XCTAssertNil(store.duplicate(ofSize: bytes.count, captured: shot.captured.addingTimeInterval(5)))
+        XCTAssertNil(store.duplicate(ofSize: other.count, captured: shot.captured))
+
+        // The same file again, and a different one taken at the same moment.
+        try bytes.write(to: inbox.appendingPathComponent("BBBBBBBB-IMG_1.dng"))
+        try other.write(to: inbox.appendingPathComponent("CCCCCCCC-IMG_2.dng"))
+        let second = await SharedImport.importInbox(store: store, folder: inbox)
+        XCTAssertEqual(second.imported, 1)
+        XCTAssertEqual(second.duplicates.count, 1)
+        XCTAssertEqual(store.shots.count, 2)
+        let held = try XCTUnwrap(second.duplicates.first)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: held.file.path))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: inbox.path), [])
+
+        // No answer (a unit test can't tap) counts as Don't Add: nothing added, held file gone.
+        let added = await ImportDuplicates.resolve(second.duplicates, store: store, grade: EditRecipe())
+        XCTAssertEqual(added, 0)
+        XCTAssertEqual(store.shots.count, 2)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: held.file.path))
+    }
+
+    func testAddingDuplicatesAnywayImportsThem() async throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("dupes-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: base) }
+        let store = ShotStore(root: base)
+        await store.load()
+        let bytes = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).image { _ in }.jpegData(compressionQuality: 0.5)!
+        let held = try XCTUnwrap(ImportDuplicates.hold(data: bytes, fileExtension: "dng", captured: Date()))
+        let added = await ImportDuplicates.add([held], store: store, grade: EditRecipe())
+        XCTAssertEqual(added, 1)
+        XCTAssertEqual(store.shots.count, 1)
+        XCTAssertEqual(ImportDuplicates.message(count: 2, summary: "1 photo imported"),
+                       "1 photo imported\n\n2 photos are already in Point & Shoot.")
     }
 }

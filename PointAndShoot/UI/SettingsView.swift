@@ -80,7 +80,13 @@ struct SettingsView: View {
                             }
                             importing = false
                             importProgress = nil
-                            importMessage = r.summary
+                            if r.duplicates.isEmpty {
+                                importMessage = r.summary
+                            } else {
+                                // One question at the end: the summary, then "Add duplicates?" (No).
+                                await ImportDuplicates.resolve(r.duplicates, summary: r.summary,
+                                                               store: ShotStore.shared, grade: grade)
+                            }
                         }
                     }
                     .ignoresSafeArea()
