@@ -13,7 +13,7 @@
 # logs/iphone/ (gitignored; scripts/iphone-logs.sh does the same any time, or streams live).
 #
 # BUNDLE_ID sets the project's APP_BUNDLE_ID, so the extensions become $BUNDLE_ID.widgets and
-# $BUNDLE_ID.lockedcapture. Never override PRODUCT_BUNDLE_IDENTIFIER: the extensions would get the app's ID.
+# $BUNDLE_ID.lockedcapture and $BUNDLE_ID.share (with the App Group group.$BUNDLE_ID: needs a paid team). Never override PRODUCT_BUNDLE_IDENTIFIER: the extensions would get the app's ID.
 #
 # One-time, by hand (Claude can't do these):
 #   • Xcode → Settings → Accounts → add your Apple ID (free works; apps then expire after 7 days).

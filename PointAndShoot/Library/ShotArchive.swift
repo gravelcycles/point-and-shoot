@@ -121,6 +121,8 @@ enum ShotArchive {
         /// Picks whose RAW may sit behind a JPEG/HEIF, unreadable without Photos access.
         var needAccess = 0
         var failed = 0
+        /// Already in the library: held until "Add duplicates?" (`ImportDuplicates.resolve`).
+        var duplicates: [HeldDuplicate] = []
 
         var summary: String {
             var parts: [String] = []
@@ -259,6 +261,14 @@ enum ShotArchive {
                 continue
             }
             let captured = captureDate(of: raw.data) ?? raw.fallbackDate ?? Date()
+            if store.duplicate(of: raw.data, captured: captured) != nil {
+                if let held = ImportDuplicates.hold(data: raw.data, fileExtension: raw.fileExtension, captured: captured) {
+                    result.duplicates.append(held)
+                } else {
+                    result.failed += 1
+                }
+                continue
+            }
             do {
                 try await store.add(original: raw.data, fileExtension: raw.fileExtension, kind: .imported,
                                     capturePreview: nil, recipe: grade, captured: captured)
@@ -268,7 +278,7 @@ enum ShotArchive {
                 result.failed += 1
             }
         }
-        Diag.log(.importer, "RAW import: \(result.summary)")
+        Diag.log(.importer, "RAW import: \(result.summary)\(result.duplicates.isEmpty ? "" : " · \(result.duplicates.count) duplicate(s)")")
         return result
     }
 
