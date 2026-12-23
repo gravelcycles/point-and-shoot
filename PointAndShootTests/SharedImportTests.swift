@@ -95,17 +95,17 @@ final class SharedImportTests: XCTestCase {
         try await store.add(original: dng, fileExtension: "dng", kind: .imported, capturePreview: nil,
                             recipe: EditRecipe(), captured: taken)
 
-        // A tag added (the file grows; its directory moves), pixels untouched.
-        let retagged = try DNGPatcher.withBaselineExposure(adding: 1, to: dng)
-        XCTAssertNotEqual(retagged.count, dng.count)
+        // A tag rewritten (Orientation), pixels untouched.
+        let retagged = TestDNG.make(width: 64, height: 48, orientation: 6, bayer: true)
+        XCTAssertNotEqual(retagged, dng)
         XCTAssertEqual(PixelFingerprint(retagged), PixelFingerprint(dng))
         XCTAssertNotNil(store.duplicate(of: retagged, captured: taken.addingTimeInterval(1)))
-        // Found by time only: with no date and a different size it isn't looked at.
-        XCTAssertNil(store.duplicate(of: retagged, captured: nil))
+        // Same size, so it's looked at even with no date.
+        XCTAssertNotNil(store.duplicate(of: retagged, captured: nil))
 
-        // Same layout, different pixels: another photo.
-        let samples = (0..<(64 * 48)).map { UInt16(($0 * 37) & 0x3FFF) }
-        let other = try DNGPatcher.replacingRaw(in: dng, samples: samples, width: 64, height: 48)
+        // Same layout, one pixel different: another photo.
+        var other = dng
+        other[other.count - 1] ^= 0xFF
         XCTAssertNotEqual(PixelFingerprint(other), PixelFingerprint(dng))
         XCTAssertNil(store.duplicate(of: other, captured: taken))
         XCTAssertNil(PixelFingerprint(Data("not a raw".utf8)))
