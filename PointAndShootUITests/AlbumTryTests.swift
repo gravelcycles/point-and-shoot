@@ -136,7 +136,7 @@ final class AlbumTryTests: XCTestCase {
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = "album grid"
         shot.lifetime = .keepAlways
-        add(shot)
+        self.add(shot)   // `add` here is the Album button
         element("album.done").tap()
 
         // It's in Albums, after Favorites.
