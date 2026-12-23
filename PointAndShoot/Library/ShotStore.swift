@@ -715,16 +715,14 @@ final class ShotStore {
     func add(original: Data, fileExtension: String, kind: Shot.Kind, capturePreview: Data?,
              recipe: EditRecipe, captured: Date = Date(),
              id: UUID = UUID(), keep: Bool? = nil, exposureCheck: RawExposureCheck? = nil,
-             stackFrames: Int? = nil, group: (id: UUID, zoom: Double)? = nil,
-             compareOf: UUID? = nil, stackUnderexposure: Double? = nil,
-             shadowBiasStops: Double? = nil) async throws -> Shot {
+             group: (id: UUID, zoom: Double)? = nil,
+             // An archived photo from the retired Stacked RAW: kept so it develops the same.
+             stackUnderexposure: Double? = nil, shadowBiasStops: Double? = nil) async throws -> Shot {
         var shot = Shot(id: id, captured: captured, kind: kind, original: "original.\(fileExtension)")
         shot.added = Date()
         shot.keep = keep ?? keepsNewPhotos
         shot.rawClipped = exposureCheck?.clipped
         shot.rawStopsUnder = exposureCheck?.medianStopsUnder
-        shot.stackFrames = stackFrames
-        shot.compareOf = compareOf
         shot.stackUnderexposure = stackUnderexposure
         shot.shadowBiasStops = shadowBiasStops
         shot.groupID = group?.id
@@ -779,8 +777,7 @@ final class ShotStore {
         shots.insert(record, at: 0)
         shots.sort { $0.captured > $1.captured }
         rebuildDerived()
-        Diag.log(.save, "stored \(id.uuidString.prefix(8)) \(kind.rawValue) \(original.count / 1024) KB"
-                 + (compareOf.map { " (ProRAW to compare with stack \($0.uuidString.prefix(8)))" } ?? ""))
+        Diag.log(.save, "stored \(id.uuidString.prefix(8)) \(kind.rawValue) \(original.count / 1024) KB")
         develop(id)
         return record
     }

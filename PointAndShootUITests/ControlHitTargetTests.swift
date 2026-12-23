@@ -218,63 +218,21 @@ final class ControlHitTargetTests: XCTestCase {
         XCTAssertTrue(toast.waitForExistence(timeout: 3), "Pinching with Bayer RAW showed no zoom-lock message")
     }
 
-    /// Stacked RAW lives in Photo format (top bar pill) alongside ProRAW / Bayer RAW: on/off,
-    /// 4/8/16 frames, Protect highlights exposure options, and normal ProRAW to compare, all
-    /// fitting on screen without spillover.
-    func testPhotoFormatPanelHasStackedRAWControls() {
+    /// Photo format is the RAW choice (and resolution), with nothing else: Stacked RAW was
+    /// removed (Dec 2026).
+    func testPhotoFormatPanelIsJustTheRAWChoice() {
         let pill = app.buttons["topbar.format"]
         XCTAssertTrue(pill.waitForExistence(timeout: 3))
         pill.tap()
-
-        let stack = app.switches["format.rawStack"]
-        XCTAssertTrue(stack.waitForExistence(timeout: 3), "No Stacked RAW switch in Photo format")
-        XCTAssertEqual(stack.value as? String, "0", "Stacked RAW is off by default")
-        XCTAssertFalse(app.segmentedControls["format.rawStackFrames"].exists)
-
-        // Turn Stacked RAW on and check every sub-control appears and fits on screen.
-        let toggleTarget = stack.switches.firstMatch.exists ? stack.switches.firstMatch : stack
-        toggleTarget.tap()
-
-        let frames = app.segmentedControls["format.rawStackFrames"]
-        XCTAssertTrue(frames.waitForExistence(timeout: 3), "No 4/8/16 frame picker once Stacked RAW is on")
-        for count in ["4", "8", "16"] {
-            XCTAssertTrue(frames.buttons[count].exists, "Missing frame option \(count)")
-        }
-        let protect = app.segmentedControls["format.rawStackProtect"]
-        XCTAssertTrue(protect.exists, "No Protect highlights exposure picker")
-        for label in ["Auto", "Off", "−1", "−2", "−3"] {
-            XCTAssertTrue(protect.buttons[label].exists, "Missing Protect highlights option \(label)")
-        }
-        let compare = app.switches["format.rawStackCompare"]
-        XCTAssertTrue(compare.waitForExistence(timeout: 3), "No normal ProRAW toggle")
-        XCTAssertEqual(compare.value as? String, "1", "Also shoot normal ProRAW is on by default")
-
-        // Every Stacked RAW control sits inside the screen (no clipping / spillover).
-        let screen = app.windows.firstMatch.frame
-        for (name, el) in [("stack", stack), ("frames", frames), ("protect", protect), ("compare", compare)] {
-            XCTAssertTrue(screen.contains(el.frame), "\(name) spilled outside screen: \(el.frame) vs \(screen)")
-        }
-
-        // Changing frames and exposure works and updates the top bar pill.
-        frames.buttons["16"].tap()
-        protect.buttons["−2"].tap()
-        app.buttons["format.done"].tap()
-
-        expectation(for: NSPredicate(format: "label BEGINSWITH 'RAW ×16'"), evaluatedWith: pill)
-        waitForExpectations(timeout: 3)
-
-        // Turning Stacked RAW back off returns the pill to ProRAW.
-        pill.tap()
-        XCTAssertTrue(stack.waitForExistence(timeout: 3))
-        (stack.switches.firstMatch.exists ? stack.switches.firstMatch : stack).tap()
-        XCTAssertFalse(frames.waitForExistence(timeout: 1))
+        let mode = app.segmentedControls["format.rawMode"]
+        XCTAssertTrue(mode.waitForExistence(timeout: 3) || app.staticTexts["format.rawFixed"].exists, "No RAW choice")
+        XCTAssertFalse(app.switches["format.rawStack"].exists, "Stacked RAW is gone")
         app.buttons["format.done"].tap()
         expectation(for: NSPredicate(format: "label BEGINSWITH 'ProRAW'"), evaluatedWith: pill)
         waitForExpectations(timeout: 3)
     }
 
     /// New features each have a switch in Preferences → Camera → Experimental.
-    /// Stacked RAW graduated to Photo format and is no longer in Experimental.
     func testExperimentalFeaturesHaveSwitches() {
         tapOffLabel(app.buttons["topbar.settings"], dx: 0.5, dy: 0.5)
         XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 4))
@@ -288,7 +246,7 @@ final class ControlHitTargetTests: XCTestCase {
                       "No Experimental section")
         XCTAssertTrue(app.switches["settings.plainLiveView"].exists)
         XCTAssertTrue(app.switches["settings.wbEyedropper"].exists)
-        XCTAssertFalse(app.switches["settings.rawStack"].exists, "Stacked RAW moved to Photo format")
+        XCTAssertFalse(app.switches["settings.rawStack"].exists, "Stacked RAW is gone")
 
         let allLenses = app.switches["settings.allLenses"]
         swipes = 0

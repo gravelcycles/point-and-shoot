@@ -193,9 +193,7 @@ enum ShotArchive {
                                         id: record.id,
                                         // Kept in the archive stays kept; otherwise Store New Photos Forever decides.
                                         keep: record.keep ? true : nil,
-                                        stackFrames: record.stackFrames,
                                         group: record.groupID.map { (id: $0, zoom: record.groupZoom ?? 1) },
-                                        compareOf: record.compareOf,
                                         stackUnderexposure: record.stackUnderexposure,
                                         shadowBiasStops: record.shadowBiasStops)
                 for version in parsed.versions {

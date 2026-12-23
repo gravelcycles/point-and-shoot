@@ -206,19 +206,6 @@ struct CameraSettings: Codable, Equatable {
     var exposureWarnings: Bool = true
     /// An eyedropper on the WB dial: tap a grey or white in the frame to set white balance.
     var wbEyedropper: Bool = true
-    /// Stacked RAW: each photo is a burst of identical Bayer RAW frames merged into one
-    /// cleaner DNG (`BayerStack`). Needs 1× and no flash; otherwise a normal shot.
-    var rawStack: Bool = false
-    /// Frames per stacked photo (`RawStackFrames.choices`).
-    var rawStackFrames: Int = 8
-    /// Each stacked press also saves an ordinary ProRAW of the same moment, as its own shot
-    /// next to the stack, to compare against Apple's own multi-frame merge. On while Stacked
-    /// RAW is experimental; only where the phone has ProRAW (`stackComparesProRAW`).
-    var rawStackCompare: Bool = true
-    /// Stacked RAW's "Protect highlights": every frame this many stops under, the DNG's
-    /// baseline raised to match (`HighlightProtect`). `HighlightProtect.auto` (-1, the
-    /// default) picks 0–3 from the live view's blown share; 0 = off; 1…3 fixed.
-    var rawStackProtect: Int = HighlightProtect.auto
     /// All lenses at once: the back camera runs as the virtual multi-camera device and each
     /// press saves one photo per lens (`AllLensesCaptureProcessor`). No zoom, no lens picker.
     var allLenses: Bool = false
@@ -576,17 +563,6 @@ extension CameraSettings {
     /// and the phone has it, otherwise Bayer RAW. Where one lens has no ProRAW,
     /// `PhotoPlanner` falls back safely.
     var shootsProRAW: Bool { prefersProRAW && proRAWAvailable }
-    /// The live view is measured for Protect highlights' Auto (as for exposure warnings).
-    var measuresLiveForStack: Bool { rawStack && rawStackProtect == HighlightProtect.auto }
-    /// A stacked press also captures a ProRAW to compare (the phone has ProRAW).
-    var stackComparesProRAW: Bool { rawStack && rawStackCompare && proRAWAvailable }
-    /// ProRAW is switched on in the photo output: always when it's what we shoot
-    /// (`shootsProRAW`; with it off, every "ProRAW" shot silently came out Bayer), and also
-    /// while Stacked RAW captures a ProRAW to compare, so no press reconfigures the session.
-    /// The extra direction is safe: enabling ProRAW only adds formats to the output, and
-    /// `PhotoPlanner` names the RAW of every request (Bayer for the stack's frames and for
-    /// Bayer-mode shots), so nothing switches to ProRAW unless the planner picks it.
-    var proRAWOnOutput: Bool { shootsProRAW || stackComparesProRAW }
     /// The active look is a film stock (it develops from scene light).
     var captureLookNeedsRAW: Bool { Look.named(activeLook)?.capturesRAW == true }
 

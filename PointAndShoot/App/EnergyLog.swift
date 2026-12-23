@@ -76,7 +76,6 @@ final class EnergyLog {
         var on: [String] = [sessionRunning ? "camera on" : "camera paused"]
         on.append("look \(s.activeLook ?? "none")")
         if s.allLenses { on.append("all lenses (3 cameras)") }
-        if s.rawStack { on.append("stacked RAW ×\(s.rawStackFrames)") }
         if s.exposureWarnings { on.append("exposure warnings") }
         if s.showHistogram { on.append("histogram") }
         if s.zebras { on.append("zebras") }

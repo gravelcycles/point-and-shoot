@@ -120,23 +120,6 @@ Responsive capture and zero shutter lag are turned on wherever the hardware supp
 - **White balance eyedropper** (experimental): on the WB dial, tap the eyedropper, then tap
   something white or grey in the frame. The camera's white balance is set so it turns
   neutral, and the RAW carries it as its As Shot white balance.
-- **Stacked RAW** (experimental, off by default): each photo is a quick burst of 4, 8 or
-  16 Bayer RAW frames at one exposure, aligned and merged into one cleaner RAW (8 frames ≈
-  1½ stops less noise) that edits like any other. Hold still for a moment; it needs 1× and
-  no flash, and says so when it takes a single frame instead. The viewer shows "RAW ×8".
-  On an iPhone Pro, **Also shoot ProRAW to compare** (on by default while it's
-  experimental) saves an ordinary ProRAW of the same moment right after the frames, as its
-  own photo just before the stack, marked "ProRAW (compare)": swipe between the two to set
-  the stack against Apple's own multi-frame merge. If the phone won't bracket with ProRAW
-  on, the press keeps the ProRAW and says so.
-  **Protect highlights** (Auto by default; Off, or a fixed 1, 2 or 3 stops) is for scenes
-  with very bright and very dark parts at once, like a room with a window: every frame is
-  shot darker so the window doesn't blow out (pick 16 frames to pay back the noise), and the RAW is marked to develop at normal brightness. Auto
-  picks the stops from how much of the live view is blown out. Film looks keep the
-  highlights' headroom and start with some Highlight Recovery. The viewer shows
-  "RAW ×16 · −2 EV". The shadows develop like a normal exposure's (the RAW converter's
-  own black offset is scaled down with the frames; stacks from before keep their deeper,
-  more saturated shadows).
 - **All lenses at once** (experimental, off by default): every press saves one photo from
   each back lens (0.5, 1×, 2…) taken at the same instant. The lens picker shows ALL and
   there's no zoom. Apple offers Bayer RAW only on single lenses, so these come as ProRAW if
@@ -297,8 +280,7 @@ clean `.dng` files. Nothing reaches your camera roll until you tap Export, or tu
     light, so darkening the sky brings back its clouds.
   - **Black Point** (Tone, RAW photos, any look) sets where black sits in the RAW itself:
     the darkest tones go to black, blue first, so shadows come out deep, warm and rich.
-    Around 50 is the look of the first Protect-highlights stacks, on any ProRAW or Bayer
-    RAW; put it in a Default Grade to shoot with it. Switch it off in Preferences →
+    Put it in a Default Grade to shoot with it. Switch it off in Preferences →
     Processing → Editor Controls.
   - Ranges like Chromagraph's: **Exposure ±6 stops**; under a film look **Highlights** and
     **Shadows** re-expose whole regions of the scene (up to ±3 stops) and **Contrast** goes
