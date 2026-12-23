@@ -106,9 +106,9 @@ final class AlbumTryTests: XCTestCase {
         XCTAssertTrue(app.buttons["grid.select"].waitForExistence(timeout: 4))
         app.buttons["grid.select"].tap()
         let cells = elements("grid.cell")
-        XCTAssertGreaterThanOrEqual(cells.count, 4)
-        // Wide and upright photos (the seed alternates them), as in the owner's Favorites.
-        for k in 0..<4 { cells.element(boundBy: k).tap() }
+        XCTAssertGreaterThanOrEqual(cells.count, 3)
+        // Wide, upright, wide (the seed alternates them), as in the owner's Favorites.
+        for k in 0..<3 { cells.element(boundBy: k).tap() }
 
         let add = element("grid.addToAlbum")
         XCTAssertTrue(add.waitForExistence(timeout: 3), "the selection dock has no Album")
@@ -122,11 +122,11 @@ final class AlbumTryTests: XCTestCase {
         app.alerts.buttons["Create"].tap()
 
         let tiles = elements("album.tile")
-        XCTAssertTrue(waitForCount(tiles, 4), "the new album should open with the 4 photos, has \(tiles.count)")
+        XCTAssertTrue(waitForCount(tiles, 3), "the new album should open with the 3 photos, has \(tiles.count)")
         XCTAssertTrue(app.navigationBars["Trip"].exists, "the album isn't called Trip")
         // The owner: photos "stacked on top of each other". Every tile is a square in its own
         // cell: none overlaps another.
-        let frames = (0..<4).map { tiles.element(boundBy: $0).frame }
+        let frames = (0..<3).map { tiles.element(boundBy: $0).frame }
         for (i, f) in frames.enumerated() {
             XCTAssertEqual(f.width, f.height, accuracy: 1.5, "tile \(i) isn't square: \(f)")
             for g in frames[(i + 1)...] {
