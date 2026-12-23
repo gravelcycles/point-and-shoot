@@ -1875,17 +1875,11 @@ private struct ShotPage: View, Equatable {
         let shot = self.shot
         let dir = store.dir(shot.id)
         let recipe = store.recipe(for: shot.id)
-        let maxPixels = Self.detailMaxPixels
         detailTask = Task {
             let start = Date()
             let rendered = await Task.detached(priority: .userInitiated) { () -> UIImage? in
-                guard !Task.isCancelled,
-                      let image = ShotRenderer.render(shot, in: dir, recipe: recipe, maxSide: maxPixels),
-                      !Task.isCancelled,
-                      let cg = EditPipeline.context.createCGImage(image, from: image.extent, format: .RGBA8,
-                                                                  colorSpace: EditPipeline.displayColorSpace)
-                else { return nil }
-                return UIImage(cgImage: cg)
+                guard !Task.isCancelled else { return nil }
+                return ShotRenderer.renderZoomDetail(shot, in: dir, recipe: recipe)
             }.value
             detailTask = nil
             guard !Task.isCancelled, let rendered, self.shot.revision == revision else { return }
