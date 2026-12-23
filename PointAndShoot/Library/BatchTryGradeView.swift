@@ -25,8 +25,8 @@ struct BatchTryGradeView: View {
     @State private var selecting = false
     @State private var selectedIDs: Set<UUID> = []
     @State private var showMainCompare = false
-    @State private var showLookPicker = false
     @State private var showAlbumPicker = false
+    @State private var confirmApplyMain = false
     @State private var editingShot: Shot?
     @State private var editPending = false
     @State private var share: ShareItem?
@@ -66,6 +66,12 @@ struct BatchTryGradeView: View {
         targetSubset?.count ?? draft.entries.count
     }
 
+    private func currentMainRecipes() -> [UUID: EditRecipe] {
+        var map: [UUID: EditRecipe] = Dictionary(minimumCapacity: shots.count)
+        for shot in shots { map[shot.id] = store.recipe(for: shot.id) }
+        return map
+    }
+
     var body: some View {
         NavigationStack {
             ZStack {
@@ -80,7 +86,7 @@ struct BatchTryGradeView: View {
                 if let progress {
                     ProgressPill(progress: progress)
                         .frame(maxHeight: .infinity, alignment: .bottom)
-                        .padding(.bottom, 86)
+                        .padding(.bottom, 16)
                 } else if let notice {
                     Toast(text: notice.text)
                         .frame(maxHeight: .infinity, alignment: .top)
@@ -115,17 +121,6 @@ struct BatchTryGradeView: View {
                         flash("Adjusted in batch (Main unchanged)")
                     }
                 }
-                Color.clear.sheet(isPresented: $showLookPicker) {
-                    LookPickerSheet(title: "Switch Batch Look") { look in
-                        showLookPicker = false
-                        var mainRecipes: [UUID: EditRecipe] = Dictionary(minimumCapacity: shots.count)
-                        for shot in shots { mainRecipes[shot.id] = store.recipe(for: shot.id) }
-                        draft.applyLookToAll(look, mainRecipes: mainRecipes)
-                        Haptics.selectionChanged()
-                        flash("Previewing \(look.name)")
-                    }
-                    .presentationDetents([.medium, .large])
-                }
                 Color.clear.sheet(isPresented: $showAlbumPicker) {
                     AlbumPickerSheet(count: targetCount, defaultFormat: camera.settings.exportFormat) { target, format in
                         exportBatch(to: target, format: format)
@@ -155,7 +150,8 @@ struct BatchTryGradeView: View {
                 }
                 .accessibilityIdentifier("batchTry.cancelSelect")
             } else {
-                Button("Close") { dismiss() }
+                Button("Done") { dismiss() }
+                    .fontWeight(.semibold)
                     .accessibilityIdentifier("batchTry.close")
             }
         }
@@ -173,20 +169,11 @@ struct BatchTryGradeView: View {
                     selectedIDs = selectedIDs.count == draft.entries.count ? [] : Set(draft.entries.map(\.shotID))
                 }
             } else {
-                HStack(spacing: 12) {
-                    Button { showLookPicker = true } label: {
-                        Image(systemName: "camera.filters")
-                            .frame(width: 32, height: 32)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityIdentifier("batchTry.switchLook")
-                    .accessibilityLabel("Switch batch look")
-                    Button("Select") {
-                        mode = .grid
-                        withAnimation(.snappy(duration: 0.2)) { selecting = true }
-                    }
-                    .accessibilityIdentifier("batchTry.select")
+                Button("Select") {
+                    mode = .grid
+                    withAnimation(.snappy(duration: 0.2)) { selecting = true }
                 }
+                .accessibilityIdentifier("batchTry.select")
             }
         }
     }
@@ -196,6 +183,19 @@ struct BatchTryGradeView: View {
     private var gridView: some View {
         let cols = Array(repeating: GridItem(.flexible(), spacing: 6), count: sideways ? 4 : 2)
         return ScrollView {
+            HStack(spacing: 6) {
+                Image(systemName: "shield.lefthalf.filled")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.tan)
+                Text(selecting && !selectedIDs.isEmpty
+                     ? "\(selectedIDs.count) of \(draft.entries.count) selected · Main untouched"
+                     : "\(draft.entries.count == 1 ? "1 photo" : "\(draft.entries.count) photos") · Main untouched")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.top, 8)
+            .padding(.bottom, 2)
+
             LazyVGrid(columns: cols, spacing: 6) {
                 ForEach(draft.entries) { entry in
                     if let shot = shotsByID[entry.shotID] {
@@ -221,7 +221,8 @@ struct BatchTryGradeView: View {
                     }
                 }
             }
-            .padding(8)
+            .padding(.horizontal, 8)
+            .padding(.bottom, 8)
         }
     }
 
@@ -265,17 +266,18 @@ struct BatchTryGradeView: View {
         }
     }
 
-    // MARK: Bottom Bar
+    // MARK: Bottom Bar (Live Look Rail + 1-Tap Action Dock)
 
     private var bottomBar: some View {
-        VStack(spacing: 8) {
+        let disabled = targetCount == 0 || working
+        return VStack(spacing: 4) {
             if mode == .swipe, let shot = activeShot, let entry = activeEntry {
-                HStack(spacing: 12) {
+                HStack(spacing: 10) {
                     Button { openEditor(for: shot) } label: {
                         Label("Adjust", systemImage: "slider.horizontal.3")
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(.white)
-                            .padding(.horizontal, 14).frame(minHeight: 40)
+                            .padding(.horizontal, 13).frame(height: 36)
                             .background(Color.white.opacity(0.14), in: Capsule())
                             .frame(minHeight: 44)
                             .contentShape(Rectangle())
@@ -303,36 +305,44 @@ struct BatchTryGradeView: View {
                     Spacer()
 
                     // Hold to compare this draft against the photo's saved Main grade.
-                    Image(systemName: showMainCompare ? "square.split.2x1.fill" : "square.split.2x1")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(showMainCompare ? Color.tan : .white)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                        .onLongPressGesture(minimumDuration: 0, maximumDistance: 60, pressing: { pressing in
-                            if pressing && !showMainCompare { Haptics.selectionChanged() }
-                            showMainCompare = pressing
-                        }, perform: {})
-                        .accessibilityLabel("Hold to compare with Main")
+                    HStack(spacing: 5) {
+                        Image(systemName: showMainCompare ? "square.split.2x1.fill" : "square.split.2x1")
+                            .font(.system(size: 14, weight: .semibold))
+                        Text("Main")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .foregroundStyle(showMainCompare ? .black : .white)
+                    .padding(.horizontal, 11).frame(height: 34)
+                    .background(showMainCompare ? Color.tan : Color.white.opacity(0.14), in: Capsule())
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                    .onLongPressGesture(minimumDuration: 0, maximumDistance: 60, pressing: { pressing in
+                        if pressing && !showMainCompare { Haptics.selectionChanged() }
+                        showMainCompare = pressing
+                    }, perform: {})
+                    .accessibilityLabel("Hold to compare with Main")
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 14)
             }
 
-            HStack(spacing: 18) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(targetCount == 1 ? "1 photo" : "\(targetCount) photos")
-                        .font(.system(size: 13, weight: .semibold))
-                    Text("Main untouched")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                }
+            if !selecting {
+                liveGradeStrip
+            }
 
-                Spacer()
+            HStack(spacing: 0) {
+                Button {
+                    Haptics.selectionChanged()
+                    showAlbumPicker = true
+                } label: {
+                    dockLabel("Album", icon: "rectangle.stack.badge.plus")
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("batchTry.album")
 
                 Button { exportBatch() } label: {
-                    Image(systemName: "square.and.arrow.down")
-                        .frame(width: 36, height: 36)
-                        .contentShape(Rectangle())
+                    dockLabel("Export", icon: "square.and.arrow.down", tint: .tan)
                 }
+                .buttonStyle(.plain)
                 .contextMenu {
                     Button { exportBatch() } label: { Label("Save to Photos", systemImage: "square.and.arrow.down") }
                     Button { exportBatch(format: .jpeg) } label: { Label("Save as JPEG", systemImage: "doc.richtext") }
@@ -340,48 +350,113 @@ struct BatchTryGradeView: View {
                 }
                 .accessibilityIdentifier("batchTry.export")
 
-                Button { showAlbumPicker = true } label: {
-                    Image(systemName: "rectangle.stack.badge.plus")
-                        .frame(width: 36, height: 36)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityIdentifier("batchTry.album")
-
                 Button { shareBatch() } label: {
-                    Image(systemName: "square.and.arrow.up")
-                        .frame(width: 36, height: 36)
-                        .contentShape(Rectangle())
+                    dockLabel("Share", icon: "square.and.arrow.up")
                 }
+                .buttonStyle(.plain)
                 .accessibilityIdentifier("batchTry.share")
 
-                Menu {
-                    Button { exportBatch(format: .jpeg) } label: {
-                        Label("Export as JPEG", systemImage: "doc.richtext")
-                    }
-                    Button { showAlbumPicker = true } label: {
-                        Label("Save to Album…", systemImage: "rectangle.stack.badge.plus")
-                    }
-                    Divider()
-                    Button { saveAsVersions() } label: {
-                        Label("Save as Versions (Keep Main)", systemImage: "plus.square.on.square")
-                    }
-                    .accessibilityIdentifier("batchTry.saveVersions")
-                    Button { applyToMain() } label: {
-                        Label("Apply to Main Photos", systemImage: "checkmark.circle")
-                    }
-                    .accessibilityIdentifier("batchTry.applyMain")
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .frame(width: 36, height: 36)
-                        .contentShape(Rectangle())
+                Button { saveAsVersions() } label: {
+                    dockLabel("Versions", icon: "plus.square.on.square")
                 }
-                .accessibilityIdentifier("batchTry.more")
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("batchTry.saveVersions")
+
+                Button { confirmApplyMain = true } label: {
+                    dockLabel("Apply", icon: "checkmark.circle")
+                }
+                .buttonStyle(.plain)
+                .confirmationDialog(
+                    targetCount == 1 ? "Apply grade to Main?" : "Apply grade to \(targetCount) Main photos?",
+                    isPresented: $confirmApplyMain,
+                    titleVisibility: .visible
+                ) {
+                    Button("Apply to Main") { applyToMain() }
+                    Button("Save as Versions Instead") { saveAsVersions() }
+                } message: {
+                    Text("Updates each photo's Main edit in your roll, or save as alternate Versions to keep Main untouched.")
+                }
+                .accessibilityIdentifier("batchTry.applyMain")
             }
-            .font(.system(size: 19))
-            .disabled(targetCount == 0 || working)
-            .padding(.horizontal, 18).padding(.vertical, 8)
+            .opacity(disabled ? 0.35 : 1)
+            .disabled(disabled)
+            .padding(.horizontal, 6)
         }
+        .padding(.vertical, 6)
         .background(.bar)
+    }
+
+    /// 1-tap live Look & Grade strip: switches the entire batch without leaving the workspace
+    /// or touching any photo's Main recipe.
+    private var liveGradeStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                gradeChip(title: "Current", active: draft.source == .current, id: "batchTry.source.current") {
+                    draft.resetAllToCurrent(mainRecipes: currentMainRecipes())
+                    Haptics.selectionChanged()
+                }
+
+                if let copied = EditClipboard.recipe {
+                    let isCopied: Bool = {
+                        if case .copiedGrade = draft.source { return true }
+                        return false
+                    }()
+                    gradeChip(title: "Copied", icon: "doc.on.clipboard", active: isCopied,
+                              id: "batchTry.source.copied") {
+                        draft.applyCopiedGradeToAll(copied, mainRecipes: currentMainRecipes())
+                        Haptics.selectionChanged()
+                    }
+                }
+
+                ForEach(Look.all) { look in
+                    let isActive: Bool = {
+                        if case .look(let active) = draft.source { return active.id == look.id }
+                        return false
+                    }()
+                    gradeChip(title: look.name, active: isActive, id: "batchTry.look.\(look.id)") {
+                        draft.applyLookToAll(look, mainRecipes: currentMainRecipes())
+                        Haptics.selectionChanged()
+                    }
+                }
+            }
+            .padding(.horizontal, 14)
+        }
+    }
+
+    private func gradeChip(title: String, icon: String? = nil, active: Bool, id: String,
+                           action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                if let icon {
+                    Image(systemName: icon).font(.system(size: 11, weight: .semibold))
+                }
+                Text(title)
+                    .font(.system(size: 13, weight: active ? .bold : .medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(active ? .black : .white)
+            .padding(.horizontal, 12).frame(height: 34)
+            .background(active ? Color.tan : Color.white.opacity(0.13), in: Capsule())
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(working)
+        .accessibilityIdentifier(id)
+    }
+
+    private func dockLabel(_ title: String, icon: String, tint: Color = .white) -> some View {
+        VStack(spacing: 4) {
+            Image(systemName: icon)
+                .font(.system(size: 18, weight: .semibold))
+                .frame(height: 20)
+            Text(title)
+                .font(.system(size: 10, weight: .medium))
+                .lineLimit(1)
+        }
+        .foregroundStyle(tint)
+        .frame(maxWidth: .infinity, minHeight: 48)
+        .contentShape(Rectangle())
     }
 
     // MARK: Actions
@@ -446,7 +521,7 @@ struct BatchTryGradeView: View {
         var saved = 0
         for entry in draft.entries {
             if let subset, !subset.contains(entry.shotID) { continue }
-            if store.addVersion(for: entry.shotID, recipe: entry.recipe, name: draft.source.displayName) != nil {
+            if store.addVersion(for: entry.shotID, recipe: entry.recipe, name: draft.source.exportLabel) != nil {
                 saved += 1
             }
         }

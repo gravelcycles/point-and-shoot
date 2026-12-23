@@ -208,26 +208,28 @@ clean `.dng` files. Nothing reaches your camera roll until you tap Export, or tu
   - **Reset Crop** (in **⋯**, on a cropped, straightened, turned or flipped photo) brings
     the whole photo back in one tap, grade untouched, with Undo. Edit → Crop → Reset does
     the same in the editor.
-  - **Edit Versions & Compare**: branch multiple non-destructive edits off the same RAW
-    (**⋯ → New Edit Version…**, or **⋯ → Save as New Version** in the editor) with zero
-    extra RAW files on disk. Photos with multiple edits show an **N Edits** pill right in
-    the viewer (and a badge in the grid): tap it to compare 2, 3, or 4+ edits in multi-up
-    **Compare** or full-screen **Swipe**, tweak any version in the editor, swap any version
-    into **Main**, delete with Undo, or batch-export selected versions to Photos, JPEG, an
-    Album, or Share.
+  - **Edit Versions & Compare**: tap the **Versions** icon (`square.on.square`) right beside
+    **Edit** in the viewer (glows tan with the edit count once a photo has multiple edits;
+    hold to branch a new edit straight into the editor, or tap the **Save as Version** icon
+    in the editor header). Compare 2, 3, or 4+ non-destructive edits off the same RAW in
+    multi-up **Compare** or full-screen **Swipe**, spawn new edits in one tap from the
+    bottom **+ Edit Copy** / **+ Look** rail, edit / promote to **Main** / save to an Album /
+    delete (with Undo) right on each card, or **Select** multiple versions to batch-export to
+    Photos, JPEG, an Album, or Share.
   - **Keep** (bookmark) saves a photo from the 30-day clean-up. **Trash** asks first, then
-    offers Undo. **⋯** has Copy/Paste Grade, Reset Crop, **Save to Album…**, and Archive RAW.
-    **Export** (tan) saves the finished photo to Photos (hold it for **Save as JPEG** or
-    **Save to Album…**); **Share** sends it anywhere.
+    offers Undo. **Album** (beside Export) saves directly to a new or existing Photos album
+    with an inline HEIF/JPEG toggle. **Export** (tan) saves the finished photo to Photos
+    (hold it for **Save as JPEG** or **Save to Album…**); **Share** sends it anywhere; **⋯**
+    has Copy/Paste Grade, Reset Crop, and Archive RAW.
   - **Grid** (bottom left): the whole library by day, newest at the bottom right, as its
     own screen, with a camera button straight back to shooting; it opens on the photo you
-    were looking at. **Select** to export (including **Export as JPEG** and **Save to Album…**
-    into a new or existing Photos album), share, keep, apply a look, paste a grade,
-    **Try Look (Preview)…** / **Try Copied Grade…** (non-destructive batch preview: view
-    rendered results across the selected photos in Grid or Swipe, hold-to-compare against
-    Main, tap **Adjust** to tweak individual photos in the full editor, then export to
-    Photos / Album / JPEG, share, save as Versions, apply to Main, or close untouched),
-    archive or trash several at once. The **Trash** keeps photos 30 days.
+    were looking at. **Select** shows a 1-tap dock: **Try** (opens the non-destructive batch
+    preview workspace immediately with a live bottom Look / Copied Grade strip, Grid & Swipe
+    views, hold-to-compare vs Main, per-photo **Adjust** in the full editor, and 1-tap
+    **Album**, **Export**, **Share**, **Versions**, or **Apply**), **Album** (save batch to
+    a new or existing Photos album), **Export** (hold for JPEG / Album), **Share**, **More**
+    (Keep, Apply Look, Copy/Paste Grade, Export as JPEG, Archive RAW), and **Delete**. The
+    **Trash** keeps photos 30 days.
     - **Selecting works like Photos:** hold a photo to start selecting with it; in Select
       mode tap (or hold) photos to pick them; keep holding and drag, or sweep sideways
       across a row in Select mode, to pick a run of photos at once. Drag to the top or

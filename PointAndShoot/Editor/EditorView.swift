@@ -535,6 +535,22 @@ struct EditorView: View {
 
             Spacer(minLength: 4)
 
+            if !session.isCustomTarget {
+                Button {
+                    saveAsNewVersion()
+                } label: {
+                    Image(systemName: "plus.square.on.square")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(0.9))
+                        .frame(width: 36, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressScaleStyle())
+                .disabled(session.isLoading || session.isSaving)
+                .accessibilityLabel("Save as new version")
+                .accessibilityIdentifier("editor.saveAsVersion")
+            }
+
             Button {
                 withAnimation(.snappy(duration: 0.2)) { showHistogram.toggle() }
                 Haptics.selectionChanged()
@@ -586,12 +602,6 @@ struct EditorView: View {
                     showActionNotice("Saved as Default")
                 } label: { Label("Set as Default Grade", systemImage: "star") }
                 .disabled(session.recipe.look != nil && Look.named(session.recipe.look) == nil)
-                if !session.isCustomTarget {
-                    Button {
-                        saveAsNewVersion()
-                    } label: { Label("Save as New Version", systemImage: "plus.square.on.square") }
-                    .accessibilityIdentifier("editor.saveAsVersion")
-                }
                 Divider()
                 Button(role: .destructive) {
                     Haptics.impact(.medium)

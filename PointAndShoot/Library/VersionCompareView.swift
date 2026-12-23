@@ -64,7 +64,6 @@ struct VersionCompareView: View {
     @State private var selectedIDs: Set<String> = []
     @State private var editorTarget: EditorTarget?
     @State private var editPending = false
-    @State private var showLookPicker = false
     @State private var albumExport: AlbumExportBox?
     @State private var renaming: EditVersion?
     @State private var renameText = ""
@@ -109,7 +108,7 @@ struct VersionCompareView: View {
                 if let progress {
                     ProgressPill(progress: progress)
                         .frame(maxHeight: .infinity, alignment: .bottom)
-                        .padding(.bottom, selecting ? 78 : 24)
+                        .padding(.bottom, 20)
                 } else if let notice {
                     HStack(spacing: 12) {
                         Text(notice.text)
@@ -141,6 +140,8 @@ struct VersionCompareView: View {
                     selectionBar
                 } else if mode == .swipe {
                     swipeBottomBar
+                } else {
+                    compareQuickAddBar
                 }
             }
             // One presentation per anchor view.
@@ -150,13 +151,6 @@ struct VersionCompareView: View {
                     reloadVersions()
                 }) { target in
                     editorView(for: target)
-                }
-                Color.clear.sheet(isPresented: $showLookPicker) {
-                    LookPickerSheet(title: "New Version from Look") { look in
-                        showLookPicker = false
-                        addLookVersion(look)
-                    }
-                    .presentationDetents([.medium, .large])
                 }
                 Color.clear.sheet(item: $albumExport) { box in
                     AlbumPickerSheet(count: box.entries.count, defaultFormat: camera.settings.exportFormat) { target, format in
@@ -230,30 +224,18 @@ struct VersionCompareView: View {
                         }
                         .accessibilityIdentifier("versions.select")
                     }
-                    Menu {
-                        Button {
-                            openEditor(.newVersion(baseRecipe: activeEntry.recipe))
-                        } label: { Label("Edit New Copy…", systemImage: "slider.horizontal.3") }
-                        .accessibilityIdentifier("versions.addCopy")
-                        Button {
-                            showLookPicker = true
-                        } label: { Label("From Look…", systemImage: "camera.filters") }
-                        .accessibilityIdentifier("versions.addLook")
-                        if let copied = EditClipboard.recipe {
-                            Button {
-                                addVersion(from: copied.look(appliedTo: store.recipe(for: shot.id)))
-                            } label: { Label("From Copied Grade", systemImage: "doc.on.clipboard") }
-                            .accessibilityIdentifier("versions.addCopied")
-                        }
+                    Button {
+                        Haptics.selectionChanged()
+                        openEditor(.newVersion(baseRecipe: activeEntry.recipe))
                     } label: {
-                        Image(systemName: "plus")
+                        Image(systemName: "plus.square.on.square")
                             .font(.system(size: 16, weight: .semibold))
                             .frame(width: 34, height: 34)
                             .contentShape(Rectangle())
                     }
                     .disabled(working || editPending)
                     .accessibilityIdentifier("versions.add")
-                    .accessibilityLabel("Add version")
+                    .accessibilityLabel("New edit version")
                 }
             }
         }
@@ -285,6 +267,11 @@ struct VersionCompareView: View {
                                 withAnimation(.snappy(duration: 0.2)) { mode = .swipe }
                             }
                         },
+                        onEdit: { openEditor(entry.version.map { .version($0) } ?? .main) },
+                        onMakeMain: entry.version.map { v in { promote(v) } },
+                        onAlbum: { albumExport = AlbumExportBox(entries: [entry]) },
+                        onExport: { export([entry]) },
+                        onDelete: entry.version.map { v in { delete(v) } },
                         menu: { entryMenu(entry) }
                     )
                 }
@@ -292,41 +279,86 @@ struct VersionCompareView: View {
             .padding(10)
 
             if all.count == 1 {
-                VStack(spacing: 10) {
-                    Text("No alternate versions yet")
-                        .font(.subheadline.weight(.semibold))
-                    Text("Tap + to branch another edit or try a different look side by side — without duplicating the RAW.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 28)
-                    HStack(spacing: 12) {
-                        Button {
-                            openEditor(.newVersion(baseRecipe: all[0].recipe))
-                        } label: {
-                            Label("Edit Copy", systemImage: "slider.horizontal.3")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(.black)
-                                .padding(.horizontal, 14).frame(minHeight: 44)
-                                .background(Color.tan, in: Capsule())
-                                .contentShape(Capsule())
-                        }
-                        .buttonStyle(PressScaleStyle())
-                        Button { showLookPicker = true } label: {
-                            Label("Try Look", systemImage: "camera.filters")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 14).frame(minHeight: 44)
-                                .background(Color.white.opacity(0.14), in: Capsule())
-                                .contentShape(Capsule())
-                        }
-                        .buttonStyle(PressScaleStyle())
-                    }
-                    .padding(.top, 4)
-                }
-                .padding(.top, 20)
+                Text("Tap a Look below or + Edit Copy to compare edits side by side.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 28)
+                    .padding(.top, 12)
             }
         }
+    }
+
+    /// 1-tap bottom rail in Compare mode: branch a custom edit, paste the copied grade, or
+    /// tap any Look chip to spawn a new persistent version right into the compare grid.
+    private var compareQuickAddBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                Button {
+                    Haptics.selectionChanged()
+                    openEditor(.newVersion(baseRecipe: activeEntry.recipe))
+                } label: {
+                    Label("Edit Copy", systemImage: "plus")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 13).frame(height: 36)
+                        .background(Color.tan, in: Capsule())
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressScaleStyle())
+                .disabled(working || editPending)
+                .accessibilityIdentifier("versions.addCopy")
+
+                if let copied = EditClipboard.recipe {
+                    Button {
+                        addVersion(from: copied.look(appliedTo: store.recipe(for: shot.id)))
+                    } label: {
+                        Label("Copied", systemImage: "doc.on.clipboard")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12).frame(height: 36)
+                            .background(Color.white.opacity(0.16), in: Capsule())
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressScaleStyle())
+                    .disabled(working)
+                    .accessibilityIdentifier("versions.addCopied")
+                }
+
+                Rectangle()
+                    .fill(Color.white.opacity(0.16))
+                    .frame(width: 1, height: 22)
+                    .padding(.horizontal, 2)
+
+                ForEach(Look.all) { look in
+                    Button {
+                        addLookVersion(look)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "plus")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(Color.tan)
+                            Text(look.name)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 12).frame(height: 36)
+                        .background(Color.white.opacity(0.12), in: Capsule())
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressScaleStyle())
+                    .disabled(working)
+                    .accessibilityIdentifier("versions.quickLook.\(look.id)")
+                }
+            }
+            .padding(.horizontal, 14)
+        }
+        .padding(.vertical, 6)
+        .background(.bar)
     }
 
     // MARK: Swipe Pager
@@ -345,8 +377,8 @@ struct VersionCompareView: View {
 
     private var swipeBottomBar: some View {
         let current = activeEntry
-        return VStack(spacing: 10) {
-            // Version pills for fast A ↔ B ↔ C ↔ D comparison.
+        return VStack(spacing: 4) {
+            // Version pills for instant A ↔ B ↔ C ↔ D switching, plus a + branch pill.
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(entries) { entry in
@@ -364,7 +396,7 @@ struct VersionCompareView: View {
                                     .lineLimit(1)
                             }
                             .foregroundStyle(selected ? .black : .white)
-                            .padding(.horizontal, 12).frame(minHeight: 36)
+                            .padding(.horizontal, 12).frame(minHeight: 34)
                             .background(selected ? Color.tan : Color.white.opacity(0.14), in: Capsule())
                             .frame(minHeight: 44)
                             .contentShape(Rectangle())
@@ -373,62 +405,41 @@ struct VersionCompareView: View {
                         .accessibilityIdentifier("versions.pill.\(entry.id)")
                     }
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 14)
             }
 
-            HStack(spacing: 16) {
+            HStack(spacing: 0) {
                 Button {
                     openEditor(current.version.map { .version($0) } ?? .main)
                 } label: {
-                    Label("Edit", systemImage: "slider.horizontal.3")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 14).frame(minHeight: 44)
-                        .background(Color.white.opacity(0.14), in: Capsule())
-                        .contentShape(Capsule())
+                    dockLabel("Edit", icon: "slider.horizontal.3")
                 }
-                .buttonStyle(PressScaleStyle())
+                .buttonStyle(.plain)
                 .disabled(working || editPending)
                 .accessibilityIdentifier("versions.edit")
 
                 if let v = current.version {
                     Button { promote(v) } label: {
-                        Label("Make Main", systemImage: "star")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(Color.tan)
-                            .padding(.horizontal, 12).frame(minHeight: 44)
-                            .background(Color.white.opacity(0.12), in: Capsule())
-                            .contentShape(Capsule())
+                        dockLabel("Main", icon: "star", tint: .tan)
                     }
-                    .buttonStyle(PressScaleStyle())
+                    .buttonStyle(.plain)
                     .disabled(working)
                     .accessibilityIdentifier("versions.makeMain")
                 }
 
-                Spacer()
-
-                Menu {
-                    entryMenu(current)
+                Button {
+                    albumExport = AlbumExportBox(entries: [current])
                 } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 40, height: 40)
-                        .background(Color.white.opacity(0.14), in: Circle())
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
+                    dockLabel("Album", icon: "rectangle.stack.badge.plus")
                 }
+                .buttonStyle(.plain)
                 .disabled(working)
-                .accessibilityIdentifier("versions.entryMore")
+                .accessibilityIdentifier("versions.album")
 
                 Button { export([current]) } label: {
-                    Image(systemName: "square.and.arrow.down")
-                        .font(.system(size: 16, weight: .bold))
-                        .foregroundStyle(.black)
-                        .frame(width: 44, height: 44)
-                        .background(Color.tan, in: Circle())
+                    dockLabel("Export", icon: "square.and.arrow.down", tint: .tan)
                 }
-                .buttonStyle(PressScaleStyle())
+                .buttonStyle(.plain)
                 .contextMenu {
                     Button { export([current]) } label: { Label("Save to Photos", systemImage: "square.and.arrow.down") }
                     Button { export([current], format: .jpeg) } label: { Label("Save as JPEG", systemImage: "doc.richtext") }
@@ -436,40 +447,92 @@ struct VersionCompareView: View {
                 }
                 .disabled(working)
                 .accessibilityIdentifier("versions.export")
+
+                if let v = current.version {
+                    Button(role: .destructive) { delete(v) } label: {
+                        dockLabel("Delete", icon: "trash", tint: .red)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(working)
+                    .accessibilityIdentifier("versions.delete")
+                } else {
+                    Button { shareEntries([current]) } label: {
+                        dockLabel("Share", icon: "square.and.arrow.up")
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(working)
+                    .accessibilityIdentifier("versions.share")
+                }
+
+                Menu {
+                    entryMenu(current)
+                } label: {
+                    dockLabel("More", icon: "ellipsis.circle")
+                }
+                .disabled(working)
+                .accessibilityIdentifier("versions.entryMore")
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 6)
         }
-        .padding(.vertical, 8)
+        .padding(.vertical, 6)
         .background(.bar)
     }
 
     // MARK: Batch Selection Bar
 
     private var selectionBar: some View {
-        HStack(spacing: 20) {
-            Text(selectedIDs.count == 1 ? "1 edit" : "\(selectedIDs.count) edits")
-                .font(.system(size: 13)).foregroundStyle(.secondary)
-            Spacer()
-            Button { export(selectedEntries) } label: { Image(systemName: "square.and.arrow.down") }
-                .contextMenu {
-                    Button { export(selectedEntries) } label: { Label("Save to Photos", systemImage: "square.and.arrow.down") }
-                    Button { export(selectedEntries, format: .jpeg) } label: { Label("Save as JPEG", systemImage: "doc.richtext") }
-                    Button { albumExport = AlbumExportBox(entries: selectedEntries) } label: { Label("Save to Album…", systemImage: "rectangle.stack.badge.plus") }
-                }
-                .accessibilityIdentifier("versions.batchExport")
-            Button { albumExport = AlbumExportBox(entries: selectedEntries) } label: { Image(systemName: "rectangle.stack.badge.plus") }
-                .accessibilityIdentifier("versions.batchAlbum")
-            Button { shareEntries(selectedEntries) } label: { Image(systemName: "square.and.arrow.up") }
-                .accessibilityIdentifier("versions.batchShare")
-            Button(role: .destructive) { deleteSelectedVersions() } label: { Image(systemName: "trash") }
-                .tint(.red)
-                .disabled(!selectedEntries.contains { !$0.isMain })
-                .accessibilityIdentifier("versions.batchDelete")
+        let disabled = selectedIDs.isEmpty || working
+        let canDelete = selectedEntries.contains { !$0.isMain }
+        return HStack(spacing: 0) {
+            Button { albumExport = AlbumExportBox(entries: selectedEntries) } label: {
+                dockLabel("Album", icon: "rectangle.stack.badge.plus")
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("versions.batchAlbum")
+
+            Button { export(selectedEntries) } label: {
+                dockLabel("Export", icon: "square.and.arrow.down", tint: .tan)
+            }
+            .buttonStyle(.plain)
+            .contextMenu {
+                Button { export(selectedEntries) } label: { Label("Save to Photos", systemImage: "square.and.arrow.down") }
+                Button { export(selectedEntries, format: .jpeg) } label: { Label("Save as JPEG", systemImage: "doc.richtext") }
+                Button { albumExport = AlbumExportBox(entries: selectedEntries) } label: { Label("Save to Album…", systemImage: "rectangle.stack.badge.plus") }
+            }
+            .accessibilityIdentifier("versions.batchExport")
+
+            Button { shareEntries(selectedEntries) } label: {
+                dockLabel("Share", icon: "square.and.arrow.up")
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("versions.batchShare")
+
+            Button(role: .destructive) { deleteSelectedVersions() } label: {
+                dockLabel("Delete", icon: "trash", tint: .red)
+            }
+            .buttonStyle(.plain)
+            .opacity(canDelete ? 1 : 0.35)
+            .disabled(!canDelete)
+            .accessibilityIdentifier("versions.batchDelete")
         }
-        .font(.system(size: 19))
-        .disabled(selectedIDs.isEmpty || working)
-        .padding(.horizontal, 20).padding(.vertical, 12)
+        .opacity(disabled ? 0.35 : 1)
+        .disabled(disabled)
+        .padding(.horizontal, 8).padding(.vertical, 6)
         .background(.bar)
+    }
+
+    private func dockLabel(_ title: String, icon: String, tint: Color = .white) -> some View {
+        VStack(spacing: 4) {
+            Image(systemName: icon)
+                .font(.system(size: 18, weight: .semibold))
+                .frame(height: 20)
+            Text(title)
+                .font(.system(size: 10, weight: .medium))
+                .lineLimit(1)
+        }
+        .foregroundStyle(tint)
+        .frame(maxWidth: .infinity, minHeight: 48)
+        .contentShape(Rectangle())
     }
 
     // MARK: Per-Entry Menu & Actions
@@ -669,6 +732,11 @@ private struct VersionCard<MenuContent: View>: View {
     let selecting: Bool
     let isSelected: Bool
     let onTap: () -> Void
+    let onEdit: () -> Void
+    let onMakeMain: (() -> Void)?
+    let onAlbum: () -> Void
+    let onExport: () -> Void
+    let onDelete: (() -> Void)?
     @ViewBuilder let menu: () -> MenuContent
 
     var body: some View {
@@ -676,7 +744,7 @@ private struct VersionCard<MenuContent: View>: View {
             ZStack(alignment: .topTrailing) {
                 VersionImageView(shot: shot, entry: entry, store: store, maxSide: tall ? 1400 : 900)
                     .frame(maxWidth: .infinity)
-                    .frame(height: tall ? 290 : 210)
+                    .frame(height: tall ? 270 : 195)
                     .clipped()
                     .background(Color(white: 0.1))
 
@@ -692,38 +760,60 @@ private struct VersionCard<MenuContent: View>: View {
             .contentShape(Rectangle())
             .onTapGesture(perform: onTap)
 
-            HStack(spacing: 6) {
-                VStack(alignment: .leading, spacing: 1) {
-                    HStack(spacing: 4) {
-                        if entry.isMain {
-                            Image(systemName: "star.fill")
-                                .font(.system(size: 9))
-                                .foregroundStyle(Color.tan)
+            VStack(spacing: 0) {
+                HStack(spacing: 4) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(spacing: 4) {
+                            if entry.isMain {
+                                Image(systemName: "star.fill")
+                                    .font(.system(size: 9))
+                                    .foregroundStyle(Color.tan)
+                            }
+                            Text(entry.name)
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
                         }
-                        Text(entry.name)
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.white)
+                        Text(entry.lookSubtitle)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
-                    Text(entry.lookSubtitle)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 4)
-                if !selecting {
-                    Menu {
-                        menu()
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.85))
-                            .frame(width: 36, height: 36)
-                            .contentShape(Rectangle())
+                    Spacer(minLength: 2)
+                    if !selecting {
+                        Menu {
+                            menu()
+                        } label: {
+                            Image(systemName: "ellipsis")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 32, height: 32)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("More actions for \(entry.name)")
                     }
                 }
+                .padding(.horizontal, 10)
+                .padding(.top, 6)
+                .padding(.bottom, selecting ? 8 : 4)
+
+                if !selecting {
+                    Divider().background(Color.white.opacity(0.08))
+                    HStack(spacing: 0) {
+                        cardIcon("slider.horizontal.3", label: "Edit \(entry.name)", action: onEdit)
+                        if let onMakeMain {
+                            cardIcon("star", tint: .tan, label: "Make \(entry.name) Main", action: onMakeMain)
+                        }
+                        cardIcon("rectangle.stack.badge.plus", label: "Save \(entry.name) to album", action: onAlbum)
+                        if let onDelete {
+                            cardIcon("trash", tint: .red.opacity(0.9), label: "Delete \(entry.name)", action: onDelete)
+                        } else {
+                            cardIcon("square.and.arrow.down", tint: .tan, label: "Save \(entry.name) to Photos", action: onExport)
+                        }
+                    }
+                    .padding(.horizontal, 2)
+                }
             }
-            .padding(.horizontal, 10).padding(.vertical, 6)
             .background(Color(white: 0.12))
         }
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -732,6 +822,19 @@ private struct VersionCard<MenuContent: View>: View {
                 .stroke(isSelected ? Color.tan : Color.white.opacity(0.1), lineWidth: isSelected ? 2 : 1)
         )
         .accessibilityIdentifier("versions.card.\(entry.id)")
+    }
+
+    private func cardIcon(_ icon: String, tint: Color = .white.opacity(0.9), label: String,
+                          action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(maxWidth: .infinity, minHeight: 40)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
 }
 

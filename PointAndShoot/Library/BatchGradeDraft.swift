@@ -6,11 +6,13 @@ import Foundation
 /// and export, share, save to an album, save as Versions, or discard cleanly.
 struct BatchGradeDraft: Equatable {
     enum Source: Equatable {
+        case current
         case look(Look)
         case copiedGrade(EditRecipe)
 
         static func == (lhs: Source, rhs: Source) -> Bool {
             switch (lhs, rhs) {
+            case (.current, .current): true
             case (.look(let a), .look(let b)): a.id == b.id
             case (.copiedGrade(let a), .copiedGrade(let b)): a == b
             default: false
@@ -19,13 +21,24 @@ struct BatchGradeDraft: Equatable {
 
         var displayName: String {
             switch self {
+            case .current: "Current"
             case .look(let look): look.name
             case .copiedGrade(let recipe): Look.displayName(recipe.look) ?? "Copied Grade"
             }
         }
 
+        /// Optional filename / version label (`nil` when keeping each photo's current grade).
+        var exportLabel: String? {
+            switch self {
+            case .current: nil
+            case .look, .copiedGrade: displayName
+            }
+        }
+
         func apply(to mainRecipe: EditRecipe) -> EditRecipe {
             switch self {
+            case .current:
+                mainRecipe
             case .look(let look):
                 mainRecipe.withLook(look)
             case .copiedGrade(let copied):
@@ -55,7 +68,12 @@ struct BatchGradeDraft: Equatable {
         }
     }
 
-    var title: String { "Try \(source.displayName)" }
+    var title: String {
+        switch source {
+        case .current: "Try Grade"
+        case .look, .copiedGrade: "Try \(source.displayName)"
+        }
+    }
 
     func entry(for shotID: UUID) -> Entry? {
         entries.first { $0.shotID == shotID }
@@ -83,10 +101,24 @@ struct BatchGradeDraft: Equatable {
 
     /// Switches the whole batch to a different Look while keeping each photo's crop and RAW develop.
     mutating func applyLookToAll(_ look: Look, mainRecipes: [UUID: EditRecipe]) {
-        source = .look(look)
+        applySourceToAll(.look(look), mainRecipes: mainRecipes)
+    }
+
+    /// Applies a copied grade across the whole batch while keeping each photo's crop and RAW develop.
+    mutating func applyCopiedGradeToAll(_ copied: EditRecipe, mainRecipes: [UUID: EditRecipe]) {
+        applySourceToAll(.copiedGrade(copied), mainRecipes: mainRecipes)
+    }
+
+    /// Resets the whole batch back to each photo's current saved Main recipe.
+    mutating func resetAllToCurrent(mainRecipes: [UUID: EditRecipe]) {
+        applySourceToAll(.current, mainRecipes: mainRecipes)
+    }
+
+    private mutating func applySourceToAll(_ newSource: Source, mainRecipes: [UUID: EditRecipe]) {
+        source = newSource
         for idx in entries.indices {
             let main = mainRecipes[entries[idx].shotID] ?? entries[idx].recipe
-            entries[idx].recipe = main.withLook(look)
+            entries[idx].recipe = newSource.apply(to: main)
             entries[idx].tweaked = false
             entries[idx].revision &+= 1
         }
@@ -98,7 +130,7 @@ struct BatchGradeDraft: Equatable {
         return entries.compactMap { entry in
             if let filter, !filter.contains(entry.shotID) { return nil }
             guard let shot = shotsByID[entry.shotID] else { return nil }
-            return ShotExporter.Item(shot: shot, recipe: entry.recipe, label: source.displayName)
+            return ShotExporter.Item(shot: shot, recipe: entry.recipe, label: source.exportLabel)
         }
     }
 }

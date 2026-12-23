@@ -283,7 +283,6 @@ struct PhotoViewer: View {
             Text("Saves the original RAW file. A zip also includes the photo's grade, and Import Archive in Preferences brings it back.")
         }
         .overlay(alignment: .topLeading) { RollCountProbe(store: store).padding(.top, 2) }
-        .overlay(alignment: .topLeading) { versionsPill(currentShot) }
         .overlay(alignment: .topTrailing) { zoomCropButton(currentShot) }
         .overlay(alignment: .topTrailing) {
             if TestHooks.isUITest {
@@ -593,35 +592,6 @@ struct PhotoViewer: View {
         }
     }
 
-    /// Seamless 1-tap jump into Versions & Compare right from the roll whenever the photo
-    /// has alternate edit versions.
-    @ViewBuilder
-    private func versionsPill(_ shot: Shot?) -> some View {
-        if !chromeHidden, dragY == 0, !showGrid, let shot,
-           let extra = store.versionCounts[shot.id], extra > 0 {
-            Button {
-                Haptics.selectionChanged()
-                comparingVersions = shot
-            } label: {
-                Label("\(extra + 1) Edits", systemImage: "square.on.square")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Color.tan)
-                    .padding(.horizontal, 12)
-                    .frame(height: 34)
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .environment(\.colorScheme, .dark)
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(PressScaleStyle(scale: 0.94))
-            .padding(.leading, 14)
-            .padding(.top, sideways ? 64 : 108)
-            .transition(.opacity)
-            .accessibilityIdentifier("viewer.versions")
-            .accessibilityLabel("Compare \(extra + 1) edit versions")
-        }
-    }
-
     /// Branches a new persistent edit version of `shot` directly from the roll, turning the
     /// screen upright first when held sideways (just like `edit(_:)`).
     private func editNewVersion(_ shot: Shot) {
@@ -768,29 +738,37 @@ struct PhotoViewer: View {
         }
     }
 
-    /// Upright: grid · Edit · Export above the filmstrip. Sideways: one row, with the
-    /// filmstrip between them, so more of the photo shows.
+    /// Upright: grid · (Versions + Edit) · (Album + Export) above the filmstrip. Sideways:
+    /// one row, with the filmstrip between grid and the action cluster, so more of the photo shows.
     private func bottomBar(_ shot: Shot?) -> some View {
         Group {
             if sideways {
-                HStack(spacing: 14) {
+                HStack(spacing: 10) {
                     circleButton("square.grid.2x2", id: "viewer.grid") { returnToGrid() }
                     Filmstrip(store: store, selectedID: $selectedID, scrubState: scrubState)
                         .frame(height: 54)
+                    versionsButton(shot)
                     editButton(shot)
+                    albumButton(shot)
                     exportButton(shot)
                 }
-                .padding(.horizontal, 20)
+                .padding(.horizontal, 16)
             } else {
                 VStack(spacing: 10) {
-                    HStack {
+                    HStack(spacing: 0) {
                         circleButton("square.grid.2x2", id: "viewer.grid") { returnToGrid() }
-                        Spacer()
-                        editButton(shot)
-                        Spacer()
-                        exportButton(shot)
+                        Spacer(minLength: 8)
+                        HStack(spacing: 8) {
+                            versionsButton(shot)
+                            editButton(shot)
+                        }
+                        Spacer(minLength: 8)
+                        HStack(spacing: 8) {
+                            albumButton(shot)
+                            exportButton(shot)
+                        }
                     }
-                    .padding(.horizontal, 20)
+                    .padding(.horizontal, 18)
                     Filmstrip(store: store, selectedID: $selectedID, scrubState: scrubState)
                         .frame(height: 54)
                 }
@@ -803,6 +781,65 @@ struct PhotoViewer: View {
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
         )
+    }
+
+    /// 1-tap Versions & Compare right beside Edit; glows tan with the count once a photo has
+    /// multiple edits. Hold to branch a new edit straight into the editor.
+    private func versionsButton(_ shot: Shot?) -> some View {
+        let extra = shot.flatMap { store.versionCounts[$0.id] } ?? 0
+        return Button {
+            guard let shot else { return }
+            Haptics.selectionChanged()
+            comparingVersions = shot
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "square.on.square")
+                    .font(.system(size: 16, weight: .semibold))
+                if extra > 0 {
+                    Text("\(extra + 1)")
+                        .font(.system(size: 12, weight: .bold).monospacedDigit())
+                }
+            }
+            .foregroundStyle(extra > 0 ? Color.tan : .white)
+            .padding(.horizontal, extra > 0 ? 11 : 0)
+            .frame(minWidth: 44, height: 44)
+            .background(.ultraThinMaterial, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(PressScaleStyle(scale: 0.94))
+        .contextMenu {
+            if let shot {
+                Button { comparingVersions = shot } label: {
+                    Label(extra > 0 ? "Compare \(extra + 1) Edits" : "Versions & Compare", systemImage: "square.on.square")
+                }
+                Button { editNewVersion(shot) } label: {
+                    Label("New Edit Version", systemImage: "plus.square.on.square")
+                }
+                .disabled(awaitingFirstSettle(shot) || editPending)
+            }
+        }
+        .disabled(shot == nil || working)
+        .accessibilityIdentifier("viewer.versions")
+        .accessibilityLabel(extra > 0 ? "Compare \(extra + 1) edit versions" : "Edit versions and compare")
+    }
+
+    /// 1-tap Save to Album (new or existing Photos album, with HEIF/JPEG toggle).
+    private func albumButton(_ shot: Shot?) -> some View {
+        Button {
+            Haptics.selectionChanged()
+            showAlbumPicker = true
+        } label: {
+            Image(systemName: "rectangle.stack.badge.plus")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 44, height: 44)
+                .background(.ultraThinMaterial, in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(PressScaleStyle(scale: 0.94))
+        .disabled(shot == nil || working)
+        .accessibilityIdentifier("viewer.exportAlbum")
+        .accessibilityLabel("Save to album")
     }
 
     private func editButton(_ shot: Shot?) -> some View {
@@ -896,26 +933,6 @@ struct PhotoViewer: View {
                     .accessibilityIdentifier("viewer.resetCrop")
             }
             Divider()
-            if let shot {
-                let extra = store.versionCounts[shot.id] ?? 0
-                Button {
-                    comparingVersions = shot
-                } label: {
-                    Label(extra > 0 ? "Versions & Compare (\(extra + 1))…" : "Versions & Compare…",
-                          systemImage: "square.on.square")
-                }
-                .accessibilityIdentifier("viewer.compareVersions")
-                Button {
-                    editNewVersion(shot)
-                } label: {
-                    Label("New Edit Version…", systemImage: "plus.square.on.square")
-                }
-                .disabled(awaitingFirstSettle(shot) || editPending)
-                .accessibilityIdentifier("viewer.newVersion")
-            }
-            Divider()
-            Button { showAlbumPicker = true } label: { Label("Save to Album…", systemImage: "rectangle.stack.badge.plus") }
-                .accessibilityIdentifier("viewer.exportAlbum")
             Button { confirmArchive = true } label: { Label("Archive RAW…", systemImage: "archivebox") }
                 .accessibilityIdentifier("viewer.archive")
             Divider()

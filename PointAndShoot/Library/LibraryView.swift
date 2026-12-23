@@ -89,7 +89,6 @@ struct RollGrid: View, Equatable {
     @State private var confirmTrash = false
     @State private var showLookPicker = false
     @State private var showAlbumPicker = false
-    @State private var showTryLookPicker = false
     @State private var batchTrySession: BatchTryLaunch?
 
     private struct BatchTryLaunch: Identifiable {
@@ -211,17 +210,6 @@ struct RollGrid: View, Equatable {
                     }
                     .presentationDetents([.medium, .large])
                 }
-                Color.clear.sheet(isPresented: $showTryLookPicker) {
-                    LookPickerSheet(title: selected.count == 1 ? "Try Look" : "Try Look on \(selected.count)") { look in
-                        showTryLookPicker = false
-                        let shots = selectedShots
-                        guard !shots.isEmpty else { return }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                            batchTrySession = BatchTryLaunch(shots: shots, source: .look(look))
-                        }
-                    }
-                    .presentationDetents([.medium, .large])
-                }
                 Color.clear.fullScreenCover(item: $batchTrySession) { launch in
                     BatchTryGradeView(shots: launch.shots, source: launch.source, store: store, camera: camera)
                 }
@@ -289,40 +277,52 @@ struct RollGrid: View, Equatable {
     }
 
     private var selectionBar: some View {
-        HStack(spacing: 22) {
-            Text(selected.count == 1 ? "1 photo" : "\(selected.count) photos")
-                .font(.system(size: 13)).foregroundStyle(.secondary)
-            Spacer()
-            Button { export() } label: { Image(systemName: "square.and.arrow.down") }
-                .contextMenu {
-                    Button { export() } label: { Label("Save to Photos", systemImage: "square.and.arrow.down") }
-                    Button { export(format: .jpeg) } label: { Label("Save as JPEG", systemImage: "doc.richtext") }
-                    Button { showAlbumPicker = true } label: { Label("Save to Album…", systemImage: "rectangle.stack.badge.plus") }
-                }
-                .accessibilityIdentifier("grid.export")
-            Button { shareSelected() } label: { Image(systemName: "square.and.arrow.up") }
-                .accessibilityIdentifier("grid.share")
-            Menu {
+        let disabled = selected.isEmpty || working
+        return HStack(spacing: 0) {
+            Button {
+                let shots = selectedShots
+                guard !shots.isEmpty else { return }
+                Haptics.selectionChanged()
+                let initial: BatchGradeDraft.Source = EditClipboard.recipe.map { .copiedGrade($0) } ?? .current
+                batchTrySession = BatchTryLaunch(shots: shots, source: initial)
+            } label: {
+                dockLabel("Try", icon: "wand.and.stars", tint: .tan)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("grid.tryGrade")
+
+            Button {
+                Haptics.selectionChanged()
+                showAlbumPicker = true
+            } label: {
+                dockLabel("Album", icon: "rectangle.stack.badge.plus")
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("grid.exportAlbum")
+
+            Button { export() } label: {
+                dockLabel("Export", icon: "square.and.arrow.down")
+            }
+            .buttonStyle(.plain)
+            .contextMenu {
+                Button { export() } label: { Label("Save to Photos", systemImage: "square.and.arrow.down") }
+                Button { export(format: .jpeg) } label: { Label("Save as JPEG", systemImage: "doc.richtext") }
                 Button { showAlbumPicker = true } label: { Label("Save to Album…", systemImage: "rectangle.stack.badge.plus") }
-                    .accessibilityIdentifier("grid.exportAlbum")
-                Button { export(format: .jpeg) } label: { Label("Export as JPEG", systemImage: "square.and.arrow.down") }
+            }
+            .accessibilityIdentifier("grid.export")
+
+            Button { shareSelected() } label: {
+                dockLabel("Share", icon: "square.and.arrow.up")
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("grid.share")
+
+            Menu {
+                Button { export(format: .jpeg) } label: { Label("Export as JPEG", systemImage: "doc.richtext") }
                     .accessibilityIdentifier("grid.exportJPEG")
                 Divider()
                 Button { store.setKeep(true, for: Array(selected)) } label: { Label("Keep", systemImage: "bookmark") }
                 Button { store.setKeep(false, for: Array(selected)) } label: { Label("Don't Keep", systemImage: "bookmark.slash") }
-                Divider()
-                Button { confirmArchive = true } label: { Label("Archive RAW…", systemImage: "archivebox") }
-                    .accessibilityIdentifier("grid.archive")
-                Divider()
-                // Non-destructive batch preview without touching Main grades.
-                Button { showTryLookPicker = true } label: { Label("Try Look (Preview)…", systemImage: "eye") }
-                    .accessibilityIdentifier("grid.tryLook")
-                Button {
-                    guard let copied = EditClipboard.recipe, !selectedShots.isEmpty else { return }
-                    batchTrySession = BatchTryLaunch(shots: selectedShots, source: .copiedGrade(copied))
-                } label: { Label("Try Copied Grade…", systemImage: "eye.circle") }
-                .disabled(EditClipboard.recipe == nil)
-                .accessibilityIdentifier("grid.tryCopiedGrade")
                 Divider()
                 // A look onto every selected photo (a sheet: 20 looks don't fit a submenu).
                 Button { showLookPicker = true } label: { Label("Apply Look…", systemImage: "camera.filters") }
@@ -339,24 +339,46 @@ struct RollGrid: View, Equatable {
                     flash("Grade pasted onto \(selected.count)")
                 } label: { Label("Paste Grade", systemImage: "doc.on.clipboard") }
                 .disabled(EditClipboard.recipe == nil)
-            } label: { Image(systemName: "ellipsis.circle") }
+                Divider()
+                Button { confirmArchive = true } label: { Label("Archive RAW…", systemImage: "archivebox") }
+                    .accessibilityIdentifier("grid.archive")
+            } label: {
+                dockLabel("More", icon: "ellipsis.circle")
+            }
             .accessibilityIdentifier("grid.more")
-            Button(role: .destructive) { confirmTrash = true } label: { Image(systemName: "trash") }
-                .tint(.red)
-                // Its own anchor (one presentation per view).
-                .confirmationDialog(selected.count == 1 ? "Delete this photo?" : "Delete \(selected.count) photos?",
-                                    isPresented: $confirmTrash, titleVisibility: .visible) {
-                    Button("Move to Trash", role: .destructive) { trashSelected() }
-                } message: {
-                    Text(selected.count == 1 ? "It moves to the Trash, where you can put it back for 30 days."
-                         : "They move to the Trash, where you can put them back for 30 days.")
-                }
-                .accessibilityIdentifier("grid.delete")
+
+            Button(role: .destructive) { confirmTrash = true } label: {
+                dockLabel("Delete", icon: "trash", tint: .red)
+            }
+            .buttonStyle(.plain)
+            // Its own anchor (one presentation per view).
+            .confirmationDialog(selected.count == 1 ? "Delete this photo?" : "Delete \(selected.count) photos?",
+                                isPresented: $confirmTrash, titleVisibility: .visible) {
+                Button("Move to Trash", role: .destructive) { trashSelected() }
+            } message: {
+                Text(selected.count == 1 ? "It moves to the Trash, where you can put it back for 30 days."
+                     : "They move to the Trash, where you can put them back for 30 days.")
+            }
+            .accessibilityIdentifier("grid.delete")
         }
-        .font(.system(size: 19))
-        .disabled(selected.isEmpty || working)
-        .padding(.horizontal, 20).padding(.vertical, 12)
+        .opacity(disabled ? 0.35 : 1)
+        .disabled(disabled)
+        .padding(.horizontal, 6).padding(.vertical, 6)
         .background(.bar)
+    }
+
+    private func dockLabel(_ title: String, icon: String, tint: Color = .white) -> some View {
+        VStack(spacing: 4) {
+            Image(systemName: icon)
+                .font(.system(size: 18, weight: .semibold))
+                .frame(height: 20)
+            Text(title)
+                .font(.system(size: 10, weight: .medium))
+                .lineLimit(1)
+        }
+        .foregroundStyle(tint)
+        .frame(maxWidth: .infinity, minHeight: 48)
+        .contentShape(Rectangle())
     }
 
     private func applyLook(_ look: Look) {
