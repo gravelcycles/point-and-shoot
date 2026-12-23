@@ -69,11 +69,14 @@ final class ShotStore {
     /// grid/filmstrip thumbnails or blow past iOS memory limits when swiping through 200+ photos.
     @ObservationIgnored private let thumbCache = NSCache<NSString, UIImage>()
     @ObservationIgnored private let previewCache = NSCache<NSString, UIImage>()
+    @ObservationIgnored private let versionThumbCache = NSCache<NSString, UIImage>()
     @ObservationIgnored private let versionPreviewCache = NSCache<NSString, UIImage>()
     @ObservationIgnored private var inFlightImages: [NSString: Task<UIImage?, Never>] = [:]
-    @ObservationIgnored private var inFlightVersionPreviews: [NSString: Task<UIImage?, Never>] = [:]
+    @ObservationIgnored private var inFlightVersionPreviews: [NSString: InFlightVersionPreview] = [:]
     @ObservationIgnored private var prefetchTask: Task<Void, Never>?
     @ObservationIgnored private var prewarmNewestTask: Task<Void, Never>?
+    @ObservationIgnored private var versionPrefetchTask: Task<Void, Never>?
+    @ObservationIgnored private var tryPrewarmTask: Task<Void, Never>?
     nonisolated private static let versionPreviewLimiter = VersionPreviewLimiter(limit: 2)
     /// Serial background queue for shot metadata writes & folder removals so async deletes
     /// and subsequent Undos never race on disk and never block the main thread.
@@ -94,8 +97,10 @@ final class ShotStore {
         thumbCache.totalCostLimit = 96 * 1024 * 1024
         previewCache.countLimit = 12
         previewCache.totalCostLimit = 150 * 1024 * 1024
-        versionPreviewCache.countLimit = 48
-        versionPreviewCache.totalCostLimit = 80 * 1024 * 1024
+        versionThumbCache.countLimit = 400
+        versionThumbCache.totalCostLimit = 64 * 1024 * 1024
+        versionPreviewCache.countLimit = 16
+        versionPreviewCache.totalCostLimit = 128 * 1024 * 1024
     }
 
     func dir(_ id: UUID) -> URL { root.appendingPathComponent(id.uuidString, isDirectory: true) }
@@ -910,10 +915,14 @@ final class ShotStore {
     @discardableResult
     private func persistVersions(_ list: [EditVersion], for id: UUID) -> Bool {
         let url = versionsURL(for: id)
+        let shotDir = dir(id)
         if list.isEmpty {
             try? FileManager.default.removeItem(at: url)
             versionsCache[id] = []
             versionCounts.removeValue(forKey: id)
+            ioQueue.async {
+                Self.pruneVersionCache(in: shotDir, keepingPrefixes: [])
+            }
             return true
         }
         do {
@@ -924,6 +933,10 @@ final class ShotStore {
         }
         versionsCache[id] = list
         versionCounts[id] = list.count
+        let validPrefixes = Set(list.map { "\($0.id.uuidString)-r\($0.revision)-" })
+        ioQueue.async {
+            Self.pruneVersionCache(in: shotDir, keepingPrefixes: validPrefixes)
+        }
         return true
     }
 
@@ -1233,61 +1246,279 @@ final class ShotStore {
         return applied
     }
 
-    private static func versionPreviewTier(for maxSide: CGFloat) -> Int {
+    private struct InFlightVersionPreview {
+        let token: UUID
+        let task: Task<UIImage?, Never>
+        var waiters: Int
+    }
+
+    nonisolated static func versionPreviewTier(for maxSide: CGFloat) -> Int {
         if maxSide <= 480 { return 360 }
         if maxSide <= 1000 { return 900 }
         return 1800
     }
 
-    private func versionPreviewKey(shotID: UUID, versionID: UUID, revision: Int, maxSide: CGFloat) -> NSString {
-        "\(shotID.uuidString)-\(versionID.uuidString)-r\(revision)-s\(Self.versionPreviewTier(for: maxSide))" as NSString
+    nonisolated static func versionCacheDir(in shotDir: URL) -> URL {
+        shotDir.appendingPathComponent("versions", isDirectory: true)
+    }
+
+    nonisolated static func versionCacheURL(in shotDir: URL, versionID: UUID, revision: Int, tier: Int) -> URL {
+        versionCacheDir(in: shotDir)
+            .appendingPathComponent("\(versionID.uuidString)-r\(revision)-s\(tier).jpg")
+    }
+
+    func versionCacheURL(shotID: UUID, versionID: UUID, revision: Int, maxSide: CGFloat) -> URL {
+        Self.versionCacheURL(in: dir(shotID), versionID: versionID, revision: revision,
+                             tier: Self.versionPreviewTier(for: maxSide))
+    }
+
+    private func versionCache(for tier: Int) -> NSCache<NSString, UIImage> {
+        tier <= 360 ? versionThumbCache : versionPreviewCache
+    }
+
+    private func versionPreviewKey(shotID: UUID, versionID: UUID, revision: Int, tier: Int) -> NSString {
+        "\(shotID.uuidString)-\(versionID.uuidString)-r\(revision)-s\(tier)" as NSString
     }
 
     func cachedVersionPreview(shotID: UUID, versionID: UUID, revision: Int, maxSide: CGFloat = 1280) -> UIImage? {
-        versionPreviewCache.object(forKey: versionPreviewKey(shotID: shotID, versionID: versionID, revision: revision, maxSide: maxSide))
+        let tier = Self.versionPreviewTier(for: maxSide)
+        return versionCache(for: tier).object(forKey: versionPreviewKey(shotID: shotID, versionID: versionID,
+                                                                        revision: revision, tier: tier))
     }
 
-    /// Renders a graded preview image for an alternate edit version off the main thread and
-    /// caches it by `(shotID, versionID, revision, sizeTier)` with bounded concurrency (2)
-    /// and in-flight deduplication so scrolling a try grid never sparks a concurrent RAW storm.
+    /// Removes cached version JPEGs in `Shots/<id>/versions/` that no longer match any active
+    /// `(versionID, revision)`. Deletes the folder when no versions remain.
+    private nonisolated static func pruneVersionCache(in shotDir: URL, keepingPrefixes: Set<String>) {
+        let fm = FileManager.default
+        let cacheDir = versionCacheDir(in: shotDir)
+        guard fm.fileExists(atPath: cacheDir.path) else { return }
+        if keepingPrefixes.isEmpty {
+            try? fm.removeItem(at: cacheDir)
+            return
+        }
+        guard let entries = try? fm.contentsOfDirectory(at: cacheDir, includingPropertiesForKeys: nil) else { return }
+        for entry in entries {
+            let name = entry.lastPathComponent
+            if !keepingPrefixes.contains(where: { name.hasPrefix($0) }) {
+                try? fm.removeItem(at: entry)
+            }
+        }
+    }
+
+    /// Decodes a cached version JPEG from disk if available (exact tier, or downsampled from a
+    /// larger cached tier of the same `(versionID, revision)` so switching from full-screen to
+    /// grid never re-develops the RAW).
+    private nonisolated static func readCachedVersionImage(in shotDir: URL, versionID: UUID,
+                                                           revision: Int, tier: Int) -> UIImage? {
+        let fm = FileManager.default
+        let exact = versionCacheURL(in: shotDir, versionID: versionID, revision: revision, tier: tier)
+        if fm.fileExists(atPath: exact.path), let raw = UIImage(contentsOfFile: exact.path) {
+            return raw.preparingForDisplay() ?? raw
+        }
+        let higherTiers: [Int] = tier == 360 ? [900, 1800] : (tier == 900 ? [1800] : [])
+        for larger in higherTiers {
+            let url = versionCacheURL(in: shotDir, versionID: versionID, revision: revision, tier: larger)
+            if fm.fileExists(atPath: url.path),
+               let downsampled = decodeDownsampled(url: url, maxPixelSize: tier) {
+                return downsampled
+            }
+        }
+        return nil
+    }
+
+    private nonisolated static func writeCachedVersionJPEG(_ image: CIImage, to url: URL, quality: Double) {
+        let fm = FileManager.default
+        var cacheDir = url.deletingLastPathComponent()
+        if !fm.fileExists(atPath: cacheDir.path) {
+            try? fm.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+            var rv = URLResourceValues()
+            rv.isExcludedFromBackup = true
+            try? cacheDir.setResourceValues(rv)
+        }
+        let q = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)
+        guard let data = EditPipeline.context.jpegRepresentation(of: image,
+                                                                 colorSpace: EditPipeline.displayColorSpace,
+                                                                 options: [q: quality]) else { return }
+        try? data.write(to: url, options: .atomic)
+    }
+
+    /// Returns a graded preview image for an alternate edit version / album try.
+    /// Lookup order: split RAM cache (`versionThumbCache` / `versionPreviewCache`) → persistent
+    /// disk JPEG cache (`Shots/<id>/versions/<versionID>-r<rev>-s<tier>.jpg`, or downsampled from
+    /// a larger cached tier) → off-main RAW render (capped at 2 concurrent) that writes back to
+    /// disk (plus a 360 px thumb alongside any larger render).
     func versionPreview(shot: Shot, version: EditVersion, maxSide: CGFloat = 1280) async -> UIImage? {
-        let key = versionPreviewKey(shotID: shot.id, versionID: version.id, revision: version.revision, maxSide: maxSide)
-        if let hit = versionPreviewCache.object(forKey: key) { return hit }
-        if let existing = inFlightVersionPreviews[key] { return await existing.value }
+        let tier = Self.versionPreviewTier(for: maxSide)
+        let key = versionPreviewKey(shotID: shot.id, versionID: version.id, revision: version.revision, tier: tier)
+        let ramCache = versionCache(for: tier)
+        if let hit = ramCache.object(forKey: key) { return hit }
+        if var existing = inFlightVersionPreviews[key] {
+            existing.waiters += 1
+            inFlightVersionPreviews[key] = existing
+            let token = existing.token
+            let task = existing.task
+            return await withTaskCancellationHandler {
+                await task.value
+            } onCancel: {
+                Task { @MainActor [weak self] in
+                    self?.releaseVersionPreviewWaiter(for: key, token: token)
+                }
+            }
+        }
+
         let currentShot = self.shot(shot.id) ?? shot
         let shotDir = dir(currentShot.id)
         let recipe = normalizedRecipe(version.recipe, for: currentShot.id)
-        let targetSide = CGFloat(Self.versionPreviewTier(for: maxSide))
+        let versionID = version.id
+        let revision = version.revision
+        let targetSide = CGFloat(tier)
+        let token = UUID()
         let task = Task<UIImage?, Never> { [weak self] in
             let rendered = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+                guard !Task.isCancelled else { return nil }
+                // Fast disk cache hit: never waits behind slow RAW renders.
+                if let diskHit = Self.readCachedVersionImage(in: shotDir, versionID: versionID,
+                                                             revision: revision, tier: tier) {
+                    return diskHit
+                }
                 guard !Task.isCancelled else { return nil }
                 await Self.versionPreviewLimiter.acquire()
                 defer { Task { await Self.versionPreviewLimiter.release() } }
                 guard !Task.isCancelled else { return nil }
+                // Re-check disk in case a larger tier just wrote our thumb while we waited.
+                if let diskHit = Self.readCachedVersionImage(in: shotDir, versionID: versionID,
+                                                             revision: revision, tier: tier) {
+                    return diskHit
+                }
                 let r = (recipe.rawInitialized || !currentShot.isRAW) ? recipe
                     : ShotRenderer.prepare(recipe, shot: currentShot, in: shotDir)
-                guard !Task.isCancelled,
-                      let ci = ShotRenderer.render(currentShot, in: shotDir, recipe: r, maxSide: targetSide),
-                      !Task.isCancelled,
+                guard let ci = ShotRenderer.render(currentShot, in: shotDir, recipe: r, maxSide: targetSide),
                       let cg = EditPipeline.context.createCGImage(ci, from: ci.extent, format: .RGBA8,
                                                                   colorSpace: EditPipeline.displayColorSpace)
                 else { return nil }
-                return UIImage(cgImage: cg)
+                let img = UIImage(cgImage: cg)
+                let ready = img.preparingForDisplay() ?? img
+                // Persist to disk so repeat visits, app restarts, and RAM evictions are instant.
+                let exactURL = Self.versionCacheURL(in: shotDir, versionID: versionID, revision: revision, tier: tier)
+                let quality: Double = tier <= 360 ? 0.85 : (tier <= 900 ? 0.88 : 0.90)
+                Self.writeCachedVersionJPEG(ci, to: exactURL, quality: quality)
+                if tier > 360 {
+                    let thumbURL = Self.versionCacheURL(in: shotDir, versionID: versionID, revision: revision, tier: 360)
+                    if !FileManager.default.fileExists(atPath: thumbURL.path) {
+                        let thumb = ShotRenderer.scaled(ci, maxSide: 360)
+                        Self.writeCachedVersionJPEG(thumb, to: thumbURL, quality: 0.85)
+                    }
+                }
+                return ready
             }.value
             guard let self else { return rendered }
-            self.inFlightVersionPreviews.removeValue(forKey: key)
+            if self.inFlightVersionPreviews[key]?.token == token {
+                self.inFlightVersionPreviews.removeValue(forKey: key)
+            }
+            // If the version was edited or deleted while rendering, drop the stale files and skip RAM cache.
+            let currentVersions = self.versions(for: currentShot.id)
+            guard currentVersions.contains(where: { $0.id == versionID && $0.revision == revision }) else {
+                let validPrefixes = Set(currentVersions.map { "\($0.id.uuidString)-r\($0.revision)-" })
+                self.ioQueue.async {
+                    Self.pruneVersionCache(in: shotDir, keepingPrefixes: validPrefixes)
+                }
+                return nil
+            }
             if let rendered {
                 let cost = Self.bitmapByteCost(rendered)
-                self.versionPreviewCache.setObject(rendered, forKey: key, cost: cost)
+                self.versionCache(for: tier).setObject(rendered, forKey: key, cost: cost)
             }
             return rendered
         }
-        inFlightVersionPreviews[key] = task
+        inFlightVersionPreviews[key] = InFlightVersionPreview(token: token, task: task, waiters: 1)
         return await withTaskCancellationHandler {
             await task.value
         } onCancel: {
-            task.cancel()
+            Task { @MainActor [weak self] in
+                self?.releaseVersionPreviewWaiter(for: key, token: token)
+            }
         }
+    }
+
+    private func releaseVersionPreviewWaiter(for key: NSString, token: UUID) {
+        guard var entry = inFlightVersionPreviews[key], entry.token == token else { return }
+        entry.waiters -= 1
+        if entry.waiters <= 0 {
+            inFlightVersionPreviews.removeValue(forKey: key)
+            entry.task.cancel()
+        } else {
+            inFlightVersionPreviews[key] = entry
+        }
+    }
+
+    /// Pre-renders / pre-decodes neighboring try previews (±1, then ±2) in the background so
+    /// swiping in an album's full-screen pager or Compare lands on already-cached images.
+    func prefetchTryPreviews(shots: [Shot], around shotID: UUID?, attempts: [AlbumTry],
+                             maxSide: CGFloat = 1280, radius: Int = 2) {
+        tryPrewarmTask?.cancel()
+        tryPrewarmTask = nil
+        versionPrefetchTask?.cancel()
+        guard let shotID, !attempts.isEmpty,
+              let index = shots.firstIndex(where: { $0.id == shotID }), shots.count > 1 else { return }
+        var neighbors: [Shot] = []
+        neighbors.reserveCapacity(radius * 2)
+        for d in 1...radius {
+            if index + d < shots.count { neighbors.append(shots[index + d]) }
+            if index - d >= 0 { neighbors.append(shots[index - d]) }
+        }
+        guard !neighbors.isEmpty else { return }
+        versionPrefetchTask = Task(priority: .utility) { [weak self] in
+            for shot in neighbors {
+                for attempt in attempts {
+                    guard !Task.isCancelled, let self else { return }
+                    guard let version = self.tryVersion(attempt, for: shot.id) else { continue }
+                    if self.cachedVersionPreview(shotID: shot.id, versionID: version.id,
+                                                 revision: version.revision, maxSide: maxSide) != nil {
+                        continue
+                    }
+                    _ = await self.versionPreview(shot: shot, version: version, maxSide: maxSide)
+                }
+            }
+        }
+    }
+
+    /// Quietly warms grid thumbnails for an album try into disk + RAM cache after visible tiles
+    /// have had first dibs, so scrolling or reopening the try later is instant.
+    func prewarmTryThumbs(shots: [Shot], attempt: AlbumTry) {
+        versionPrefetchTask?.cancel()
+        versionPrefetchTask = nil
+        tryPrewarmTask?.cancel()
+        guard !shots.isEmpty else { return }
+        tryPrewarmTask = Task(priority: .utility) { [weak self] in
+            try? await Task.sleep(for: .milliseconds(350))
+            for shot in shots {
+                guard !Task.isCancelled, let self else { return }
+                guard let version = self.tryVersion(attempt, for: shot.id) else { continue }
+                if self.cachedVersionPreview(shotID: shot.id, versionID: version.id,
+                                             revision: version.revision, maxSide: 360) != nil {
+                    continue
+                }
+                let thumbURL = self.versionCacheURL(shotID: shot.id, versionID: version.id,
+                                                    revision: version.revision, maxSide: 360)
+                let previewURL = self.versionCacheURL(shotID: shot.id, versionID: version.id,
+                                                      revision: version.revision, maxSide: 1280)
+                let alreadyOnDisk = await Task.detached(priority: .utility) {
+                    let fm = FileManager.default
+                    return fm.fileExists(atPath: thumbURL.path) || fm.fileExists(atPath: previewURL.path)
+                }.value
+                if alreadyOnDisk {
+                    continue
+                }
+                _ = await self.versionPreview(shot: shot, version: version, maxSide: 360)
+            }
+        }
+    }
+
+    func cancelTryPrefetch() {
+        versionPrefetchTask?.cancel()
+        versionPrefetchTask = nil
+        tryPrewarmTask?.cancel()
+        tryPrewarmTask = nil
     }
 
     /// Renders the graded preview and thumbnail, one shot at a time. The grade is settled

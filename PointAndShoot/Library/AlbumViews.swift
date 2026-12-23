@@ -391,6 +391,13 @@ struct AlbumView: View {
         return album?.name ?? "Album"
     }
 
+    private struct PrefetchKey: Equatable {
+        let edit: AlbumEdit
+        let pageID: UUID?
+        let tick: Int
+        let count: Int
+    }
+
     var body: some View {
         let shots = album.map { store.members(of: $0) } ?? []
         content(shots)
@@ -408,6 +415,18 @@ struct AlbumView: View {
                 }
             }
             .background { presentations(shots) }
+            .task(id: PrefetchKey(edit: edit, pageID: pageID, tick: tick, count: shots.count)) {
+                guard let attempt else {
+                    store.cancelTryPrefetch()
+                    return
+                }
+                if let pageID {
+                    store.prefetchTryPreviews(shots: shots, around: pageID, attempts: [attempt], maxSide: 1280)
+                } else {
+                    store.prewarmTryThumbs(shots: shots, attempt: attempt)
+                }
+            }
+            .onDisappear { store.cancelTryPrefetch() }
             .onChange(of: album?.tries.map(\.id) ?? []) { _, ids in
                 // The try showing was deleted: back to Main.
                 if case .attempt(let id) = edit, !ids.contains(id) { edit = .main }
@@ -937,6 +956,13 @@ struct AlbumCompareView: View {
 
     private var album: Album? { store.album(albumID) }
 
+    private struct ComparePrefetchKey: Equatable {
+        let pageID: UUID?
+        let first: AlbumEdit
+        let second: AlbumEdit
+        let count: Int
+    }
+
     var body: some View {
         let shots = album.map { store.members(of: $0) } ?? []
         NavigationStack {
@@ -977,6 +1003,18 @@ struct AlbumCompareView: View {
                 }
             }
             .onAppear { if pageID == nil { pageID = shots.first?.id } }
+            .task(id: ComparePrefetchKey(pageID: pageID, first: first, second: second, count: shots.count)) {
+                let attempts: [AlbumTry] = [first, second].compactMap { choice in
+                    if case .attempt(let id) = choice { return album?.tryNamed(id) }
+                    return nil
+                }
+                if attempts.isEmpty {
+                    store.cancelTryPrefetch()
+                } else {
+                    store.prefetchTryPreviews(shots: shots, around: pageID, attempts: attempts, maxSide: 1280, radius: 1)
+                }
+            }
+            .onDisappear { store.cancelTryPrefetch() }
         }
         .tint(.tan)
         .preferredColorScheme(.dark)

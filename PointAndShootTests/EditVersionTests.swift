@@ -118,4 +118,64 @@ final class EditVersionTests: XCTestCase {
         reloaded.restoreVersion(deleted, for: shot.id)
         XCTAssertEqual(reloaded.versionCounts[shot.id], 3)
     }
+
+    func testVersionPreviewDiskCacheSurvivesRestartAndCleansUpOnEditOrDelete() async throws {
+        let shot = try await store.add(original: jpeg(), fileExtension: "jpg", kind: .processed,
+                                       capturePreview: nil, recipe: EditRecipe())
+        let album = store.createAlbum(named: "Cache Test", with: [shot.id])
+        let attempt = try XCTUnwrap(store.addTry(to: album.id, source: .look("noir")))
+        let v = try XCTUnwrap(store.existingTryVersion(attempt.id, for: shot.id))
+
+        let previewURL = store.versionCacheURL(shotID: shot.id, versionID: v.id, revision: v.revision, maxSide: 1280)
+        let thumbURL = store.versionCacheURL(shotID: shot.id, versionID: v.id, revision: v.revision, maxSide: 360)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: previewURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: thumbURL.path))
+
+        // Rendering the full-screen preview writes both the preview JPEG and the 360 px thumb to disk.
+        let rendered = await store.versionPreview(shot: shot, version: v, maxSide: 1280)
+        XCTAssertNotNil(rendered)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: previewURL.path), "full-screen preview cached on disk")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: thumbURL.path), "360 px thumb written in same pass")
+
+        // Simulate app restart (fresh ShotStore, empty RAM caches) AND remove the original file so
+        // any re-render would fail: proving hits come purely from the disk cache.
+        let originalURL = store.originalURL(for: shot)
+        let backupOriginal = try Data(contentsOf: originalURL)
+        try FileManager.default.removeItem(at: originalURL)
+        try? FileManager.default.removeItem(at: store.dir(shot.id).appendingPathComponent("capture.jpg"))
+
+        let restarted = ShotStore(root: root)
+        await restarted.load()
+        let restartedShot = try XCTUnwrap(restarted.shot(shot.id))
+        let restartedVersion = try XCTUnwrap(restarted.existingTryVersion(attempt.id, for: shot.id))
+
+        let hitPreview = await restarted.versionPreview(shot: restartedShot, version: restartedVersion, maxSide: 1280)
+        XCTAssertNotNil(hitPreview, "preview loads from disk cache after restart without re-rendering original")
+
+        // Delete the thumb file and verify 360 px falls back to downsampling the cached 1800 px JPEG.
+        try FileManager.default.removeItem(at: thumbURL)
+        let hitThumb = await restarted.versionPreview(shot: restartedShot, version: restartedVersion, maxSide: 360)
+        XCTAssertNotNil(hitThumb, "thumb downsamples from cached preview JPEG without touching original")
+
+        // Restore original and edit the version: revision bumps and stale r0 cache files are pruned.
+        try backupOriginal.write(to: originalURL)
+        var edited = restartedVersion.recipe
+        edited.contrast = 35
+        let updated = try XCTUnwrap(restarted.updateVersion(restartedVersion.id, for: shot.id, recipe: edited))
+        await restarted.flushIO()
+        XCTAssertEqual(updated.revision, restartedVersion.revision + 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: previewURL.path), "old revision cache pruned on edit")
+
+        // Render new revision, then delete the try: versions cache folder is removed completely.
+        let newPreviewURL = restarted.versionCacheURL(shotID: shot.id, versionID: updated.id,
+                                                      revision: updated.revision, maxSide: 1280)
+        _ = await restarted.versionPreview(shot: restartedShot, version: updated, maxSide: 1280)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: newPreviewURL.path))
+
+        restarted.deleteTry(attempt.id, in: album.id)
+        await restarted.flushIO()
+        let cacheDir = ShotStore.versionCacheDir(in: restarted.dir(shot.id))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cacheDir.path),
+                       "versions cache folder removed once no versions remain")
+    }
 }
