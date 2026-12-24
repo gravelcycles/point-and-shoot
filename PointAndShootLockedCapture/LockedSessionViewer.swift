@@ -12,6 +12,9 @@ struct LockedSessionViewer: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var selectedID: String?
+    /// The thumbnail under the filmstrip's middle frame (follows `selectedID`, and sets it
+    /// while the strip is dragged).
+    @State private var stripID: String?
     @State private var awaitingCapture: Bool
     @State private var chromeHidden = false
     @State private var dragY: CGFloat = 0
@@ -316,27 +319,29 @@ struct LockedSessionViewer: View {
         )
     }
 
+    /// The roll below the photo, like the app's: drag it and the photo follows the thumbnail
+    /// under the fixed frame in the middle (it used to scroll without changing the photo).
+    /// Tap a thumbnail to bring it to the middle; tap the lock card there to open the library.
     private var filmstrip: some View {
-        ScrollViewReader { proxy in
+        let cell = CGSize(width: 40, height: 46)
+        return GeometryReader { geo in
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 3) {
-                    let seeAllSelected = selectedID == Self.seeAllID
+                LazyHStack(spacing: 4) {
                     ZStack {
                         Color.white.opacity(0.14)
                         Image(systemName: "lock.fill")
                             .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(.white.opacity(0.85))
                     }
-                    .frame(width: seeAllSelected ? 50 : 36, height: 46)
-                    .overlay(RoundedRectangle(cornerRadius: 3).stroke(Color.white, lineWidth: seeAllSelected ? 2 : 0))
+                    .frame(width: cell.width, height: cell.height)
                     .clipShape(RoundedRectangle(cornerRadius: 3))
                     .contentShape(Rectangle())
                     .onTapGesture {
-                        Haptics.selectionChanged()
-                        if seeAllSelected {
+                        if stripID == Self.seeAllID {
+                            Haptics.selectionChanged()
                             onOpenApp(.library, nil)
                         } else {
-                            selectedID = Self.seeAllID
+                            withAnimation(.snappy) { stripID = Self.seeAllID }
                         }
                     }
                     .id(Self.seeAllID)
@@ -344,34 +349,52 @@ struct LockedSessionViewer: View {
 
                     ForEach(store.shots) { shot in
                         let id = shot.id.uuidString
-                        let selected = id == selectedID
                         ZStack {
                             Color(white: 0.12)
                             if let thumb = shot.thumbnail {
                                 Image(uiImage: thumb).resizable().scaledToFill()
                             }
                         }
-                        .frame(width: selected ? 50 : 36, height: 46)
-                        .clipped()
-                        .overlay(RoundedRectangle(cornerRadius: 3).stroke(Color.white, lineWidth: selected ? 2 : 0))
+                        .frame(width: cell.width, height: cell.height)
                         .clipShape(RoundedRectangle(cornerRadius: 3))
                         .contentShape(Rectangle())
-                        .onTapGesture {
-                            Haptics.selectionChanged()
-                            selectedID = id
-                        }
+                        .onTapGesture { withAnimation(.snappy) { stripID = id } }
                         .id(id)
                     }
                 }
-                .padding(.horizontal, 16)
-                .animation(.snappy(duration: 0.2), value: selectedID)
+                .scrollTargetLayout()
             }
-            .onAppear { if let selectedID { proxy.scrollTo(selectedID, anchor: .center) } }
-            .onChange(of: selectedID) { _, id in
-                guard let id else { return }
-                withAnimation(.snappy) { proxy.scrollTo(id, anchor: .center) }
+            // Room for the first and last thumbnails to reach the middle.
+            .contentMargins(.horizontal, max(0, (geo.size.width - cell.width) / 2), for: .scrollContent)
+            .scrollTargetBehavior(.viewAligned)
+            .scrollPosition(id: $stripID, anchor: .center)
+            .overlay {
+                // The fixed selection frame the roll moves under.
+                RoundedRectangle(cornerRadius: 4)
+                    .stroke(Color.white, lineWidth: 2)
+                    .frame(width: cell.width + 4, height: cell.height + 4)
+                    .shadow(color: .black.opacity(0.6), radius: 3)
+                    .allowsHitTesting(false)
             }
         }
+        .frame(height: cell.height + 6)
+        .onAppear { stripID = Self.stripItem(selectedID) ?? stripID }
+        // Strip → photo, live while dragging.
+        .onChange(of: stripID) { _, id in
+            guard let id, id != selectedID else { return }
+            Haptics.selectionChanged()
+            selectedID = id
+        }
+        // Photo → strip (swiping the photo, a new shot, a delete).
+        .onChange(of: selectedID) { _, id in
+            guard let item = Self.stripItem(id), item != stripID else { return }
+            withAnimation(.snappy) { stripID = item }
+        }
+    }
+
+    /// The strip's item for a selection (the pending "Developing…" page has none).
+    private static func stripItem(_ id: String?) -> String? {
+        id == pendingID ? nil : id
     }
 
     private func delete(_ shot: LockedShot) {

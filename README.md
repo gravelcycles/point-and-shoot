@@ -323,7 +323,8 @@ Screen's camera button, or assign to the Action button.
 
 - **Phone locked:** a lightweight Point & Shoot camera opens instantly, with no unlock
   needed. You get a shutter, volume-button capture, and a "Full app" button that asks for
-  Face ID and continues in the app.
+  Face ID and continues in the app. Its photo viewer has the same roll underneath as the
+  app: drag it and the photo follows the thumbnail in the middle frame.
 - **Phone unlocked:** it opens the full app.
 
 Lock Screen shots are held safely and move into the library, with your Default Grade, the
