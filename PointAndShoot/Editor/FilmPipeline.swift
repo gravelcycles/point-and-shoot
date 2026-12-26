@@ -26,6 +26,10 @@ enum FilmPipeline {
         var grain: Double = 1
         /// Multiplies the look's grain size (0.25…3, 1 = as designed).
         var grainSize: Double = 1
+        /// Multi-scale organic grain clumping (0…1, Snapseed Grain Texture; 0 = single-scale).
+        var grainTexture: Double = 0
+        /// Pre-grain optical film MTF softening (0…1, Snapseed Grain Blur; 0 = sharp edges).
+        var grainBlur: Double = 0
         /// −1…1: monochrome grain … the look's … strongly coloured (Film tool).
         var grainColor: Double = 0
         /// Grain one pixel across at any size (Chromagraph's "Force Pixel Size Grain").
@@ -221,7 +225,8 @@ enum FilmPipeline {
             ])
 
         if s.grain > 0 && s.engine >= 7 {
-            x = addMeasuredGrain(to: x, stock: stock, amount: s.grain, size: s.grainSize, color: s.grainColor,
+            x = addMeasuredGrain(to: x, stock: stock, amount: s.grain, size: s.grainSize,
+                                 texture: s.grainTexture, blur: s.grainBlur, color: s.grainColor,
                                  pixel: s.pixelGrain, unit: unit, animate: s.animateGrain)
         } else if s.grain > 0 {
             x = addGrain(to: x, stock: stock, amount: s.grain, size: s.grainSize, color: s.grainColor,
@@ -437,14 +442,25 @@ enum FilmPipeline {
     /// Every intermediate image is opaque (see `addGrain`): the noise is made zero-mean
     /// before filtering, so the kernel's negative lobes never need values below 0 to be kept.
     private static func addMeasuredGrain(to image: CIImage, stock: FilmStock, amount: Double, size: Double,
+                                         texture: Double = 0, blur: Double = 0,
                                          color: Double, pixel: Bool, unit: CGFloat, animate: Bool) -> CIImage {
         guard var noise = CIFilter(name: "CIRandomGenerator")?.outputImage else { return image }
         let bounds = image.extent
+        var base = image
+        if !pixel && blur > 0 {
+            let bSigma = FilmGrain.opticalBlurSigma(blur: blur, size: size, unit: Double(unit))
+            if bSigma > 0.05 {
+                base = base.clampedToExtent().applyingGaussianBlur(sigma: bSigma).cropped(to: bounds)
+            }
+        }
         if animate {
             noise = noise.transformed(by: CGAffineTransform(translationX: CGFloat(Int.random(in: 0..<1024)),
                                                             y: CGFloat(Int.random(in: 0..<1024))))
         }
-        let padded = bounds.insetBy(dx: -CGFloat(FilmGrain.radius + 4), dy: -CGFloat(FilmGrain.radius + 4))
+        let cell = pixel ? 0 : FilmGrain.cellPixels(size: size, unit: Double(unit))
+        let coarseSigma = (!pixel && texture > 0) ? FilmGrain.clumpSigma(cell: cell, texture: texture) : 0
+        let pad = CGFloat(FilmGrain.radius + 4) + CGFloat(ceil(coarseSigma * 3))
+        let padded = bounds.insetBy(dx: -pad, dy: -pad)
         // Uniform 0…1 in R, G, B (std 1/√12), alpha forced to 1 first (CIColorMatrix
         // un-premultiplies, and the generator's alpha is random), then zero mean.
         noise = noise.cropped(to: padded).settingAlphaOne(in: padded)
@@ -457,7 +473,6 @@ enum FilmPipeline {
             ])
             .cropped(to: padded)
 
-        let cell = pixel ? 0 : FilmGrain.cellPixels(size: size, unit: Double(unit))
         let w = FilmGrain.kernel(cell: cell)
         if !pixel {
             let taps = CIVector(values: w.map { CGFloat($0) }, count: w.count)
@@ -466,7 +481,23 @@ enum FilmPipeline {
                 .applyingFilter("CIConvolution9Vertical", parameters: ["inputWeights": taps, "inputBias": 0])
                 .settingAlphaOne(in: padded)
         }
-        let stdFactor = FilmGrain.stdFactor(w)
+        let stdFactor: Double
+        if !pixel && coarseSigma > 0 {
+            let clump = FilmGrain.clumpWeights(fineKernel: w, coarseSigma: coarseSigma, texture: texture)
+            let finePart = noise
+                .applyingFilter("CIColorMatrix", parameters: scale(CGFloat(clump.fine), CGFloat(clump.fine), CGFloat(clump.fine), alpha: 1))
+                .cropped(to: bounds)
+            let coarsePart = noise
+                .applyingGaussianBlur(sigma: coarseSigma)
+                .applyingFilter("CIColorMatrix", parameters: scale(CGFloat(clump.coarse), CGFloat(clump.coarse), CGFloat(clump.coarse), alpha: 1))
+                .cropped(to: bounds)
+            noise = finePart
+                .applyingFilter("CIAdditionCompositing", parameters: [kCIInputBackgroundImageKey: coarsePart])
+                .settingAlphaOne(in: bounds)
+            stdFactor = clump.stdFactor
+        } else {
+            stdFactor = FilmGrain.stdFactor(w)
+        }
 
         // Shared (monochrome) and per-layer parts, as in `addGrain`, then each layer weighted
         // so the grain is neutral on grey.
@@ -492,7 +523,7 @@ enum FilmPipeline {
             ])
             .cropped(to: bounds)
         return grain
-            .applyingFilter("CIAdditionCompositing", parameters: [kCIInputBackgroundImageKey: image])
+            .applyingFilter("CIAdditionCompositing", parameters: [kCIInputBackgroundImageKey: base])
             .settingAlphaOne(in: bounds)
     }
 

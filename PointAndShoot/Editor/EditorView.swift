@@ -321,7 +321,12 @@ struct EditorView: View {
             }
             return tabs
         case .texture:
-            var grainControls: [EditorControl] = [.slider(adj("grain")), .slider(adj("grainSize"))]
+            var grainControls: [EditorControl] = [
+                .slider(adj("grain")),
+                .slider(adj("grainSize")),
+                .slider(adj("grainTexture")),
+                .slider(adj("grainBlur")),
+            ]
             if isFilm && showAdv {
                 grainControls.append(.toggle(id: "pixelGrain", name: "Pixel Size Grain", keyPath: \.filmPixelGrain))
             }

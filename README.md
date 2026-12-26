@@ -46,6 +46,11 @@ Responsive capture and zero shutter lag are turned on wherever the hardware supp
         skies), **Metro 400** (Fuji-style consumer: lime-to-emerald greens, cool
         highlights), **Mint 400** (airy pastel, mint greens, pink skin) and **Glow 800T**
         (tungsten movie film without its anti-halation layer: teal, warm lights glowing red).
+      - **Snapseed:** 11 film emulsions fitted directly to Snapseed 4.2.6's Grainy Film
+        renders across 20 RAW scenes (**Studio 400**, **Studio 160**, **Sunburst 200**,
+        **Amber 200**, **Emerald 200**, **Nightfall 800**, **Airy 400**, **Optima 200**,
+        **Scala 200**, **Instant 600**, and **Dye Transfer**), paired with matching grain
+        texture defaults.
       - **Golden 200:** **Golden 200** (a consumer daylight negative matched to a
         lab-scanned roll: golden skin, hot yellows, pale cyan skies, olive shadows) and its
         variations: **Golden Neutral** (the same film on a neutral scanner), **Golden +2**
@@ -284,7 +289,8 @@ clean `.dng` files. Nothing reaches your camera roll until you tap Export, or tu
     Processing → Editor Controls.
   - Ranges like Chromagraph's: **Exposure ±6 stops**; under a film look **Highlights** and
     **Shadows** re-expose whole regions of the scene (up to ±3 stops) and **Contrast** goes
-    to ×2 around a **Pivot**; **Grain** up to 4× with its own **Grain Size**.
+    to ×2 around a **Pivot**; **Grain** up to 4× with **Grain Size**, **Grain Texture**
+    (multi-scale organic clumping) and **Grain Blur** (pre-grain optical film softening).
   - **ⓘ** on every tab says what each control does and how they work together.
   - **Crop** works like Photos: the crop box always fills the screen, with the rest of
     the photo dimmed around it. Drag any corner or edge to crop (or outward to take more

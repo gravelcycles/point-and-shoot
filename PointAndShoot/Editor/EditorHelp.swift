@@ -91,6 +91,10 @@ enum EditorHelp {
         "grainSize": Entry(
             text: "How big the grain is, relative to the picture (1.00× is the default). Bigger reads like a faster film; its strength stays the same.",
             film: "How big the grain is, as a share of the picture (1.00× is the look's: about a pixel across at 2880 px, like Chromagraph's). Bigger grain is also a little stronger (about 1.4× at 3.00×); below 1.00× it can't get finer than a pixel, so it gets weaker instead."),
+        "grainTexture": Entry(
+            text: "Multi-scale organic clumping (0–100, inspired by Snapseed's Grain Texture). At 0, grain is uniform single-scale; turning it up blends coarser silver-halide clumps for a rougher analog feel."),
+        "grainBlur": Entry(
+            text: "Pre-grain optical film softening (0–100, inspired by Snapseed's Grain Blur). Gently softens crisp digital edges right before grain is added, leaving the grain itself sharp."),
         "pixelGrain": Entry(text: "One-pixel grain at any size, like Chromagraph's Force Pixel Size Grain: crisp and digital-looking, the same at every export size. Grain Size then does nothing."),
         "halation": Entry(text: "The red glow film gets around bright lights and bright edges, from light bouncing off the back of the film. 50 is the look as designed, 0 none, 100 twice as strong."),
         "structure": Entry(text: "Mid-size local contrast: + brings out texture (stone, fabric, skin), − softens it for a gentler look."),

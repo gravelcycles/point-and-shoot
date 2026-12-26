@@ -565,6 +565,8 @@ struct DefaultGradeSection: View {
                 if g.film != nil {
                     slider("grain")
                     slider("grainSize")
+                    slider("grainTexture")
+                    slider("grainBlur")
                     slider("halation")
                 }
                 slider("vignette")

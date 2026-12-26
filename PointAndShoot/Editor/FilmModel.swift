@@ -1148,6 +1148,64 @@ enum FilmGrain {
         return s / stdFactor(w)
     }
 
+    /// Coarse clump Gaussian sigma (px) for Snapseed-style `Grain Texture` (0…1): blends
+    /// a second coarser spatial octave of the same grain field to create organic silver-halide
+    /// clumping without changing the fine-scale cell size. 0 when texture is off.
+    static func clumpSigma(cell: Double, texture: Double) -> Double {
+        guard texture > 0 else { return 0 }
+        let t = min(max(texture, 0), 1)
+        return max(1.4, max(cell, minimumCellPixels) * (1.2 + 1.4 * t))
+    }
+
+    /// Exact 1-D discrete Gaussian kernel normalized to sum 1 (truncated at ±ceil(3σ)).
+    static func gaussianKernel(sigma: Double) -> [Double] {
+        guard sigma > 0 else { return [1] }
+        let r = max(1, Int((sigma * 3).rounded(.up)))
+        let w = (-r...r).map { exp(-Double($0 * $0) / (2 * sigma * sigma)) }
+        let sum = w.reduce(0, +)
+        return w.map { $0 / sum }
+    }
+
+    /// Exact 2-D blend weights `(fine, coarse)` and resulting 2-D std factor for combining
+    /// fine grain `F` (separable kernel `w`) with a coarsely blurred copy `G(F)` (Gaussian
+    /// sigma `coarseSigma`, separable kernel `h = w * g`) at texture `0…1`. Because
+    /// `wFine·(w⊗w) + wCoarse·(h⊗h)` is a sum of two rank-1 2-D kernels, its exact 2-D
+    /// variance is `wFine²·(Σw²)² + 2·wFine·wCoarse·(Σw·h)² + wCoarse²·(Σh²)²`.
+    /// At `texture == 0`, returns `(1, 0, stdFactor(w))`.
+    static func clumpWeights(fineKernel w: [Double], coarseSigma: Double,
+                             texture: Double) -> (fine: Double, coarse: Double, stdFactor: Double) {
+        let baseStd = stdFactor(w)
+        guard texture > 0, coarseSigma > 0 else { return (1, 0, baseStd) }
+        let g = gaussianKernel(sigma: coarseSigma)
+        let rG = g.count / 2
+        let n = w.count + g.count - 1
+        // 1-D convolution h = w * g (centered with w at offset rG)
+        var h = [Double](repeating: 0, count: n)
+        for i in 0..<w.count {
+            for j in 0..<g.count { h[i + j] += w[i] * g[j] }
+        }
+        let coarseStd = stdFactor(h)
+        let matchGain = coarseStd > 1e-12 ? baseStd / coarseStd : 1
+        let a = 0.68 * min(max(texture, 0), 1)
+        let wFine = 1 - a
+        let wCoarse = a * matchGain
+        var cross = 0.0
+        for i in 0..<w.count { cross += w[i] * h[i + rG] }
+        let var2D = wFine * wFine * baseStd * baseStd
+            + 2 * wFine * wCoarse * cross * cross
+            + wCoarse * wCoarse * coarseStd * coarseStd
+        return (wFine, wCoarse, var2D.squareRoot())
+    }
+
+    /// Pre-grain optical film MTF blur sigma (px) for Snapseed-style `Grain Blur` (0…1):
+    /// gently softens crisp digital edges before adding grain, scaled with `Grain Size` and
+    /// frame size (`unit`). 0 when off (older photos render identically).
+    static func opticalBlurSigma(blur: Double, size: Double, unit: Double) -> Double {
+        guard blur > 0 else { return 0 }
+        let b = min(max(blur, 0), 1)
+        return 0.45 * b * max(0.7, cellPixels(size: size, unit: unit) * 0.65)
+    }
+
     /// The 1-D filter engines 1–6 softened their grain with: an explicit 3×3 Gaussian under
     /// a pixel, Core Image's Gaussian blur (sampled to ±3σ here) above. For migrating.
     static func legacyKernel(sigma: Double) -> [Double] {

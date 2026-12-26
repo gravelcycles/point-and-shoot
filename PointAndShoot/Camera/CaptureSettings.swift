@@ -527,6 +527,8 @@ extension CameraSettings {
         if g.film == nil {
             g.grain = 0
             g.grainSize = nil
+            g.grainTexture = nil
+            g.grainBlur = nil
             if g == EditRecipe() { return nil }
         }
         return g

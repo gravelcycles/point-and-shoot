@@ -17,8 +17,8 @@ final class GrainTests: XCTestCase {
 
     /// Phromagraph on 18% scene grey, rendered as part of a frame whose long side is
     /// `unit` × 1000 px.
-    private func render(engine: Int, amount: Double, size: Double = 1, pixel: Bool = false,
-                        unit: CGFloat = 2.88) -> [Float] {
+    private func render(engine: Int, amount: Double, size: Double = 1, texture: Double = 0,
+                        blur: Double = 0, pixel: Bool = false, unit: CGFloat = 2.88) -> [Float] {
         let linear = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
         let rect = CGRect(x: 0, y: 0, width: side, height: side)
         let grey = CIImage(color: CIColor(red: 0.18, green: 0.18, blue: 0.18, alpha: 1, colorSpace: linear)!)
@@ -29,6 +29,8 @@ final class GrainTests: XCTestCase {
         s.halation = 0
         s.grain = amount
         s.grainSize = size
+        s.grainTexture = texture
+        s.grainBlur = blur
         s.pixelGrain = pixel
         let out = FilmPipeline.apply(grey, settings: s, unit: unit)
         var buf = [Float](repeating: 0, count: side * side * 4)
@@ -168,6 +170,60 @@ final class GrainTests: XCTestCase {
             let worst = zip(w, wo).map { abs(Double($0 - $1)) }.max()!
             XCTAssertLessThan(worst, 1e-3, "no grain at \(level)")
         }
+    }
+
+    /// Snapseed-style Grain Texture adds multi-scale organic clumping (higher spatial
+    /// correlation) while preserving overall luminance std, and Grain Blur softens sharp
+    /// underlying edges before adding grain while leaving 0/0 untouched.
+    func testGrainTextureAndBlurBehavior() throws {
+        // Pure math invariants
+        let w = FilmGrain.kernel(cell: FilmGrain.cellPixels(size: 1, unit: 2.88))
+        let off = FilmGrain.clumpWeights(fineKernel: w, coarseSigma: 0, texture: 0)
+        XCTAssertEqual(off.fine, 1, accuracy: 1e-12)
+        XCTAssertEqual(off.coarse, 0, accuracy: 1e-12)
+        XCTAssertEqual(off.stdFactor, FilmGrain.stdFactor(w), accuracy: 1e-12)
+        XCTAssertEqual(FilmGrain.opticalBlurSigma(blur: 0, size: 1, unit: 2.88), 0)
+        XCTAssertGreaterThan(FilmGrain.opticalBlurSigma(blur: 1, size: 2, unit: 4.0), 0.5)
+
+        // Texture = 0 vs Texture = 1 on film grey: lag-1 correlation rises noticeably, std stays close
+        let base = render(engine: 7, amount: 0)
+        let m0 = measure(render(engine: 7, amount: 2, size: 1.5, texture: 0), base: base)
+        let m1 = measure(render(engine: 7, amount: 2, size: 1.5, texture: 1), base: base)
+        XCTAssertGreaterThan(m1.lag1, m0.lag1 + 0.1, "Grain Texture increases spatial clumping")
+        XCTAssertEqual(m1.luma, m0.luma, accuracy: m0.luma * 0.2, "Grain Texture preserves overall strength")
+
+        // Blur softens a sharp step edge before grain
+        let linear = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
+        let rect = CGRect(x: 0, y: 0, width: side, height: side)
+        let left = CIImage(color: CIColor(red: 0.05, green: 0.05, blue: 0.05, alpha: 1, colorSpace: linear)!)
+            .cropped(to: CGRect(x: 0, y: 0, width: side / 2, height: side))
+        let right = CIImage(color: CIColor(red: 0.5, green: 0.5, blue: 0.5, alpha: 1, colorSpace: linear)!)
+            .cropped(to: CGRect(x: side / 2, y: 0, width: side / 2, height: side))
+        let edge = right.composited(over: left).cropped(to: rect)
+        func edgeGrad(_ blur: Double) -> Double {
+            var s = FilmPipeline.Settings()
+            s.stockID = "phromagraph"; s.engine = 7; s.halation = 0
+            s.grain = 0.001; s.grainSize = 2.0; s.grainBlur = blur
+            let out = FilmPipeline.apply(edge, settings: s, unit: 4.0)
+            var buf = [Float](repeating: 0, count: side * side * 4)
+            EditPipeline.context.render(out, toBitmap: &buf, rowBytes: side * 16, bounds: rect,
+                                        format: .RGBAf, colorSpace: CGColorSpace(name: CGColorSpace.displayP3)!)
+            let mid = side / 2
+            let row = (side / 2) * side
+            return Double(abs(buf[(row + mid) * 4 + 1] - buf[(row + mid - 1) * 4 + 1]))
+        }
+        XCTAssertLessThan(edgeGrad(1.0), edgeGrad(0.0) * 0.7, "Grain Blur softens sharp scene edges")
+
+        // Recipe optionality and tolerant JSON round-trip
+        var r = EditRecipe()
+        XCTAssertNil(r.grainTexture); XCTAssertNil(r.grainBlur)
+        r.grainTextureValue = 50; r.grainBlurValue = 40
+        XCTAssertEqual(r.grainTexture, 50); XCTAssertEqual(r.grainBlur, 40)
+        let decoded = try XCTUnwrap(EditRecipe.decodeSaved(try JSONEncoder().encode(r)))
+        XCTAssertEqual(decoded.grainTextureValue, 50)
+        XCTAssertEqual(decoded.grainBlurValue, 40)
+        r.grainTextureValue = 0; r.grainBlurValue = 0
+        XCTAssertNil(r.grainTexture); XCTAssertNil(r.grainBlur)
     }
 }
 

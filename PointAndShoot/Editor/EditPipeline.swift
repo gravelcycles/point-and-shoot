@@ -393,6 +393,8 @@ enum EditPipeline {
             fs.halation = film.halation / 50
             fs.grain = r.grain / 50
             fs.grainSize = r.grainSizeValue / 100
+            fs.grainTexture = r.grainTextureValue / 100
+            fs.grainBlur = r.grainBlurValue / 100
             fs.grainColor = (film.grainColor ?? 0) / 100
             fs.pixelGrain = film.pixelGrain ?? false
             fs.halationSize = r.filmHalationSize / 100
@@ -521,7 +523,9 @@ enum EditPipeline {
         }
 
         if r.grain > 0 && r.film == nil {
-            image = addPlainGrain(image, grain: r.grain, size: r.grainSizeValue / 100, unit: unit, animate: animateGrain)
+            image = addPlainGrain(image, grain: r.grain, size: r.grainSizeValue / 100,
+                                  texture: r.grainTextureValue / 100, blur: r.grainBlurValue / 100,
+                                  unit: unit, animate: animateGrain)
         }
 
         if let overlayMask, let assets = effectiveMaskAssets, !animateGrain {
@@ -586,15 +590,25 @@ enum EditPipeline {
     /// CIColorMatrix, which un-premultiplies by the generator's random alpha: the noise was
     /// divided by a random number, so it came out as sparse bright speckle that also lifted
     /// the whole picture (the owner: "it def shouldn't look like this").
-    static func addPlainGrain(_ image: CIImage, grain: Double, size: Double, unit: CGFloat,
+    static func addPlainGrain(_ image: CIImage, grain: Double, size: Double,
+                              texture: Double = 0, blur: Double = 0, unit: CGFloat,
                               animate: Bool = false) -> CIImage {
         guard grain > 0, var noise = CIFilter(name: "CIRandomGenerator")?.outputImage else { return image }
         let bounds = image.extent
+        var baseImage = image
+        if blur > 0 {
+            let bSigma = FilmGrain.opticalBlurSigma(blur: blur, size: size, unit: Double(unit))
+            if bSigma > 0.05 {
+                baseImage = baseImage.clampedToExtent().applyingGaussianBlur(sigma: bSigma).cropped(to: bounds)
+            }
+        }
         if animate {
             noise = noise.transformed(by: CGAffineTransform(translationX: CGFloat(Int.random(in: 0..<1024)),
                                                             y: CGFloat(Int.random(in: 0..<1024))))
         }
-        let pad = CGFloat(FilmGrain.radius + 4)
+        let cell = FilmGrain.cellPixels(size: size, unit: Double(unit))
+        let coarseSigma = texture > 0 ? FilmGrain.clumpSigma(cell: cell, texture: texture) : 0
+        let pad = CGFloat(FilmGrain.radius + 4) + CGFloat(ceil(coarseSigma * 3))
         let padded = bounds.insetBy(dx: -pad, dy: -pad)
         // Alpha forced to 1 first, then the red channel in all three (monochrome), zero mean.
         noise = noise.cropped(to: padded).settingAlphaOne(in: padded)
@@ -606,15 +620,45 @@ enum EditPipeline {
                 "inputBiasVector": CIVector(x: -0.5, y: -0.5, z: -0.5, w: 1),
             ])
             .cropped(to: padded)
-        let w = FilmGrain.kernel(cell: FilmGrain.cellPixels(size: size, unit: Double(unit)))
+        let w = FilmGrain.kernel(cell: cell)
         let taps = CIVector(values: w.map { CGFloat($0) }, count: w.count)
         noise = noise
             .applyingFilter("CIConvolution9Horizontal", parameters: ["inputWeights": taps, "inputBias": 0])
             .applyingFilter("CIConvolution9Vertical", parameters: ["inputWeights": taps, "inputBias": 0])
             .settingAlphaOne(in: padded)
-        // Uniform noise has std 1/√12; the filter shrinks it by Σw².
+        let stdFactor: Double
+        if coarseSigma > 0 {
+            let clump = FilmGrain.clumpWeights(fineKernel: w, coarseSigma: coarseSigma, texture: texture)
+            let fW = CGFloat(clump.fine), cW = CGFloat(clump.coarse)
+            let finePart = noise
+                .applyingFilter("CIColorMatrix", parameters: [
+                    "inputRVector": CIVector(x: fW, y: 0, z: 0, w: 0),
+                    "inputGVector": CIVector(x: 0, y: fW, z: 0, w: 0),
+                    "inputBVector": CIVector(x: 0, y: 0, z: fW, w: 0),
+                    "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+                    "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                ])
+                .cropped(to: bounds)
+            let coarsePart = noise
+                .applyingGaussianBlur(sigma: coarseSigma)
+                .applyingFilter("CIColorMatrix", parameters: [
+                    "inputRVector": CIVector(x: cW, y: 0, z: 0, w: 0),
+                    "inputGVector": CIVector(x: 0, y: cW, z: 0, w: 0),
+                    "inputBVector": CIVector(x: 0, y: 0, z: cW, w: 0),
+                    "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+                    "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                ])
+                .cropped(to: bounds)
+            noise = finePart
+                .applyingFilter("CIAdditionCompositing", parameters: [kCIInputBackgroundImageKey: coarsePart])
+                .settingAlphaOne(in: bounds)
+            stdFactor = clump.stdFactor
+        } else {
+            stdFactor = FilmGrain.stdFactor(w)
+        }
+        // Uniform noise has std 1/√12; the filter shrinks it by stdFactor.
         let target = plainGrainStd * grain / 50 * FilmGrain.strength(size: size)
-        let k = CGFloat(target / ((1 / 12.0.squareRoot()) * FilmGrain.stdFactor(w)))
+        let k = CGFloat(target / ((1 / 12.0.squareRoot()) * stdFactor))
         let scaled = noise
             .applyingFilter("CIColorMatrix", parameters: [
                 "inputRVector": CIVector(x: k, y: 0, z: 0, w: 0),
@@ -625,7 +669,7 @@ enum EditPipeline {
             ])
             .cropped(to: bounds)
 
-        let encoded = image.applyingFilter("CILinearToSRGBToneCurve").settingAlphaOne(in: bounds)
+        let encoded = baseImage.applyingFilter("CILinearToSRGBToneCurve").settingAlphaOne(in: bounds)
         let weight = encoded
             .applyingFilter("CIColorMatrix", parameters: [
                 "inputRVector": CIVector(x: 0.2126, y: 0.7152, z: 0.0722, w: 0),

@@ -29,6 +29,12 @@ struct EditRecipe: Codable, Equatable {
     /// Grain size in percent of the look's own (100 = as designed). nil = 100, so older
     /// edits decode and an untouched slider leaves the edit unchanged.
     var grainSize: Double?
+    /// Multi-scale organic grain clumping (0…100, Snapseed Grain Texture). nil = 0, so
+    /// older edits decode and render unchanged.
+    var grainTexture: Double?
+    /// Pre-grain optical film softening (0…100, Snapseed Grain Blur). nil = 0, so older
+    /// edits decode and render unchanged.
+    var grainBlur: Double?
     /// Where Contrast turns (film looks, engine 5+): 0…100 display brightness, like
     /// Chromagraph's Pivot 0…1. nil = 35, about where 18% grey prints (as before).
     var contrastPivot: Double?
@@ -472,6 +478,14 @@ struct EditRecipe: Codable, Equatable {
         get { grainSize ?? 100 }
         set { grainSize = newValue == 100 ? nil : newValue }
     }
+    var grainTextureValue: Double {
+        get { grainTexture ?? 0 }
+        set { grainTexture = newValue == 0 ? nil : newValue }
+    }
+    var grainBlurValue: Double {
+        get { grainBlur ?? 0 }
+        set { grainBlur = newValue == 0 ? nil : newValue }
+    }
 
     /// The grade without grain: what the viewfinder and the LOOK strip's thumbnails show.
     /// Grain is for the photo; live, it only crawls over the picture and hides focus and
@@ -863,6 +877,8 @@ struct Adjustment: Identifiable {
         .init(id: "grain", name: "Grain", range: 0...200, keyPath: \.grain, format: Adjustment.grainScale),
         .init(id: "grainSize", name: "Grain Size", range: 25...300, keyPath: \.grainSizeValue,
               format: { String(format: "%.2f×", $0 / 100) }),
+        .init(id: "grainTexture", name: "Grain Texture", range: 0...100, keyPath: \.grainTextureValue),
+        .init(id: "grainBlur", name: "Grain Blur", range: 0...100, keyPath: \.grainBlurValue),
         .init(id: "vignette", name: "Vignette", range: -100...100, keyPath: \.vignette),
     ]
 
@@ -871,6 +887,8 @@ struct Adjustment: Identifiable {
         .init(id: "grain", name: "Grain", range: 0...200, keyPath: \.grain, format: Adjustment.grainScale),
         .init(id: "grainSize", name: "Grain Size", range: 25...300, keyPath: \.grainSizeValue,
               format: { String(format: "%.2f×", $0 / 100) }),
+        .init(id: "grainTexture", name: "Grain Texture", range: 0...100, keyPath: \.grainTextureValue),
+        .init(id: "grainBlur", name: "Grain Blur", range: 0...100, keyPath: \.grainBlurValue),
         .init(id: "halation", name: "Halation", range: 0...100, keyPath: \.filmHalation),
         .init(id: "crossover", name: "Crossover", range: -100...100, keyPath: \.filmCrossover),
         .init(id: "structure", name: "Structure", range: -100...100, keyPath: \.structure),
@@ -958,13 +976,14 @@ struct Adjustment: Identifiable {
 /// picker and the editor's Looks tool show one set (or all), and the guide groups by set.
 /// Stored by id (`CameraSettings.lookSet`), so an unknown id just means "all".
 enum LookSet: String, CaseIterable, Identifiable {
-    case essentials, stocks, golden, movie, grades
+    case essentials, stocks, snapseed, golden, movie, grades
     var id: String { rawValue }
 
     var name: String {
         switch self {
         case .essentials: "Essentials"
         case .stocks: "Film Stocks"
+        case .snapseed: "Snapseed"
         case .golden: "Golden 200"
         case .movie: "Movie"
         case .grades: "Grades"
@@ -976,6 +995,7 @@ enum LookSet: String, CaseIterable, Identifiable {
         switch self {
         case .essentials: "Phromagraph, Punch and Noir."
         case .stocks: "Real film stocks: each renders skin, foliage and skies its own way, with dense blacks and dye-dense color."
+        case .snapseed: "Fitted directly to Snapseed 4.2.6's 11 film emulsions across 20 RAW scenes, with matching grain texture."
         case .golden: "Golden 200, matched to a real roll, and its variations: the same film on a neutral scanner, two stops over, pushed, and its 400-speed sibling."
         case .movie: "Movie grades built like film: Technicolor, teal and orange, tungsten night, bleach bypass."
         case .grades: "An earlier pass at movie grades, kept to compare: neon night, seventies slide and a gritty bleach bypass."
@@ -1075,6 +1095,31 @@ struct Look: Identifiable {
              set: .stocks, apply: film("mint400") { $0.vignette = 6 }),
         Look(id: "glow800", name: "Glow 800T", detail: "Tungsten movie film without its anti-halation layer: cool and teal by day, warm lights glowing red, soft contrast into deep blacks.",
              set: .stocks, apply: film("glow800") { $0.vignette = 15 }),
+        // Fitted directly to Snapseed 4.2.6's 11 flagship film emulsions (scripts/snapseed-fit.py)
+        // from paired RAW + full-res 100%-JPEG exports across 20 diverse scenes, with each stock's
+        // measured Snapseed Grain Texture default.
+        Look(id: "snap_kp1", name: "Studio 400", detail: "Matched to Snapseed KP1 (400-speed portrait negative): creamy highlights, warm natural skin, gentle contrast and soft organic grain.",
+             set: .snapseed, apply: film("snap_kp1") { $0.grainTexture = 50 }),
+        Look(id: "snap_kp2", name: "Studio 160", detail: "Matched to Snapseed KP2 (160-speed portrait negative): muted cyan-grey skies, rich teal foliage, fine grain and warm skin tones.",
+             set: .snapseed, apply: film("snap_kp2") { $0.grainTexture = 45 }),
+        Look(id: "snap_kg1", name: "Sunburst 200", detail: "Matched to Snapseed KG1 (200-speed consumer negative): golden sunlit warmth, lively yellows and olive greens, crisp cyan sky.",
+             set: .snapseed, apply: film("snap_kg1") { $0.grainTexture = 45 }),
+        Look(id: "snap_ke1", name: "Amber 200", detail: "Matched to Snapseed KE1 (200-speed slide): punchy amber-orange warmth, lifted cyan skies and bold color contrast.",
+             set: .snapseed, apply: film("snap_ke1") { $0.grainTexture = 45 }),
+        Look(id: "snap_fs1", name: "Emerald 200", detail: "Matched to Snapseed FS1 (200-speed cool negative): crisp cool shadows, subtle rose highlights and deep blue skies.",
+             set: .snapseed, apply: film("snap_fs1") { $0.grainTexture = 45 }),
+        Look(id: "snap_fs2", name: "Nightfall 800", detail: "Matched to Snapseed FS2 (800-speed fast negative): deep inky cool shadows, punchy midtones and coarser 800-speed grain.",
+             set: .snapseed, apply: film("snap_fs2") { $0.grainTexture = 55; $0.grainSize = 130 }),
+        Look(id: "snap_fp1", name: "Airy 400", detail: "Matched to Snapseed FP1 (400-speed pastel pro negative): clean whites, vivid cyan-blue skies and open balanced tones.",
+             set: .snapseed, apply: film("snap_fp1") { $0.grainTexture = 50 }),
+        Look(id: "snap_ag1", name: "Optima 200", detail: "Matched to Snapseed AG1 (200-speed European color negative): warm balanced contrast, classic skin and clean greens.",
+             set: .snapseed, apply: film("snap_ag1") { $0.grainTexture = 50 }),
+        Look(id: "snap_as1", name: "Scala 200", detail: "Matched to Snapseed AS1 (200-speed B&W reversal slide): crisp silver monochrome with rich midtone separation and medium grain.",
+             set: .snapseed, apply: film("snap_as1") { $0.mono = true; $0.grainTexture = 50 }),
+        Look(id: "snap_pd1", name: "Instant 600", detail: "Matched to Snapseed PD1 (instant pack film): lifted olive-brown blacks, dusty slate skies and creamy low-contrast highlights.",
+             set: .snapseed, apply: film("snap_pd1") { $0.grainTexture = 45 }),
+        Look(id: "snap_tc1", name: "Dye Transfer", detail: "Matched to Snapseed TC1 (three-strip cinema): bold saturated primaries, crimson reds and deep cyan skies.",
+             set: .snapseed, apply: film("snap_tc1") { $0.grainTexture = 50 }),
         // Matched to the owner's roll of consumer 200 film, lab-scanned (2026-12-08): no RAWs,
         // so it was fitted to the scans' own statistics (scripts/roll-match.py). The rest of
         // its set are variations designed over it (2026-12-09).

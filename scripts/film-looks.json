@@ -1,5 +1,5 @@
 {
- "about": "The looks: film stocks and movie grades in the Print model, each with its own tone, colour and texture. Built by scripts/filmlooks.py; exported with scripts/print-look.py export-swift. Keys left out inherit from Print. grey = display luminance of 18% grey; slope = log-log contrast below the shoulder; shoulder = how hard highlights turn; white/floor = display white and black; printer/crossover = [red, blue] or [red, green, blue] log-exposure offsets (+ = less of that colour) / [red, blue] gamma splits; interlayer = saturation; channel_mix = 3x3 scene RGB mix (rows normalised to 1); crosstalk = 0..1 of print-dye density coupling; grain = density std at 4032 px; shadow_tint/highlight_tint = split toning, offsets on the encoded print output weighted (1-Y)^2 / Y^2 (made luminance-neutral by filmlooks.py). Looks stay far apart: nearest-neighbour mean ΔE (Oklab) >= 0.06 on the test images, Print included. hue_twists = film color by hue, [hue deg, width deg, rotate deg, saturation, stops] each (0 red, 60 yellow, 120 green, 180 cyan, 240 blue, 300 magenta; skin ~30, foliage ~80, sky ~225), on scene light in log space so neutrals are untouched; dye_saturation = saturation in print density (saturated colors get darker; < 0 drains them like retained silver); key_black = Technicolor's black key image of the green record (denser reds, blues, magentas). set = which named set the look belongs to (essentials, stocks, movie, grades; mirrors Look.set in EditRecipe.swift); spread measures each set on its own. retired = no longer offered (out of Look.all, listed in Look.retired): still exported, into FilmStock.retiredStocks rather than FilmStock.all, so photos made with it can fill fields their pinned tuning lacks; spread and scope skip it.",
+ "about": "The looks: film stocks and movie grades in the Print model, each with its own tone, colour and texture. Built by scripts/filmlooks.py; exported with scripts/print-look.py export-swift. Keys left out inherit from Print. grey = display luminance of 18% grey; slope = log-log contrast below the shoulder; shoulder = how hard highlights turn; white/floor = display white and black; printer/crossover = [red, blue] or [red, green, blue] log-exposure offsets (+ = less of that colour) / [red, blue] gamma splits; interlayer = saturation; channel_mix = 3x3 scene RGB mix (rows normalised to 1); crosstalk = 0..1 of print-dye density coupling; grain = density std at 4032 px; shadow_tint/highlight_tint = split toning, offsets on the encoded print output weighted (1-Y)^2 / Y^2 (made luminance-neutral by filmlooks.py). Looks stay far apart: nearest-neighbour mean \u0394E (Oklab) >= 0.06 on the test images, Print included. hue_twists = film color by hue, [hue deg, width deg, rotate deg, saturation, stops] each (0 red, 60 yellow, 120 green, 180 cyan, 240 blue, 300 magenta; skin ~30, foliage ~80, sky ~225), on scene light in log space so neutrals are untouched; dye_saturation = saturation in print density (saturated colors get darker; < 0 drains them like retained silver); key_black = Technicolor's black key image of the green record (denser reds, blues, magentas). set = which named set the look belongs to (essentials, stocks, movie, grades; mirrors Look.set in EditRecipe.swift); spread measures each set on its own. retired = no longer offered (out of Look.all, listed in Look.retired): still exported, into FilmStock.retiredStocks rather than FilmStock.all, so photos made with it can fill fields their pinned tuning lacks; spread and scope skip it.",
  "looks": {
   "portrait400": {
    "name": "Portrait 400",
@@ -1685,6 +1685,468 @@
     0.0,
     0.0
    ]
+  },
+  "snap_kp1": {
+   "name": "Studio 400",
+   "set": "snapseed",
+   "about": "Matched to Snapseed KP1 (400-speed portrait negative): creamy highlights, warm natural skin, gentle contrast and soft organic grain.",
+   "grey": 0.3614,
+   "slope": 2.3014,
+   "shoulder": 1.1721,
+   "white": 0.7773,
+   "floor": 0.0019,
+   "printer": [
+    0.08572,
+    0.14132,
+    0.14678
+   ],
+   "crossover": [
+    0.2121,
+    -0.03597
+   ],
+   "interlayer": 0.2154,
+   "crosstalk": 0.0505,
+   "dye_saturation": 0.0068,
+   "huePreserve": 0.9755,
+   "shadow_tint": [
+    -0.0,
+    0.0,
+    -0.0
+   ],
+   "highlight_tint": [
+    -0.0,
+    0.0,
+    0.0
+   ],
+   "hue_twists": [],
+   "halation": [
+    0.04,
+    0.01,
+    0.0
+   ],
+   "grain": 0.0183,
+   "grain_chroma": 0.04,
+   "grain_size": 0.213
+  },
+  "snap_kp2": {
+   "name": "Studio 160",
+   "set": "snapseed",
+   "about": "Matched to Snapseed KP2 (160-speed portrait negative): muted cyan-grey skies, rich teal foliage, fine grain and warm skin tones.",
+   "grey": 0.2031,
+   "slope": 1.6527,
+   "shoulder": 1.2248,
+   "white": 0.8947,
+   "floor": 0.0023,
+   "printer": [
+    -0.04042,
+    -0.02833,
+    0.03115
+   ],
+   "crossover": [
+    0.15927,
+    0.05375
+   ],
+   "interlayer": 0.2934,
+   "crosstalk": 0.2992,
+   "dye_saturation": 0.0,
+   "huePreserve": 0.9961,
+   "shadow_tint": [
+    -0.0,
+    0.0,
+    -0.0
+   ],
+   "highlight_tint": [
+    -0.0,
+    0.0,
+    -0.0
+   ],
+   "hue_twists": [],
+   "halation": [
+    0.04,
+    0.01,
+    0.0
+   ],
+   "grain": 0.0208,
+   "grain_chroma": 0.04,
+   "grain_size": 0.175
+  },
+  "snap_kg1": {
+   "name": "Sunburst 200",
+   "set": "snapseed",
+   "about": "Matched to Snapseed KG1 (200-speed consumer negative): golden sunlit warmth, lively yellows and olive greens, crisp cyan sky.",
+   "grey": 0.3787,
+   "slope": 2.4,
+   "shoulder": 0.9724,
+   "white": 1.0,
+   "floor": 0.002,
+   "printer": [
+    0.09008,
+    0.08536,
+    0.10184
+   ],
+   "crossover": [
+    -0.03649,
+    -0.04198
+   ],
+   "interlayer": 0.1978,
+   "crosstalk": 0.7384,
+   "dye_saturation": 0.5822,
+   "huePreserve": 0.7694,
+   "shadow_tint": [
+    -0.0,
+    0.0,
+    -0.0
+   ],
+   "highlight_tint": [
+    -0.0,
+    0.0,
+    -0.0
+   ],
+   "hue_twists": [],
+   "halation": [
+    0.04,
+    0.01,
+    0.0
+   ],
+   "grain": 0.0195,
+   "grain_chroma": 0.04,
+   "grain_size": 0.2
+  },
+  "snap_ke1": {
+   "name": "Amber 200",
+   "set": "snapseed",
+   "about": "Matched to Snapseed KE1 (200-speed slide): punchy amber-orange warmth, lifted cyan skies and bold color contrast.",
+   "grey": 0.188,
+   "slope": 2.1781,
+   "shoulder": 1.2351,
+   "white": 0.8939,
+   "floor": 0.0003,
+   "printer": [
+    -0.07045,
+    -0.04132,
+    -0.02913
+   ],
+   "crossover": [
+    0.08954,
+    -0.05616
+   ],
+   "interlayer": 0.5183,
+   "crosstalk": 0.3701,
+   "dye_saturation": -0.0,
+   "huePreserve": 0.971,
+   "shadow_tint": [
+    -0.0,
+    0.0,
+    -0.0
+   ],
+   "highlight_tint": [
+    -0.0,
+    0.0,
+    -0.0
+   ],
+   "hue_twists": [],
+   "halation": [
+    0.04,
+    0.01,
+    0.0
+   ],
+   "grain": 0.02,
+   "grain_chroma": 0.04,
+   "grain_size": 0.2
+  },
+  "snap_fs1": {
+   "name": "Emerald 200",
+   "set": "snapseed",
+   "about": "Matched to Snapseed FS1 (200-speed cool negative): crisp cool shadows, subtle rose highlights and deep blue skies.",
+   "grey": 0.1865,
+   "slope": 1.7959,
+   "shoulder": 1.3851,
+   "white": 0.8918,
+   "floor": 0.0007,
+   "printer": [
+    -0.02578,
+    -0.00267,
+    -0.006
+   ],
+   "crossover": [
+    0.18402,
+    0.00536
+   ],
+   "interlayer": 0.281,
+   "crosstalk": 0.0342,
+   "dye_saturation": 0.0,
+   "huePreserve": 0.8557,
+   "shadow_tint": [
+    -0.0,
+    0.0,
+    -0.0
+   ],
+   "highlight_tint": [
+    -0.0,
+    0.0,
+    -0.0
+   ],
+   "hue_twists": [],
+   "halation": [
+    0.04,
+    0.01,
+    0.0
+   ],
+   "grain": 0.0216,
+   "grain_chroma": 0.04,
+   "grain_size": 0.2
+  },
+  "snap_fs2": {
+   "name": "Nightfall 800",
+   "set": "snapseed",
+   "about": "Matched to Snapseed FS2 (800-speed fast negative): deep inky cool shadows, punchy midtones and coarser 800-speed grain.",
+   "grey": 0.38,
+   "slope": 2.3999,
+   "shoulder": 1.0625,
+   "white": 1.0,
+   "floor": 0.0,
+   "printer": [
+    0.11727,
+    0.14486,
+    0.14991
+   ],
+   "crossover": [
+    0.07469,
+    -0.03385
+   ],
+   "interlayer": 0.1193,
+   "crosstalk": 0.016,
+   "dye_saturation": 0.1045,
+   "huePreserve": 1.0,
+   "shadow_tint": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "highlight_tint": [
+    0.0,
+    0.0,
+    -0.0
+   ],
+   "hue_twists": [],
+   "halation": [
+    0.04,
+    0.01,
+    0.0
+   ],
+   "grain": 0.0204,
+   "grain_chroma": 0.04,
+   "grain_size": 0.225
+  },
+  "snap_fp1": {
+   "name": "Airy 400",
+   "set": "snapseed",
+   "about": "Matched to Snapseed FP1 (400-speed pastel pro negative): clean whites, vivid cyan-blue skies and open balanced tones.",
+   "grey": 0.1704,
+   "slope": 2.3866,
+   "shoulder": 0.9524,
+   "white": 0.998,
+   "floor": 0.0002,
+   "printer": [
+    -0.04924,
+    -0.04492,
+    -0.06384
+   ],
+   "crossover": [
+    0.13735,
+    -0.00532
+   ],
+   "interlayer": 0.2312,
+   "crosstalk": 0.0362,
+   "dye_saturation": 0.1339,
+   "huePreserve": 1.0,
+   "shadow_tint": [
+    0.0,
+    0.0,
+    -0.0
+   ],
+   "highlight_tint": [
+    -0.0,
+    0.0,
+    0.0
+   ],
+   "hue_twists": [],
+   "halation": [
+    0.04,
+    0.01,
+    0.0
+   ],
+   "grain": 0.0196,
+   "grain_chroma": 0.04,
+   "grain_size": 0.213
+  },
+  "snap_ag1": {
+   "name": "Optima 200",
+   "set": "snapseed",
+   "about": "Matched to Snapseed AG1 (200-speed European color negative): warm balanced contrast, classic skin and clean greens.",
+   "grey": 0.3799,
+   "slope": 2.4,
+   "shoulder": 0.9996,
+   "white": 0.9712,
+   "floor": 0.001,
+   "printer": [
+    0.10019,
+    0.10909,
+    0.10347
+   ],
+   "crossover": [
+    0.08442,
+    -0.01663
+   ],
+   "interlayer": 0.1734,
+   "crosstalk": 0.3931,
+   "dye_saturation": 0.3573,
+   "huePreserve": 0.7247,
+   "shadow_tint": [
+    -0.0,
+    0.0,
+    -0.0
+   ],
+   "highlight_tint": [
+    -0.0,
+    0.0,
+    -0.0
+   ],
+   "hue_twists": [],
+   "halation": [
+    0.04,
+    0.01,
+    0.0
+   ],
+   "grain": 0.0201,
+   "grain_chroma": 0.04,
+   "grain_size": 0.2
+  },
+  "snap_as1": {
+   "name": "Scala 200",
+   "set": "snapseed",
+   "about": "Matched to Snapseed AS1 (200-speed B&W reversal slide): crisp silver monochrome with rich midtone separation and medium grain.",
+   "grey": 0.1301,
+   "slope": 2.6,
+   "shoulder": 1.915,
+   "white": 0.8842,
+   "floor": 0.0075,
+   "printer": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "crossover": [
+    0.0,
+    0.0
+   ],
+   "interlayer": -0.2,
+   "crosstalk": 0.0834,
+   "dye_saturation": 0.2888,
+   "huePreserve": 0.0056,
+   "shadow_tint": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "highlight_tint": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "hue_twists": [],
+   "halation": [
+    0.04,
+    0.01,
+    0.0
+   ],
+   "grain": 0.0266,
+   "grain_chroma": 0.04,
+   "grain_size": 0.2
+  },
+  "snap_pd1": {
+   "name": "Instant 600",
+   "set": "snapseed",
+   "about": "Matched to Snapseed PD1 (instant pack film): lifted olive-brown blacks, dusty slate skies and creamy low-contrast highlights.",
+   "grey": 0.2327,
+   "slope": 1.349,
+   "shoulder": 1.0177,
+   "white": 0.9999,
+   "floor": 0.0042,
+   "printer": [
+    0.06227,
+    0.08875,
+    0.13363
+   ],
+   "crossover": [
+    -0.02545,
+    0.05518
+   ],
+   "interlayer": 0.123,
+   "crosstalk": 0.0289,
+   "dye_saturation": 0.1624,
+   "huePreserve": 0.9955,
+   "shadow_tint": [
+    -0.0,
+    0.0,
+    -0.0
+   ],
+   "highlight_tint": [
+    -0.0,
+    0.0,
+    0.0
+   ],
+   "hue_twists": [],
+   "halation": [
+    0.04,
+    0.01,
+    0.0
+   ],
+   "grain": 0.0182,
+   "grain_chroma": 0.04,
+   "grain_size": 0.163
+  },
+  "snap_tc1": {
+   "name": "Dye Transfer",
+   "set": "snapseed",
+   "about": "Matched to Snapseed TC1 (three-strip cinema): bold saturated primaries, crimson reds and deep cyan skies.",
+   "grey": 0.1792,
+   "slope": 1.7025,
+   "shoulder": 1.1713,
+   "white": 1.0,
+   "floor": 0.0003,
+   "printer": [
+    -0.05717,
+    -0.04077,
+    -0.06138
+   ],
+   "crossover": [
+    0.12934,
+    -0.00354
+   ],
+   "interlayer": 0.253,
+   "crosstalk": 0.9618,
+   "dye_saturation": 0.4124,
+   "huePreserve": 1.0,
+   "shadow_tint": [
+    -0.0,
+    0.0,
+    -0.0
+   ],
+   "highlight_tint": [
+    -0.0,
+    0.0,
+    0.0
+   ],
+   "hue_twists": [],
+   "halation": [
+    0.04,
+    0.01,
+    0.0
+   ],
+   "grain": 0.0198,
+   "grain_chroma": 0.04,
+   "grain_size": 0.213
   }
  }
 }
