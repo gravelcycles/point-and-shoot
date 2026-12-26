@@ -1192,8 +1192,12 @@ struct EditorView: View {
     }
 
     private var looksPanel: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
             looksStrip
+            if session.recipe.lut != nil {
+                controlView(.slider(Adjustment.lutStrength))
+                    .padding(.horizontal, 20)
+            }
             let controls = localToneControls
             if !controls.isEmpty {
                 HStack(alignment: .bottom, spacing: 14) {

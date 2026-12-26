@@ -46,11 +46,14 @@ Responsive capture and zero shutter lag are turned on wherever the hardware supp
         skies), **Metro 400** (Fuji-style consumer: lime-to-emerald greens, cool
         highlights), **Mint 400** (airy pastel, mint greens, pink skin) and **Glow 800T**
         (tungsten movie film without its anti-halation layer: teal, warm lights glowing red).
-      - **Snapseed:** 11 film emulsions fitted directly to Snapseed 4.2.6's Grainy Film
-        renders across 20 RAW scenes (**Studio 400**, **Studio 160**, **Sunburst 200**,
-        **Amber 200**, **Emerald 200**, **Nightfall 800**, **Airy 400**, **Optima 200**,
-        **Scala 200**, **Instant 600**, and **Dye Transfer**), paired with matching grain
-        texture defaults.
+      - **Snapseed (83 styles across 7 sets, powered by a dedicated 17³ 3D color-table model with adjustable `Strength` 0–100%):**
+        - **Snapseed Film (11):** exact Hald-captured 3D LUTs for `KP1`–`TC1` (**Studio 400**, **Studio 160**, **Sunburst 200**, **Amber 200**, **Emerald 200**, **Nightfall 800**, **Airy 400**, **Optima 200**, **Scala 200**, **Instant 600**, **Dye Transfer**) with matching 4-axis grain.
+        - **Snapseed Classic (20):** all 20 classic Grainy Film styles (`Y01`–`X05`).
+        - **Snapseed Looks (7):** **Pop**, **Accentuate**, **Morning**, **Fine Art**, **Push**, **Structure**, and **Silhouette**.
+        - **Snapseed Noir (14):** `S01`–`H03` B&W film noir styles.
+        - **Snapseed Vintage (12):** Vintage `1`–`12` with matched vignette.
+        - **Snapseed Retrolux (13):** Retrolux `1`–`13` with de-vignetted LUTs and matched vignette.
+        - **Snapseed B&W (6):** **Neutral**, **Contrast**, **Bright**, **Dark**, **Film**, and **Darken Sky**.
       - **Golden 200:** **Golden 200** (a consumer daylight negative matched to a
         lab-scanned roll: golden skin, hot yellows, pale cyan skies, olive shadows) and its
         variations: **Golden Neutral** (the same film on a neutral scanner), **Golden +2**

@@ -500,6 +500,12 @@ enum EditPipeline {
         // Colour grading and the parametric tone curve, one cube.
         image = ExtraGrades.applyGrade(image, r.gradeParams)
 
+        // Second film/style model: direct display-referred 3D LUT (Snapseed films & looks,
+        // user .cube LUTs) applied in sRGB space before structure, vignette and 4-axis grain.
+        if let lut = r.lut {
+            image = ColorLUTPipeline.apply(image, recipe: lut)
+        }
+
         if r.structure != 0 {
             image = image.applyingFilter("CIUnsharpMask", parameters: [
                 kCIInputRadiusKey: 22 * unit,

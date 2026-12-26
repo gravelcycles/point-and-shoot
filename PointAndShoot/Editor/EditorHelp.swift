@@ -55,6 +55,8 @@ enum EditorHelp {
         "highlightRecovery": Entry(text: "Brings back skies and other bright areas that print as plain white. The RAW is developed with extra headroom, then everything brighter than about a stop over mid-grey is compressed: at 100 a sky 4 stops over prints about where a 2-stop one did, clouds and all. Shadows and midtones stay put."),
         "rawBlack": Entry(text: "Sets where black sits in the RAW itself, before colour: higher sends the darkest tones to black, which deepens and warms the shadows and makes colours richer. A darker scene is affected more."),
         // Looks (under the looks strip)
+        "lutStrength": Entry(
+            text: "How strongly the 3D color-table look blends over the photo (0–100%, matching Snapseed's Style Strength). At 0 the color table is off; double-tap to reset to the look's default."),
         "appleTone": Entry(
             text: "How much of the iPhone's own local tone mapping the RAW is developed with: shade lifted, skies and windows held, like the Camera app. 0 is the RAW's plain, even develop; the mark is the camera's own amount. Stays as you try other looks.",
             film: "Borrows just the iPhone's local tone mapping, region by region, before the film sees the light: faces come up out of shade and skies hold, as the viewfinder shows them, while the film keeps its own curve and colour. 0 is the plain develop, 100 Apple's full amount. Stays as you try other looks."),
