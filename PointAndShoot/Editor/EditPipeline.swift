@@ -527,6 +527,15 @@ enum EditPipeline {
             ])
         }
 
+        // Optical Glow / Bloom (Snapseed Glamour Glow / Bloom): quarter-res 2-octave soft
+        // diffusion blended before vignette and grain so grain stays crisp over the halo.
+        if r.glowValue > 0 {
+            image = addOpticalGlow(image, amount: r.glowValue / 100,
+                                   warmth: r.glowWarmthValue / 100,
+                                   saturation: r.glowSaturationValue / 100,
+                                   unit: unit)
+        }
+
         if r.vignette != 0 {
             image = image.applyingFilter("CIVignetteEffect", parameters: [
                 kCIInputCenterKey: CIVector(x: bounds.midX, y: bounds.midY),
@@ -714,6 +723,86 @@ enum EditPipeline {
         return weighted
             .applyingFilter("CIAdditionCompositing", parameters: [kCIInputBackgroundImageKey: encoded])
             .settingAlphaOne(in: bounds)
+            .applyingFilter("CISRGBToneCurveToLinear")
+            .cropped(to: bounds)
+    }
+
+    /// Optical Glow / Bloom (Snapseed Glamour Glow / Pro-Mist diffusion): quarter-res
+    /// 2-octave Gaussian halo tinted by `warmth` and `saturation`, blended via a velvet
+    /// soft-light + highlight-screen mix so highlights bloom without washing out shadows.
+    static func addOpticalGlow(_ image: CIImage, amount: Double, warmth: Double,
+                               saturation: Double, unit: CGFloat) -> CIImage {
+        let a = min(max(amount, 0), 1)
+        guard a > 0 else { return image }
+        let bounds = image.extent
+        let down: CGFloat = 4
+        let small = image.clampedToExtent()
+            .transformed(by: CGAffineTransform(scaleX: 1 / down, y: 1 / down))
+        let b1 = small.applyingGaussianBlur(sigma: max(1.0, 5.5 * Double(unit / down)))
+        let b2 = small.applyingGaussianBlur(sigma: max(2.5, 16.0 * Double(unit / down)))
+        let w1: CGFloat = 0.55, w2: CGFloat = 0.45
+        let haloSmall = b1
+            .applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: w1, y: 0, z: 0, w: 0),
+                "inputGVector": CIVector(x: 0, y: w1, z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: w1, w: 0),
+                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+                "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+            ])
+            .applyingFilter("CIAdditionCompositing", parameters: [
+                kCIInputBackgroundImageKey: b2.applyingFilter("CIColorMatrix", parameters: [
+                    "inputRVector": CIVector(x: w2, y: 0, z: 0, w: 0),
+                    "inputGVector": CIVector(x: 0, y: w2, z: 0, w: 0),
+                    "inputBVector": CIVector(x: 0, y: 0, z: w2, w: 0),
+                    "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                    "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                ]),
+            ])
+        var halo = haloSmall
+            .transformed(by: CGAffineTransform(scaleX: down, y: down))
+            .cropped(to: bounds)
+            .settingAlphaOne(in: bounds)
+
+        if abs(warmth) > 0.001 {
+            let w = CGFloat(min(max(warmth, -1), 1))
+            halo = halo.applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: 1 + 0.22 * w, y: 0, z: 0, w: 0),
+                "inputGVector": CIVector(x: 0, y: 1 + 0.04 * w, z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: 1 - 0.22 * w, w: 0),
+                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+                "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+            ])
+        }
+        if abs(saturation) > 0.001 {
+            halo = halo.applyingFilter("CIColorControls", parameters: [
+                kCIInputSaturationKey: max(0, 1 + saturation * 0.65),
+            ])
+        }
+
+        let baseEnc = image.applyingFilter("CILinearToSRGBToneCurve")
+            .applyingFilter("CIColorClamp", parameters: [
+                "inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 1),
+                "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1),
+            ])
+            .cropped(to: bounds).settingAlphaOne(in: bounds)
+        let haloEnc = halo.applyingFilter("CILinearToSRGBToneCurve")
+            .applyingFilter("CIColorClamp", parameters: [
+                "inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 1),
+                "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1),
+            ])
+            .cropped(to: bounds).settingAlphaOne(in: bounds)
+        let soft = haloEnc.applyingFilter("CISoftLightBlendMode", parameters: [kCIInputBackgroundImageKey: baseEnc])
+        let screen = haloEnc.applyingFilter("CIScreenBlendMode", parameters: [kCIInputBackgroundImageKey: baseEnc])
+        let dreamy = soft.applyingFilter("CIDissolveTransition", parameters: [
+            kCIInputTargetImageKey: screen,
+            kCIInputTimeKey: 0.30,
+        ])
+        let blended = baseEnc.applyingFilter("CIDissolveTransition", parameters: [
+            kCIInputTargetImageKey: dreamy,
+            kCIInputTimeKey: a * 0.85,
+        ])
+        return blended
+            .cropped(to: bounds)
             .applyingFilter("CISRGBToneCurveToLinear")
             .cropped(to: bounds)
     }

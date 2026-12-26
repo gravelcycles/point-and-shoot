@@ -410,6 +410,38 @@ def main() -> None:
         report[lut_id] = diag
         print(f"  {lut_id:18s} | {source:15s} | hald_te={hald_te_de:.4f} real_te={real_te_de:.4f} | HP={hp_gain:.3f} -> struct={est_struct:+d}", flush=True)
 
+    # 7b. Glow & Community Looks (8): Faded Glow, Golden Glow, Vintage Glow, Venice '76,
+    # Cinematic Film, Bright, Portrait, Smooth — extracted with Glamour Glow/Bloom/Halation/
+    # Vignette/Frames stripped in Snapseed's View Edits so their exact color LUTs are clean
+    # (and their Glow/Vignette/Grain parameters live in glow_recipes.json / EditRecipe.swift).
+    GLOW_LOOKS = [
+        ("faded_glow", "Faded Glow"),
+        ("golden_glow", "Golden Glow"),
+        ("vintage_glow", "Vintage Glow"),
+        ("venice_76", "Venice ‘76"),
+        ("cinematic_film", "Cinematic Film"),
+        ("bright", "Bright"),
+        ("portrait", "Portrait"),
+        ("smooth", "Smooth"),
+    ]
+    glow_dir = HALD_DIR / "looks_glow"
+    glow_recipes_p = glow_dir / "glow_recipes.json"
+    glow_recipes = json.loads(glow_recipes_p.read_text()) if glow_recipes_p.exists() else {}
+    if glow_dir.exists():
+        print("=== 7b. Packing Glow & Community Looks (8) ===", flush=True)
+        for sl, label in GLOW_LOOKS:
+            hp = glow_dir / f"hald__{sl}.jpg"
+            if not hp.exists():
+                print(f"  !! Missing {hp}, skipping", flush=True)
+                continue
+            lut_id = f"snap_look_{sl}"
+            lut, diag = extract_hald_lut(hp, meta)
+            diag["source"] = "hald_glow_stripped"
+            diag["glow_recipe"] = glow_recipes.get(sl, {})
+            packed.append((lut_id, lut))
+            report[lut_id] = diag
+            print(f"  {lut_id:24s} | anc_std={diag['anchor_std_255']:.2f} | est_vig={diag['estimated_vignette']:+d}", flush=True)
+
     # 8. Optional Snapseed RAW Develop base normalization LUT (Apple CIRAWFilter -> Snapseed Develop 0)
     # Kept OFF by default so all 83 styles preserve iPhone Camera / Apple RAW colors; users can
     # toggle "Snapseed RAW" on to approximate Snapseed's flatter, ~10% calmer RAW Develop base.

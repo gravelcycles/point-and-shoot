@@ -336,6 +336,11 @@ struct EditorView: View {
             if isFilm {
                 tabs.append(EditorSubTab(id: "halation", name: "Halation", controls: [.slider(adj("halation"))]))
             }
+            tabs.append(EditorSubTab(id: "glow", name: "Glow", controls: [
+                .slider(adj("glow")),
+                .slider(adj("glowWarmth")),
+                .slider(adj("glowSaturation")),
+            ]))
             tabs.append(EditorSubTab(id: "detail", name: "Detail", controls: [.slider(adj("structure")), .slider(adj("sharpen"))]))
             tabs.append(EditorSubTab(id: "vignette", name: "Vignette", controls: [.slider(adj("vignette"))]))
             if session.hasRAW {

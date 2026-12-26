@@ -61,7 +61,7 @@ final class ColorLUTTests: XCTestCase {
 
     func testBundledSnapseedPackCoversEveryLUTLook() throws {
         let lutLooks = Look.all.filter { $0.recipe.lut != nil }
-        XCTAssertGreaterThanOrEqual(lutLooks.count, 80, "All Snapseed film styles and looks should be bundled")
+        XCTAssertGreaterThanOrEqual(lutLooks.count, 91, "All 91 Snapseed film styles and looks should be bundled")
         for look in lutLooks {
             let lut = try XCTUnwrap(look.recipe.lut)
             let entry = ColorLUTLibrary.entry(for: lut.id)
@@ -215,5 +215,53 @@ final class ColorLUTTests: XCTestCase {
         XCTAssertTrue(decoded.lutSnapseedRawBase)
         rOn.lutSnapseedRawBase = false
         XCTAssertNil(rOn.lut?.rawBase, "OFF stores as nil for back-compat")
+    }
+
+    /// Optical Glow / Bloom (Texture -> Glow) and all 15 Snapseed Looks (including Faded Glow,
+    /// Golden Glow, Vintage Glow, Venice '76, Cinematic Film, Bright, Portrait, Smooth).
+    func testOpticalGlowAndAll15SnapseedLooks() throws {
+        XCTAssertEqual(LookSet.snapseedLooks.looks.count, 15)
+        let fadedGlow = try XCTUnwrap(Look.named("snap_look_faded_glow"))
+        XCTAssertEqual(fadedGlow.name, "Faded Glow")
+        XCTAssertEqual(fadedGlow.recipe.glowValue, 39)
+        XCTAssertEqual(fadedGlow.recipe.glowWarmthValue, -20)
+        XCTAssertEqual(fadedGlow.recipe.glowSaturationValue, -18)
+
+        // Bright square in a dark field so optical glow visibly blooms into surrounding dark pixels
+        let side = 128
+        let rect = CGRect(x: 0, y: 0, width: side, height: side)
+        let bg = CIImage(color: CIColor(red: 0.08, green: 0.08, blue: 0.08, alpha: 1, colorSpace: sRGB)!).cropped(to: rect)
+        let sq = CIImage(color: CIColor(red: 0.95, green: 0.95, blue: 0.95, alpha: 1, colorSpace: sRGB)!)
+            .cropped(to: CGRect(x: 48, y: 48, width: 32, height: 32))
+        let img = sq.composited(over: bg).cropped(to: rect)
+
+        func sampleOuter(glow: Double, warmth: Double = 0) -> [Double] {
+            var r = EditRecipe()
+            r.glowValue = glow
+            r.glowWarmthValue = warmth
+            let out = EditPipeline.apply(r, to: img, developedFromRAW: false)
+            var buf = [Float](repeating: 0, count: side * side * 4)
+            EditPipeline.context.render(out, toBitmap: &buf, rowBytes: side * 16, bounds: rect, format: .RGBAf, colorSpace: sRGB)
+            // Sample dark pixel just outside the bright square (x=42, y=64)
+            let idx = (64 * side + 42) * 4
+            return [Double(buf[idx]), Double(buf[idx + 1]), Double(buf[idx + 2])]
+        }
+
+        let p0 = sampleOuter(glow: 0)
+        let p60 = sampleOuter(glow: 60, warmth: 0)
+        let pWarm = sampleOuter(glow: 60, warmth: 80)
+        let pCool = sampleOuter(glow: 60, warmth: -80)
+        XCTAssertEqual(p0[1], 0.08, accuracy: 0.01, "Glow 0 leaves image untouched")
+        XCTAssertGreaterThan(p60[1], p0[1] + 0.02, "Optical Glow visibly blooms bright highlights into adjacent shadows")
+        XCTAssertGreaterThan(pWarm[0] - pWarm[2], pCool[0] - pCool[2] + 0.01, "Glow Warmth shifts halo red vs blue")
+
+        // Round-trip through JSON
+        var rec = fadedGlow.recipe
+        let decoded = try XCTUnwrap(EditRecipe.decodeSaved(try JSONEncoder().encode(rec)))
+        XCTAssertEqual(decoded.glowValue, 39)
+        XCTAssertEqual(decoded.glowWarmthValue, -20)
+        XCTAssertEqual(decoded.glowSaturationValue, -18)
+        rec.glowValue = 0
+        XCTAssertNil(rec.glow, "Glow 0 stores as nil for back-compat")
     }
 }

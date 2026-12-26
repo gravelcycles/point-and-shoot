@@ -35,6 +35,11 @@ struct EditRecipe: Codable, Equatable {
     /// Pre-grain optical film softening (0…100, Snapseed Grain Blur). nil = 0, so older
     /// edits decode and render unchanged.
     var grainBlur: Double?
+    /// Optical Glow / Bloom (0…100, Snapseed Glamour Glow / Bloom), plus glow warmth
+    /// (−100…+100) and saturation (−100…+100). nil = off/0, so older edits decode unchanged.
+    var glow: Double?
+    var glowWarmth: Double?
+    var glowSaturation: Double?
     /// Where Contrast turns (film looks, engine 5+): 0…100 display brightness, like
     /// Chromagraph's Pivot 0…1. nil = 35, about where 18% grey prints (as before).
     var contrastPivot: Double?
@@ -516,6 +521,18 @@ struct EditRecipe: Codable, Equatable {
         get { grainBlur ?? 0 }
         set { grainBlur = newValue == 0 ? nil : newValue }
     }
+    var glowValue: Double {
+        get { glow ?? 0 }
+        set { glow = newValue == 0 ? nil : min(max(newValue, 0), 100) }
+    }
+    var glowWarmthValue: Double {
+        get { glowWarmth ?? 0 }
+        set { glowWarmth = newValue == 0 ? nil : min(max(newValue, -100), 100) }
+    }
+    var glowSaturationValue: Double {
+        get { glowSaturation ?? 0 }
+        set { glowSaturation = newValue == 0 ? nil : min(max(newValue, -100), 100) }
+    }
 
     /// The grade without grain: what the viewfinder and the LOOK strip's thumbnails show.
     /// Grain is for the photo; live, it only crawls over the picture and hides focus and
@@ -908,6 +925,9 @@ struct Adjustment: Identifiable {
     static let details: [Adjustment] = [
         .init(id: "structure", name: "Structure", range: -100...100, keyPath: \.structure),
         .init(id: "sharpen", name: "Sharpening", range: 0...100, keyPath: \.sharpen),
+        .init(id: "glow", name: "Glow", range: 0...100, keyPath: \.glowValue),
+        .init(id: "glowWarmth", name: "Glow Warmth", range: -100...100, keyPath: \.glowWarmthValue),
+        .init(id: "glowSaturation", name: "Glow Saturation", range: -100...100, keyPath: \.glowSaturationValue),
         .init(id: "fade", name: "Fade", range: 0...100, keyPath: \.fade),
         .init(id: "grain", name: "Grain", range: 0...200, keyPath: \.grain, format: Adjustment.grainScale),
         .init(id: "grainSize", name: "Grain Size", range: 25...300, keyPath: \.grainSizeValue,
@@ -928,6 +948,9 @@ struct Adjustment: Identifiable {
         .init(id: "crossover", name: "Crossover", range: -100...100, keyPath: \.filmCrossover),
         .init(id: "structure", name: "Structure", range: -100...100, keyPath: \.structure),
         .init(id: "sharpen", name: "Sharpening", range: 0...100, keyPath: \.sharpen),
+        .init(id: "glow", name: "Glow", range: 0...100, keyPath: \.glowValue),
+        .init(id: "glowWarmth", name: "Glow Warmth", range: -100...100, keyPath: \.glowWarmthValue),
+        .init(id: "glowSaturation", name: "Glow Saturation", range: -100...100, keyPath: \.glowSaturationValue),
         .init(id: "fade", name: "Fade", range: 0...100, keyPath: \.fade),
         .init(id: "vignette", name: "Vignette", range: -100...100, keyPath: \.vignette),
     ]
@@ -1045,7 +1068,7 @@ enum LookSet: String, CaseIterable, Identifiable {
         case .grades: "An earlier pass at movie grades, kept to compare: neon night, seventies slide and a gritty bleach bypass."
         case .snapseed: "Exact 17³ 3D color LUTs captured from Snapseed 4.2.6's 11 flagship film emulsions (KP1–TC1), with matching 4-axis grain."
         case .snapseedClassic: "All 20 classic Snapseed Grainy Film styles (Y01–X05) captured as exact 17³ 3D color LUTs."
-        case .snapseedLooks: "Snapseed's 7 clean signature Looks (Pop through Silhouette) with matched color LUTs and local structure."
+        case .snapseedLooks: "All 15 Snapseed 4.2.6 signature Looks (Pop, Portrait, Smooth, Bright, Faded/Golden/Vintage Glow, Venice ‘76, Cinematic Film, Silhouette) with matched color LUTs, Optical Glow, structure and grain."
         case .snapseedNoir: "All 14 Snapseed Noir black-and-white film styles (S01–H03) with washed shadows and organic grain."
         case .snapseedVintage: "All 12 Snapseed Vintage color styles (1–12) with classic warm/faded shifts and soft corner vignette."
         case .snapseedRetrolux: "All 13 Snapseed Retrolux color styles (1–13) with de-vignetted color LUTs and matched vignette."
@@ -1226,13 +1249,21 @@ struct Look: Identifiable {
              set: .snapseedClassic, apply: lut("snap_x04", strength: 80) { $0.grain = 25; $0.grainSize = 94 }),
         Look(id: "snap_x05", name: "Film X05", detail: "Snapseed Classic Grainy Film X05: nostalgic cool olive fade with restrained saturation.",
              set: .snapseedClassic, apply: lut("snap_x05", strength: 80) { $0.grain = 25; $0.grainSize = 94 }),
-        // 3) Snapseed Looks (7 clean signature looks)
+        // 3) Snapseed Looks (all 15 Snapseed 4.2.6 Looks: 7 clean + 8 Glow & Community Looks)
+        Look(id: "snap_look_portrait", name: "Portrait", detail: "Snapseed Look Portrait: soft optical glamour glow with gentle desaturation and a subtle portrait vignette.",
+             set: .snapseedLooks, apply: lut("snap_look_portrait", strength: 100) { $0.glow = 27; $0.glowSaturation = -14; $0.vignette = 32 }),
+        Look(id: "snap_look_smooth", name: "Smooth", detail: "Snapseed Look Smooth: dreamy neutral optical diffusion that softens skin and blooms highlights.",
+             set: .snapseedLooks, apply: lut("snap_look_smooth", strength: 100) { $0.glow = 50 }),
         Look(id: "snap_look_pop", name: "Pop", detail: "Snapseed Look Pop: punchy saturation, bright midtones and crisp contrast.",
              set: .snapseedLooks, apply: lut("snap_look_pop", strength: 100)),
         Look(id: "snap_look_accentuate", name: "Accentuate", detail: "Snapseed Look Accentuate: richer color depth and warm micro-contrast.",
              set: .snapseedLooks, apply: lut("snap_look_accentuate", strength: 100)),
+        Look(id: "snap_look_faded_glow", name: "Faded Glow", detail: "Snapseed Look Faded Glow: cool desaturated optical glow over a faded vintage matte grade and soft corner vignette.",
+             set: .snapseedLooks, apply: lut("snap_look_faded_glow", strength: 100) { $0.glow = 39; $0.glowWarmth = -20; $0.glowSaturation = -18; $0.vignette = 37 }),
         Look(id: "snap_look_morning", name: "Morning", detail: "Snapseed Look Morning: warm sunlit tint with open shadows and crisp local structure.",
              set: .snapseedLooks, apply: lut("snap_look_morning", strength: 100) { $0.structure = 16 }),
+        Look(id: "snap_look_bright", name: "Bright", detail: "Snapseed Look Bright: airy high-key lift with warm golden diffusion and open bright edges.",
+             set: .snapseedLooks, apply: lut("snap_look_bright", strength: 100) { $0.glow = 31; $0.glowWarmth = 41; $0.glowSaturation = -9; $0.vignette = -12 }),
         Look(id: "snap_look_fine_art", name: "Fine Art", detail: "Snapseed Look Fine Art: crisp sculptural black and white with rich micro-contrast.",
              set: .snapseedLooks, apply: lut("snap_look_fine_art", strength: 100) { $0.structure = 10 }),
         Look(id: "snap_look_push", name: "Push", detail: "Snapseed Look Push: high-contrast monochrome pushed for dramatic tonal punch.",
@@ -1241,6 +1272,14 @@ struct Look: Identifiable {
              set: .snapseedLooks, apply: lut("snap_look_structure", strength: 100) { $0.structure = 12 }),
         Look(id: "snap_look_silhouette", name: "Silhouette", detail: "Snapseed Look Silhouette: stark ink-black shadows and bright high-key monochrome.",
              set: .snapseedLooks, apply: lut("snap_look_silhouette", strength: 100) { $0.structure = -20 }),
+        Look(id: "snap_look_golden_glow", name: "Golden Glow", detail: "Snapseed Look Golden Glow: sunlit amber bloom over a warm lifted film curve and fine organic grain.",
+             set: .snapseedLooks, apply: lut("snap_look_golden_glow", strength: 100) { $0.glow = 49; $0.glowWarmth = 58; $0.glowSaturation = -33; $0.grain = 25; $0.grainSize = 108; $0.grainTexture = 45 }),
+        Look(id: "snap_look_vintage_glow", name: "Vintage Glow", detail: "Snapseed Look Vintage Glow: heavy nostalgic diffusion, warm desaturated halo and deep vintage vignette.",
+             set: .snapseedLooks, apply: lut("snap_look_vintage_glow", strength: 100) { $0.glow = 58; $0.glowWarmth = 27; $0.glowSaturation = -49; $0.vignette = 49 }),
+        Look(id: "snap_look_venice_76", name: "Venice ‘76", detail: "Snapseed Look Venice ‘76: retro 1970s sunlit film tones with medium organic grain and subtle optical glow.",
+             set: .snapseedLooks, apply: lut("snap_look_venice_76", strength: 100) { $0.glow = 29; $0.grain = 40; $0.grainSize = 149; $0.grainTexture = 50 }),
+        Look(id: "snap_look_cinematic_film", name: "Cinematic Film", detail: "Snapseed Look Cinematic Film: deep theatrical film contrast, warm highlight bloom, vignette and classic grain.",
+             set: .snapseedLooks, apply: lut("snap_look_cinematic_film", strength: 100) { $0.glow = 26; $0.glowWarmth = 25; $0.vignette = 24; $0.grain = 25; $0.grainSize = 135; $0.grainTexture = 45 }),
         // 4) Snapseed Noir (14 B&W film noir styles — exact Snapseed default Grain 25, Size 25 -> 94)
         Look(id: "snap_noir_s01", name: "Noir S01", detail: "Snapseed Noir S01: warm soft silver monochrome with gentle shadow wash.",
              set: .snapseedNoir, apply: lut("snap_noir_s01", strength: 100) { $0.grain = 25; $0.grainSize = 94 }),
