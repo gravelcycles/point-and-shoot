@@ -57,6 +57,8 @@ enum EditorHelp {
         // Looks (under the looks strip)
         "lookStrength": Entry(
             text: "How strongly the active look blends over the photo (0–100%, matching Snapseed's Style Strength). Works on both physical film stocks and 3D color-table looks while keeping Grain independent; double-tap to reset to the look's default."),
+        "snapseedRawBase": Entry(
+            text: "Off (default): starts from clean iPhone Camera / Apple RAW colors with Snapseed's RAW auto-interpretation normalized out. On: turns off Apple local tone mapping on RAWs and applies Snapseed's flatter, ~10% calmer RAW Develop base before the style."),
         "appleTone": Entry(
             text: "How much of the iPhone's own local tone mapping the RAW is developed with: shade lifted, skies and windows held, like the Camera app. 0 is the RAW's plain, even develop; the mark is the camera's own amount. Stays as you try other looks.",
             film: "Borrows just the iPhone's local tone mapping, region by region, before the film sees the light: faces come up out of shade and skies hold, as the viewfinder shows them, while the film keeps its own curve and colour. 0 is the plain develop, 100 Apple's full amount. Stays as you try other looks."),

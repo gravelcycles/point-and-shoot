@@ -410,6 +410,24 @@ def main() -> None:
         report[lut_id] = diag
         print(f"  {lut_id:18s} | {source:15s} | hald_te={hald_te_de:.4f} real_te={real_te_de:.4f} | HP={hp_gain:.3f} -> struct={est_struct:+d}", flush=True)
 
+    # 8. Optional Snapseed RAW Develop base normalization LUT (Apple CIRAWFilter -> Snapseed Develop 0)
+    # Kept OFF by default so all 83 styles preserve iPhone Camera / Apple RAW colors; users can
+    # toggle "Snapseed RAW" on to approximate Snapseed's flatter, ~10% calmer RAW Develop base.
+    apple_dir = Path("snapseed-dataset/work/ciraw_apple_default")
+    if apple_dir.exists():
+        print("=== 8. Packing Optional Snapseed RAW Base Normalization LUT ===", flush=True)
+        raw_pairs = []
+        for ap in sorted(apple_dir.glob("*__apple.jpg")):
+            sc = ap.name.replace("__apple.jpg", "")
+            sp_p = EXPORTS / "baseline" / f"{sc}__develop_0.jpg"
+            if sp_p.exists():
+                raw_pairs.append((load_rgb(ap, 200), load_rgb(sp_p, 200)))
+        if raw_pairs:
+            raw_base_lut = fit_lut_from_pairs(raw_pairs, N=17, reg=3.0)
+            packed.append(("snap_raw_base", raw_base_lut))
+            report["snap_raw_base"] = {"source": f"apple_to_snapseed_{len(raw_pairs)}raws", "reg": 3.0}
+            print(f"  snap_raw_base      | fitted from {len(raw_pairs)} paired Apple->Snapseed RAWs", flush=True)
+
     # Pack into SnapseedLUTs.bin!
     sz = write_pslt_pack(packed, PACK_OUT)
     REPORT_OUT.write_text(json.dumps(report, indent=2, sort_keys=True))

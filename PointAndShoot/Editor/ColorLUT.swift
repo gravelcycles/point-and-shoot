@@ -19,6 +19,11 @@ struct ColorLUTRecipe: Codable, Equatable, Hashable {
     var id: String
     /// Style blend strength, 0…100 (100 = full LUT, 0 = original photo).
     var strength: Double = 100
+    /// Optional Snapseed RAW Develop base normalization (`nil`/`false` = OFF by default, so
+    /// styles start from clean iPhone Camera / Apple `CIRAWFilter` colors with Snapseed's
+    /// RAW auto-interpretation normalized out; `true` = applies Snapseed's measured flatter
+    /// RAW base before the style LUT and disables Apple Local Tone Mapping on RAWs).
+    var rawBase: Bool? = nil
 }
 
 /// Loads and indexes compact binary 3D LUT packs (`SnapseedLUTs.bin`) bundled in the app.

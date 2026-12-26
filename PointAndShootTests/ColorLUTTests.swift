@@ -192,4 +192,28 @@ final class ColorLUTTests: XCTestCase {
         }
         XCTAssertLessThan(edgeJump(100), edgeJump(0) * 0.65, "Grain Blur softens underlying sharp edges")
     }
+
+    /// Snapseed RAW Base is OFF by default (so all Snapseed styles start from clean Apple/iPhone
+    /// RAW colors with Snapseed's RAW auto-interpretation normalized out), and turning the
+    /// optional toggle on applies the bundled `snap_raw_base` normalization LUT cleanly.
+    func testSnapseedRawBaseToggleIsOffByDefaultAndRenders() throws {
+        XCTAssertNotNil(ColorLUTLibrary.entry(for: "snap_raw_base"), "snap_raw_base LUT should be bundled")
+        let kp1 = try XCTUnwrap(Look.named("snap_kp1"))
+        var rOff = kp1.recipe; rOff.grain = 0
+        XCTAssertFalse(rOff.lutSnapseedRawBase, "Snapseed RAW Base should be OFF by default")
+        XCTAssertNil(rOff.lut?.rawBase)
+
+        var rOn = rOff
+        rOn.lutSnapseedRawBase = true
+        XCTAssertEqual(rOn.lut?.rawBase, true)
+        let pOff = renderPatch(r: 0.25, g: 0.25, b: 0.25, recipe: rOff)
+        let pOn  = renderPatch(r: 0.25, g: 0.25, b: 0.25, recipe: rOn)
+        let diff = abs(pOff[0] - pOn[0]) + abs(pOff[1] - pOn[1]) + abs(pOff[2] - pOn[2])
+        XCTAssertGreaterThan(diff, 0.015, "Toggling Snapseed RAW Base should visibly apply the RAW base normalization")
+
+        let decoded = try XCTUnwrap(EditRecipe.decodeSaved(try JSONEncoder().encode(rOn)))
+        XCTAssertTrue(decoded.lutSnapseedRawBase)
+        rOn.lutSnapseedRawBase = false
+        XCTAssertNil(rOn.lut?.rawBase, "OFF stores as nil for back-compat")
+    }
 }

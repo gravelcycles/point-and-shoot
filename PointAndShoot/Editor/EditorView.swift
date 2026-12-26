@@ -1182,12 +1182,19 @@ struct EditorView: View {
     /// Hidden with Preferences → Editor Controls → Apple Tone. (Local Tone, our own dodge
     /// and burn, left the editor; older grades with it still render so.)
     private var localToneControls: [EditorControl] {
-        guard shows(.localTone), session.hasRAW else { return [] }
-        // A switch, then its Amount while it's on (the owner: "Apple tone on off and then a
-        // slider for it"). On under a film look prints Apple's own rendering (the classic
-        // path that worked on the phone); the gain-map strength is no longer offered.
-        var controls: [EditorControl] = [.toggle(id: "appleToneOn", name: "Apple Tone", keyPath: \.appleToneOn)]
-        if session.recipe.appleToneOn { controls.append(.slider(Adjustment.appleToneAmount)) }
+        var controls: [EditorControl] = []
+        if shows(.localTone), session.hasRAW {
+            // A switch, then its Amount while it's on (the owner: "Apple tone on off and then a
+            // slider for it"). On under a film look prints Apple's own rendering (the classic
+            // path that worked on the phone); the gain-map strength is no longer offered.
+            controls.append(.toggle(id: "appleToneOn", name: "Apple Tone", keyPath: \.appleToneOn))
+            if session.recipe.appleToneOn && !session.recipe.lutSnapseedRawBase {
+                controls.append(.slider(Adjustment.appleToneAmount))
+            }
+        }
+        if session.recipe.lut != nil {
+            controls.append(.toggle(id: "snapseedRawBase", name: "Snapseed RAW", keyPath: \.lutSnapseedRawBase))
+        }
         return controls
     }
 

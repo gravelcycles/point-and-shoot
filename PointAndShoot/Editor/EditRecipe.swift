@@ -265,6 +265,17 @@ struct EditRecipe: Codable, Equatable {
         }
     }
 
+    /// Optional Snapseed RAW Develop base toggle for `ColorLUTRecipe` looks.
+    /// Off (`false`/`nil`) by default so styles preserve iPhone Camera / Apple RAW colors
+    /// with Snapseed's RAW auto-interpretation normalized out.
+    var lutSnapseedRawBase: Bool {
+        get { lut?.rawBase == true }
+        set {
+            guard lut != nil else { return }
+            lut?.rawBase = newValue ? true : nil
+        }
+    }
+
     /// Key-path views of the film settings, for the sliders (only shown with a film look).
     var filmHalation: Double {
         get { film?.halation ?? FilmRecipe().halation }

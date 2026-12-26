@@ -122,7 +122,9 @@ enum EditPipeline {
             if raw.isColorNoiseReductionSupported { raw.colorNoiseReductionAmount = max(d.colorNoiseReduction, 0.5) }
             filmTexture(raw, defaults: d)
         } else {
-            if raw.isLocalToneMapSupported { raw.localToneMapAmount = Float(r.rawLocalTone / 100) }
+            if raw.isLocalToneMapSupported {
+                raw.localToneMapAmount = r.lutSnapseedRawBase ? 0 : Float(r.rawLocalTone / 100)
+            }
             raw.boostAmount = Float(r.rawBoost / 100)
             if raw.isSharpnessSupported { raw.sharpnessAmount = d.sharpness }
             if raw.isColorNoiseReductionSupported { raw.colorNoiseReductionAmount = d.colorNoiseReduction }
@@ -503,7 +505,12 @@ enum EditPipeline {
 
         // Second film/style model: direct display-referred 3D LUT (Snapseed films & looks,
         // user .cube LUTs) applied in sRGB space before structure, vignette and 4-axis grain.
+        // By default Snapseed's RAW auto-interpretation is normalized out (Apple RAW colors);
+        // enabling `rawBase` applies the measured 20-RAW Apple->Snapseed base first.
         if let lut = r.lut {
+            if lut.rawBase == true {
+                image = ColorLUTPipeline.apply(image, recipe: ColorLUTRecipe(id: "snap_raw_base", strength: 100))
+            }
             image = ColorLUTPipeline.apply(image, recipe: lut)
         }
 
