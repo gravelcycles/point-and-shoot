@@ -292,11 +292,14 @@ enum EditPipeline {
                       maskAssets: MaskEngine.Assets? = nil, maskCacheID: String = "",
                       overlayMask: EditMask? = nil, liveMaskStroke: MaskStroke? = nil,
                       liveMaskRegion: MaskRegionTap? = nil,
-                      overlayOpacity: Double = 0.48) -> CIImage {
+                      overlayOpacity: Double = 0.48,
+                      mixerIsolate: ColorMixer.IsolateTarget? = nil,
+                      skipMixer: Bool = false) -> CIImage {
         if let appleToneOff, developedFromRAW, r.blendsAppleTone {
             let offPhoto = apply(r.withoutAppleTone, to: appleToneOff, developedFromRAW: true, applyCrop: applyCrop,
                                  animateGrain: animateGrain, people: people,
-                                 maskAssets: maskAssets, maskCacheID: maskCacheID)
+                                 maskAssets: maskAssets, maskCacheID: maskCacheID,
+                                 mixerIsolate: mixerIsolate, skipMixer: skipMixer)
             let mix = r.appleToneMixValue / 100
             var blended: CIImage
             if mix <= 0 {
@@ -304,7 +307,8 @@ enum EditPipeline {
             } else {
                 let onPhoto = apply(r, to: base, developedFromRAW: true, applyCrop: applyCrop,
                                     animateGrain: animateGrain, people: people,
-                                    maskAssets: maskAssets, maskCacheID: maskCacheID)
+                                    maskAssets: maskAssets, maskCacheID: maskCacheID,
+                                    mixerIsolate: mixerIsolate, skipMixer: skipMixer)
                 blended = onPhoto.applyingFilter("CIDissolveTransition", parameters: [
                     kCIInputImageKey: offPhoto, kCIInputTargetImageKey: onPhoto, kCIInputTimeKey: mix,
                 ]).cropped(to: onPhoto.extent)
@@ -468,11 +472,12 @@ enum EditPipeline {
                                        exposure: r.subjectExposureValue / 50, saturation: r.subjectSaturationValue / 100)
         }
 
-        // Color mixer before mono, so in B&W it works like darkroom color filters.
-        if let mixer = r.mixer, mixer.contains(where: { $0 != 0 }) {
+        // Color mixer (8 bands + custom picked points, and optional editor Isolate preview)
+        // before mono, so in B&W it works like darkroom color filters.
+        if !skipMixer, r.hasActiveMixer || mixerIsolate != nil {
             image = image.applyingFilter("CIColorCubeWithColorSpace", parameters: [
                 "inputCubeDimension": ColorMixer.size,
-                "inputCubeData": ColorMixer.cube(for: mixer),
+                "inputCubeData": ColorMixer.cube(for: r.mixer, points: r.colorPoints, isolate: mixerIsolate),
                 "inputColorSpace": ColorMixer.colorSpace,
             ])
         }

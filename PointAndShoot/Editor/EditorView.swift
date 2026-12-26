@@ -82,10 +82,8 @@ enum EditorExtra: String, CaseIterable, Identifiable {
 enum EditorControl: Identifiable {
     case slider(Adjustment)
     case toggle(id: String, name: String, keyPath: WritableKeyPath<EditRecipe, Bool>)
-    /// The color mixer's band picker.
-    case bands
-    /// The mixer's Hue / Saturation / Luminance switch (one slider at a time fits any phone).
-    case mixChannel
+    /// Upgraded Colour Mixer: 8 classic bands + interactive Colour Wheel + photo Eyedropper + Isolate.
+    case colorMixer
     /// Colour grading's Shadows / Midtones / Highlights zone switch (combines 3 tabs into 1).
     case gradeZone
     /// Lightroom-style interactive RGB / R / G / B point curve + parametric sliders.
@@ -95,8 +93,7 @@ enum EditorControl: Identifiable {
         switch self {
         case .slider(let a): a.id
         case .toggle(let id, _, _): id
-        case .bands: "bands"
-        case .mixChannel: "mixChannel"
+        case .colorMixer: "colorMixer"
         case .gradeZone: "gradeZone"
         case .toneCurve: "toneCurve"
         }
@@ -107,8 +104,7 @@ enum EditorControl: Identifiable {
         switch self {
         case .slider(let a): (a.id, a.name)
         case .toggle(let id, let name, _): (id, name)
-        case .bands: ("mixerBands", "Colour Band")
-        case .mixChannel: ("mixerChannel", "Hue · Saturation · Luminance")
+        case .colorMixer: ("colorMixer", "Colour Mixer")
         case .gradeZone: ("gradeZone", "Shadows · Midtones · Highlights")
         case .toneCurve: ("toneCurve", "Tone Curve")
         }
@@ -137,9 +133,12 @@ struct EditorView: View {
     @State private var selectionTick = 0
     @State private var confirmDiscard = false
     @State private var colorBand: ColorBand = .red
-    /// The mixer slider shown: 0 hue, 1 saturation, 2 luminance (all three didn't fit an
-    /// iPhone 12 Pro's panel: Luminance was cut off).
-    @State private var mixerChannel = 0
+    @State private var mixerMode: ColorMixerMode = .bands
+    @State private var selectedColorPointID: UUID? = nil
+    @State private var isMixerPicking = false
+    @State private var mixerIsolateActive = false
+    @State private var eyedropperCursor: CGPoint? = nil
+    @State private var eyedropperSample: ColorMixer.Sample? = nil
     /// Colour grading zone: 0 shadows, 1 midtones, 2 highlights.
     @State private var gradeZone = 0
     @State private var showFilterGuide = false
@@ -283,8 +282,7 @@ struct EditorView: View {
                     .slider(adj("saturation")), .slider(adj("vibrance")),
                     .toggle(id: "mono", name: "B&W", keyPath: \.mono),
                 ]),
-                EditorSubTab(id: "mixer", name: "Mixer",
-                             controls: [.bands, .mixChannel, .slider(Adjustment.mixer(colorBand)[mixerChannel])]),
+                EditorSubTab(id: "mixer", name: "Mixer", controls: [.colorMixer]),
             ]
             if showAdv && shows(.grading) {
                 let pair: (String, String) = switch gradeZone {
@@ -347,13 +345,15 @@ struct EditorView: View {
     }
 
     private var isCurveTab: Bool { tool == .tone && currentSubTab?.id == "toneCurve" }
+    private var isMixerTab: Bool { tool == .color && currentSubTab?.id == "mixer" }
     private var isMaskCurveTab: Bool {
         tool == .mask && !isRefiningMask && !showingMaskCreator && !session.recipe.maskList.isEmpty && maskGroup == .curve
     }
     private var needsHistogram: Bool { (showHistogram && tool != .crop) || isCurveTab || isMaskCurveTab }
-    /// Dynamic panel height so 3–4 control tabs (Saturation, Tinting, Advanced Grain/Halation, Mask) never clip.
+    /// Dynamic panel height so 3–4 control tabs (Saturation, Tinting, Mixer, Curve, Mask) never clip.
     private var panelHeight: CGFloat {
         if isCurveTab { return 266 }
+        if isMixerTab { return 274 }
         if tool == .mask {
             if session.recipe.maskList.isEmpty || showingMaskCreator { return 190 }
             if isRefiningMask || maskGroup == .light || maskGroup == .curve { return 308 }
@@ -488,6 +488,30 @@ struct EditorView: View {
         .onChange(of: maskSyncKey) { _, _ in
             ensureValidMaskSelection()
             syncMaskOverlay()
+        }
+        .onChange(of: isMixerTab) { _, active in
+            if !active {
+                isMixerPicking = false
+                mixerIsolateActive = false
+                eyedropperCursor = nil
+                eyedropperSample = nil
+                session.mixerIsolate = nil
+            } else {
+                // Pre-warm the tiny 256 px pre-mixer buffer so tapping Pick is instantaneous.
+                session.prepareMixerSampleBuffer()
+            }
+        }
+        .onChange(of: isMixerPicking) { _, picking in
+            if picking {
+                session.prepareMixerSampleBuffer()
+            } else {
+                eyedropperCursor = nil
+                eyedropperSample = nil
+            }
+            syncMixerIsolate()
+        }
+        .onChange(of: mixerIsolateSyncKey) { _, _ in
+            syncMixerIsolate()
         }
         .onChange(of: MLModelManager.shared.revision) { _, _ in
             session.reloadMaskAssets(clearAssets: true)
@@ -741,6 +765,24 @@ struct EditorView: View {
         return true
     }
 
+    private var isCanvasMixerPicking: Bool {
+        isMixerTab && isMixerPicking && !session.isLoading && !showOriginal
+    }
+
+    private var activeColorPoint: ColorMixerPoint? {
+        let list = session.recipe.colorPointList
+        guard !list.isEmpty else { return nil }
+        if let id = selectedColorPointID, let found = list.first(where: { $0.id == id }) { return found }
+        return list.first
+    }
+
+    private var mixerIsolateSyncKey: String {
+        let pt = activeColorPoint
+        let ptKey = pt.map { "\($0.id.uuidString):\($0.targetHue):\($0.targetSaturation):\($0.range)" } ?? "nil"
+        let sKey = eyedropperSample.map { "\($0.hue):\($0.saturation)" } ?? "nil"
+        return "\(isMixerTab)|\(mixerIsolateActive)|\(mixerMode.rawValue)|\(colorBand.rawValue)|\(ptKey)|\(sKey)|\(showOriginal)|\(session.isLoading)"
+    }
+
     private var canvas: some View {
         GeometryReader { geo in
             let image = displayImage
@@ -749,13 +791,13 @@ struct EditorView: View {
                                contentKey: canvasKey,
                                sourceKey: session.detailSourceKey,
                                zoomable: tool != .crop && !session.isLoading,
-                               oneFingerPan: !isMaskBrushing,
+                               oneFingerPan: !isMaskBrushing && !isCanvasMixerPicking,
                                pixelSize: session.pixelSize,
                                onZoom: zoomChanged,
                                onZoomState: { z in canvasZoom = z },
-                               onBrush: isMaskBrushing ? handleMaskBrush : nil,
-                               // Press and hold the photo: the untouched original (not in Crop or Mask Refine).
-                               onHold: (tool == .crop || isMaskBrushing) ? nil : { held in
+                               onBrush: isMaskBrushing ? handleMaskBrush : (isCanvasMixerPicking ? handleMixerPick : nil),
+                               // Press and hold the photo: the untouched original (not in Crop, Mask Refine, or Mixer Pick).
+                               onHold: (tool == .crop || isMaskBrushing || isCanvasMixerPicking) ? nil : { held in
                                    if held { Haptics.selectionChanged() }
                                    showOriginal = held
                                },
@@ -763,6 +805,20 @@ struct EditorView: View {
 
                 if tool == .crop, !session.isLoading {
                     CropInteraction(controller: cropper)
+                }
+
+                if isMixerTab, !session.isLoading, !showOriginal {
+                    ColorEyedropperOverlay(
+                        isPicking: isMixerPicking,
+                        cursor: eyedropperCursor,
+                        sample: eyedropperSample,
+                        isolateActive: mixerIsolateActive,
+                        showHistogram: showHistogram,
+                        onDismissIsolate: {
+                            Haptics.selectionChanged()
+                            withAnimation(.snappy(duration: 0.18)) { mixerIsolateActive = false }
+                        }
+                    )
                 }
 
                 if tool == .mask, !session.isLoading, !showOriginal {
@@ -806,6 +862,20 @@ struct EditorView: View {
                         onEndGeometryDrag: {
                             maskOverlayFlash = false
                             syncMaskOverlay()
+                        }
+                    )
+                }
+
+                if isMixerTab, !session.isLoading, !showOriginal {
+                    ColorEyedropperOverlay(
+                        isPicking: isMixerPicking,
+                        cursor: eyedropperCursor,
+                        sample: eyedropperSample,
+                        isolateActive: mixerIsolateActive,
+                        showHistogram: showHistogram,
+                        onDismissIsolate: {
+                            Haptics.selectionChanged()
+                            withAnimation(.snappy(duration: 0.18)) { mixerIsolateActive = false }
                         }
                     )
                 }
@@ -1062,7 +1132,7 @@ struct EditorView: View {
                         controlView(control)
                     }
                 }
-                .padding(.horizontal, current.id == "toneCurve" ? 16 : 20)
+                .padding(.horizontal, (current.id == "toneCurve" || current.id == "mixer") ? 16 : 20)
             }
             Spacer(minLength: 0)
         }
@@ -1097,16 +1167,27 @@ struct EditorView: View {
             }
             .tint(.tan)
             .accessibilityIdentifier("editor.toggle.\(id)")
-        case .bands:
-            colorBandPicker
-        case .mixChannel:
-            Picker("Channel", selection: Binding(get: { mixerChannel }, set: { mixerChannel = $0; Haptics.selectionChanged() })) {
-                Text("Hue").tag(0)
-                Text("Saturation").tag(1)
-                Text("Luminance").tag(2)
-            }
-            .pickerStyle(.segmented)
-            .accessibilityIdentifier("editor.mixChannel")
+        case .colorMixer:
+            ColorMixerView(
+                recipe: Binding(
+                    get: { session.recipe },
+                    set: { next in
+                        let migrated = (next.film != nil && next.film?.engine != FilmRecipe.currentEngine)
+                            ? FilmMigration.migrate(next, developsFromRAW: session.developsFromRAW).recipe
+                            : next
+                        session.recipe = migrated
+                    }),
+                mode: $mixerMode,
+                selectedBand: $colorBand,
+                selectedPointID: $selectedColorPointID,
+                isPicking: $isMixerPicking,
+                isolateActive: $mixerIsolateActive,
+                onBegin: pushUndo,
+                onTogglePick: {
+                    Haptics.selectionChanged()
+                    withAnimation(.snappy(duration: 0.18)) { isMixerPicking.toggle() }
+                }
+            )
         case .gradeZone:
             Picker("Zone", selection: Binding(get: { gradeZone }, set: { gradeZone = $0; Haptics.selectionChanged() })) {
                 Text("Shadows").tag(0)
@@ -1308,34 +1389,95 @@ struct EditorView: View {
         }
     }
 
-    /// Eight swatches; a dot marks bands you've changed.
-    private var colorBandPicker: some View {
-        HStack(spacing: 0) {
-            ForEach(ColorBand.allCases) { band in
-                let selected = band == colorBand
-                let values = session.recipe.mixerValues
-                let edited = (0..<3).contains { values[band.rawValue * 3 + $0] != 0 }
-                Button {
-                    withAnimation(.snappy(duration: 0.2)) { colorBand = band }
-                    selectionTick += 1
-                } label: {
-                    VStack(spacing: 4) {
-                        Circle()
-                            .fill(Color(hue: band.hue / 360, saturation: 0.85, brightness: 0.95))
-                            .frame(width: selected ? 28 : 22, height: selected ? 28 : 22)
-                            .overlay(Circle().stroke(Color.white, lineWidth: selected ? 2.5 : 0))
-                        Circle()
-                            .fill(edited ? Color.tan : Color.clear)
-                            .frame(width: 4, height: 4)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(band.name)
-            }
+    // MARK: Color Mixer Eyedropper & Isolate
+
+    private func syncMixerIsolate() {
+        guard isMixerTab, mixerIsolateActive, !showOriginal, !session.isLoading else {
+            if session.mixerIsolate != nil { session.mixerIsolate = nil }
+            return
         }
-        .padding(.horizontal, 12)
+        let target: ColorMixer.IsolateTarget?
+        if mixerMode == .wheel, isMixerPicking, let s = eyedropperSample, !s.isNearNeutral {
+            target = .point(ColorMixerPoint(targetHue: s.hue,
+                                            targetSaturation: max(0.08, s.saturation),
+                                            targetLuminance: s.luminance,
+                                            range: activeColorPoint?.range ?? 50))
+        } else if mixerMode == .bands {
+            target = .band(colorBand)
+        } else if let pt = activeColorPoint {
+            target = .point(pt)
+        } else {
+            target = nil
+        }
+        if session.mixerIsolate != target { session.mixerIsolate = target }
+    }
+
+    private func handleMixerPick(_ phase: MaskBrushPhase, _ point: CGPoint, _ viewSize: CGSize) {
+        func sampleAt(_ pt: CGPoint) -> ColorMixer.Sample? {
+            guard let framed = MaskCoordinates.viewToFramed(pt, viewSize: viewSize,
+                                                            framedAspect: session.framedAspect,
+                                                            zoom: canvasZoom) else { return nil }
+            return session.samplePreMixerColor(at: framed)
+        }
+
+        switch phase {
+        case .began, .changed:
+            eyedropperCursor = point
+            guard let sample = sampleAt(point) else { return }
+            eyedropperSample = sample
+            if mixerMode == .bands, !sample.isNearNeutral, colorBand != sample.nearestBand {
+                withAnimation(.snappy(duration: 0.15)) { colorBand = sample.nearestBand }
+                Haptics.selectionChanged()
+            }
+        case .ended:
+            let finalSample = sampleAt(point) ?? eyedropperSample
+            eyedropperCursor = nil
+            eyedropperSample = nil
+            withAnimation(.snappy(duration: 0.18)) { isMixerPicking = false }
+            guard let sample = finalSample else { return }
+            if sample.isNearNeutral {
+                Haptics.impact(.light)
+                showActionNotice("Near neutral — pick a coloured area")
+                return
+            }
+            switch mixerMode {
+            case .bands:
+                withAnimation(.snappy(duration: 0.18)) { colorBand = sample.nearestBand }
+                Haptics.impact(.light)
+                showActionNotice("\(sample.nearestBand.name) · \(Int(sample.hue.rounded()))°")
+            case .wheel:
+                pushUndo()
+                var r = (session.recipe.film != nil && session.recipe.film?.engine != FilmRecipe.currentEngine)
+                    ? FilmMigration.migrate(session.recipe, developsFromRAW: session.developsFromRAW).recipe
+                    : session.recipe
+                var list = r.colorPointList
+                let clampedSat = max(0.08, min(1.0, sample.saturation))
+                // Update an untouched active point in place; add a new point once the active one has edits.
+                if let active = activeColorPoint,
+                   let idx = list.firstIndex(where: { $0.id == active.id }),
+                   (!active.isActive || list.count >= ColorMixerView.maxPoints) {
+                    list[idx].targetHue = sample.hue
+                    list[idx].targetSaturation = clampedSat
+                    list[idx].targetLuminance = sample.luminance
+                    r.colorPointList = list
+                    selectedColorPointID = list[idx].id
+                } else {
+                    let pt = ColorMixerPoint(targetHue: sample.hue,
+                                             targetSaturation: clampedSat,
+                                             targetLuminance: sample.luminance)
+                    list.append(pt)
+                    r.colorPointList = list
+                    selectedColorPointID = pt.id
+                }
+                session.recipe = r
+                Haptics.impact(.light)
+                showActionNotice("\(sample.nearestBand.name) · \(Int(sample.hue.rounded()))°")
+            }
+        case .cancelled:
+            // Keep eyedropper armed if cancelled by a two-finger pinch-to-zoom.
+            eyedropperCursor = nil
+            eyedropperSample = nil
+        }
     }
 
     private var cropPanel: some View {
@@ -1757,7 +1899,7 @@ struct EditorView: View {
         case "toneCurve":
             return r.hasAnyPointCurve || r.hasParametricCurve
         case "mixer":
-            return r.mixer?.contains { $0 != 0 } == true
+            return r.hasActiveMixer
         case "tinting":
             return r.gradeShadowAmountValue != 0 || r.gradeMidAmountValue != 0 || r.gradeHighlightAmountValue != 0
         default:
@@ -1793,6 +1935,7 @@ struct EditorView: View {
                 r.curveShadows = base.curveShadows
             case "mixer":
                 r.mixer = base.mixer
+                r.colorPoints = base.colorPoints
             case "tinting":
                 r.gradeShadowHue = base.gradeShadowHue
                 r.gradeShadowAmount = base.gradeShadowAmount
@@ -1821,6 +1964,10 @@ struct EditorView: View {
         pushUndo()
         Haptics.impact(.medium)
         withAnimation(.snappy) { session.recipe = r }
+        if tab.id == "mixer", r.colorPoints == nil {
+            selectedColorPointID = nil
+            if mixerMode == .wheel { mixerIsolateActive = false }
+        }
     }
 
     private func hasHiddenAdvancedEdits(in t: EditorTool) -> Bool {

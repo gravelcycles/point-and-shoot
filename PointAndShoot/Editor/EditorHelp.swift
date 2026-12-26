@@ -74,8 +74,9 @@ enum EditorHelp {
             film: "More or less colour in the film's dyes. More works like richer dyes: colours get deeper and a little darker, not brighter. Less pulls them toward grey."),
         "vibrance": Entry(text: "More or less colour, mostly in the muted colours, gentler than Saturation on colours that are already strong and on skin."),
         "mono": Entry(text: "Black and white, mixed a little more red-sensitive than the eye (skin lighter, foliage darker). Under a film look the stock tones it (Noir is cold). The Mixer keeps working, like coloured filters on the lens."),
-        "mixerBands": Entry(text: "Pick a colour family (red, orange, yellow, green, aqua, blue, purple, magenta), then change just that family. A dot marks the bands you've changed. Greys are never touched."),
-        "mixerChannel": Entry(text: "Which of the band's sliders to show: Hue shifts the colour toward its neighbours (up to 40°), Saturation makes it richer or greyer, Luminance lighter or darker. Each band keeps all three."),
+        "colorMixer": Entry(text: "Adjust individual colours without touching greys. Bands gives 8 classic colour families with Hue, Saturation and Luminance sliders together (double-tap a swatch to reset that band). Wheel lets you pick up to 6 exact colours on the colour wheel or straight from the photo with Pick, and tune Range from surgical to broad. Tap the eye icon to desaturate untouched areas and see which pixels are affected."),
+        "mixerBands": Entry(text: "Pick a colour family (red, orange, yellow, green, aqua, blue, purple, magenta), then change Hue, Saturation and Luminance together. Double-tap a swatch to reset just that band; a dot marks bands you've changed. Greys are never touched."),
+        "mixerChannel": Entry(text: "Hue shifts the colour toward its neighbours, Saturation makes it richer or greyer, and Luminance makes it lighter or darker. Range (in Wheel mode) sets how tightly or broadly surrounding hues and saturations are matched."),
         "crossover": Entry(text: "The look's own colour split between highlights and shadows (warm over cool, for most), strongest in the midtones and gone at black and white. −100 removes it, +100 doubles it."),
         "gradeZone": Entry(text: "Pick which tone range to tint: Shadows (darks), Midtones (most of the frame), or Highlights (brights). Each keeps its own hue and strength."),
         "gradeShadowHue": Entry(text: "The colour of the shadows' tint, as a hue: 0° red, 60° yellow, 120° green, 180° cyan, 240° blue, 300° magenta. Shadows Tint sets how much."),
@@ -167,7 +168,7 @@ enum EditorHelp {
         case "crossover":
             return "Crossover belongs to the look: the stock's own split between highlight and shadow colour. Printer Lights (Film tool) shift the whole print warmer or cooler on top."
         case "mixer":
-            return "Each band changes one family of colours, and greys are never touched. In B&W, Luminance works like a coloured filter: darken Blue for dramatic skies, lighten Orange for brighter skin."
+            return "Tap Pick and drag across the photo to target any colour (selects the matching band in Bands, or pins an exact custom colour in Wheel). Toggle the eye button to show only the affected colours while tuning Range. In B&W, Luminance works like a coloured lens filter: darken Blue for dramatic skies, lighten Orange for brighter skin."
         case "gradeShadows", "gradeMids", "gradeHighlights", "tinting":
             return "Each zone adds a colour tint without shifting brightness. Classic pairs: teal shadows (≈190°) with warm highlights (≈40°). They apply after the look, so keep them subtle on looks that already have a cast."
         case "grain":
