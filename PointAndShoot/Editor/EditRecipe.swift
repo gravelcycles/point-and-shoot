@@ -9,6 +9,10 @@ struct EditRecipe: Codable, Equatable {
 
     // Light
     var exposure: Double = 0
+    /// Smart tone, like iPhone Photos (−100…100): + lifts shadows, holds highlights back,
+    /// brightens midtones and adds gentle local contrast; − deepens shadows and midtones.
+    /// nil = 0, so older edits decode and render unchanged.
+    var brilliance: Double?
     var contrast: Double = 0
     var highlights: Double = 0
     var shadows: Double = 0
@@ -471,6 +475,11 @@ struct EditRecipe: Codable, Equatable {
         set { film?.halationColor = newValue == 0 ? nil : newValue }
     }
 
+    var brillianceValue: Double {
+        get { brilliance ?? 0 }
+        set { brilliance = newValue == 0 ? nil : newValue }
+    }
+
     var grainSizeValue: Double {
         get { grainSize ?? 100 }
         set { grainSize = newValue == 100 ? nil : newValue }
@@ -859,6 +868,7 @@ struct Adjustment: Identifiable {
 
     static let tune: [Adjustment] = [
         .init(id: "exposure", name: "Exposure", range: -300...300, keyPath: \.exposure, format: Adjustment.stops),
+        .init(id: "brilliance", name: "Brilliance", range: -100...100, keyPath: \.brillianceValue),
         .init(id: "contrast", name: "Contrast", range: -100...100, keyPath: \.contrast, format: Adjustment.contrastScale),
         .init(id: "pivot", name: "Pivot", range: 0...100, keyPath: \.contrastPivotValue,
               format: { String(format: "%.2f", $0 / 100) }),

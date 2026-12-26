@@ -451,6 +451,11 @@ enum EditPipeline {
                 .applyingFilter("CISRGBToneCurveToLinear")
         }
 
+        // Brilliance (iPhone-style smart tone: shadow lift + highlight pullback + midtone clarity).
+        if r.brillianceValue != 0 {
+            image = ExtraGrades.brilliance(image, amount: r.brillianceValue / 100, unit: unit)
+        }
+
         // Dehaze, then the masks' own exposure and saturation (sky found in the graded
         // picture, the subject in the framed source).
         if let assets = effectiveMaskAssets, r.hasActiveMasks {

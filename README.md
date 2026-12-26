@@ -235,6 +235,11 @@ clean `.dng` files. Nothing reaches your camera roll until you tap Export, or tu
 - **Edit** opens the editor: **Looks · Tone · Color · Mask · Film · Texture · Crop**, each with labelled
   sliders (double-tap one to reset it, or double-tap a tab's pill, like Balance or Grain,
   to reset all of its sliders at once; every drag and reset is one Undo step).
+  - **Tone** includes **Exposure**, **Brilliance** (iPhone-style smart tone: lifts shadows,
+    holds highlights, and adds gentle local contrast), **Contrast**, **Black Point** (RAW),
+    **Curve**, **Shadow/Highlight**, and **Highlight Recovery** (film looks).
+  - **Color** includes **Balance** (Warmth, Tint), **Saturation** (+ B&W), **Vibrance**
+    (boosts muted colours while protecting skin tones), **Mixer**, and **Tinting** (`+ More`).
   - **Color → Mixer**: adjust individual colours without touching greys. **Bands** gives
     8 classic colour families with live colour-gradient **Hue**, **Saturation**, and
     **Luminance** sliders all visible together (double-tap a swatch to reset that band).
