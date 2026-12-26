@@ -57,6 +57,8 @@ enum EditorHelp {
         // Looks (under the looks strip)
         "lookStrength": Entry(
             text: "How strongly the active look blends over the photo (0–100%, matching Snapseed's Style Strength). Works on both physical film stocks and 3D color-table looks while keeping Grain independent; double-tap to reset to the look's default."),
+        "grainOn": Entry(
+            text: "Quickly turns film grain off or back on at the active look's grain amount without leaving the Looks tab. Fine-tune size, texture and blur in Texture → Grain."),
         "snapseedRawBase": Entry(
             text: "Off (default): starts from clean iPhone Camera / Apple RAW colors with Snapseed's RAW auto-interpretation normalized out. On: turns off Apple local tone mapping on RAWs and applies Snapseed's flatter, ~10% calmer RAW Develop base before the style."),
         "appleTone": Entry(
