@@ -227,6 +227,7 @@ struct EditorView: View {
         let shows: (EditorExtra) -> Bool = { !hidden.contains($0) }
         var tabs = [
             EditorSubTab(id: "exposure", name: "Exposure", controls: [.slider(adj("exposure"))]),
+            EditorSubTab(id: "brilliance", name: "Brilliance", controls: [.slider(adj("brilliance"))]),
             // Film looks: Contrast turns about a Pivot (like Chromagraph's); Fade lives in Film.
             EditorSubTab(id: "contrast", name: "Contrast",
                          controls: [.slider(adj("contrast")), .slider(adj(isFilm ? "pivot" : "fade"))]),
@@ -247,6 +248,30 @@ struct EditorView: View {
         if legacySky {
             tabs.append(EditorSubTab(id: "sky", name: "Sky",
                                      controls: [.slider(adj("skyExposure")), .slider(adj("skySaturation"))]))
+        }
+        return tabs
+    }
+
+    /// Color tool sub-tabs: Balance, Saturation (+ B&W), Vibrance, Mixer, and optional Tinting.
+    static func colorSubTabs(hidden: Set<EditorExtra>, advanced: Bool = false, gradeZone: Int = 0) -> [EditorSubTab] {
+        let adj: (String) -> Adjustment = { Adjustment.catalog[$0]! }
+        var tabs = [
+            EditorSubTab(id: "balance", name: "Balance", controls: [.slider(adj("warmth")), .slider(adj("tint"))]),
+            EditorSubTab(id: "saturation", name: "Saturation", controls: [
+                .slider(adj("saturation")),
+                .toggle(id: "mono", name: "B&W", keyPath: \.mono),
+            ]),
+            EditorSubTab(id: "vibrance", name: "Vibrance", controls: [.slider(adj("vibrance"))]),
+            EditorSubTab(id: "mixer", name: "Mixer", controls: [.colorMixer]),
+        ]
+        if advanced && !hidden.contains(.grading) {
+            let pair: (String, String) = switch gradeZone {
+            case 1: ("gradeMidHue", "gradeMidAmount")
+            case 2: ("gradeHighlightHue", "gradeHighlightAmount")
+            default: ("gradeShadowHue", "gradeShadowAmount")
+            }
+            tabs.append(EditorSubTab(id: "tinting", name: "Tinting",
+                                     controls: [.gradeZone, .slider(adj(pair.0)), .slider(adj(pair.1))]))
         }
         return tabs
     }
@@ -276,24 +301,7 @@ struct EditorView: View {
                                         $0.skyExposureValue != 0 || $0.skySaturationValue != 0
                                     })
         case .color:
-            var tabs = [
-                EditorSubTab(id: "balance", name: "Balance", controls: [.slider(adj("warmth")), .slider(adj("tint"))]),
-                EditorSubTab(id: "saturation", name: "Saturation", controls: [
-                    .slider(adj("saturation")), .slider(adj("vibrance")),
-                    .toggle(id: "mono", name: "B&W", keyPath: \.mono),
-                ]),
-                EditorSubTab(id: "mixer", name: "Mixer", controls: [.colorMixer]),
-            ]
-            if showAdv && shows(.grading) {
-                let pair: (String, String) = switch gradeZone {
-                case 1: ("gradeMidHue", "gradeMidAmount")
-                case 2: ("gradeHighlightHue", "gradeHighlightAmount")
-                default: ("gradeShadowHue", "gradeShadowAmount")
-                }
-                tabs.append(EditorSubTab(id: "tinting", name: "Tinting",
-                                         controls: [.gradeZone, .slider(adj(pair.0)), .slider(adj(pair.1))]))
-            }
-            return tabs
+            return Self.colorSubTabs(hidden: hiddenSet, advanced: showAdv, gradeZone: gradeZone)
         case .film:
             guard isFilm else { return [] }
             var tabs: [EditorSubTab] = []

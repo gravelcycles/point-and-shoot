@@ -218,6 +218,70 @@ enum ExtraGrades {
             .cropped(to: bounds)
     }
 
+    // MARK: Brilliance
+
+    /// Five-point perceptual sRGB curve for Brilliance (`amount` in −1…1): anchors black (0)
+    /// and white (1) while lifting (+) or deepening (−) shadows and midtones smoothly.
+    static func brillianceCurve(amount rawAmount: Double) -> [CGPoint] {
+        let b = min(max(rawAmount, -1), 1)
+        if b >= 0 {
+            return [
+                CGPoint(x: 0.00, y: 0.00),
+                CGPoint(x: 0.25, y: 0.25 + 0.045 * b),
+                CGPoint(x: 0.50, y: 0.50 + 0.055 * b),
+                CGPoint(x: 0.75, y: 0.75 + 0.020 * b),
+                CGPoint(x: 1.00, y: 1.00),
+            ]
+        } else {
+            let k = -b
+            return [
+                CGPoint(x: 0.00, y: 0.00),
+                CGPoint(x: 0.25, y: 0.25 - 0.065 * k),
+                CGPoint(x: 0.50, y: 0.50 - 0.060 * k),
+                CGPoint(x: 0.75, y: 0.75 - 0.025 * k),
+                CGPoint(x: 1.00, y: 1.00),
+            ]
+        }
+    }
+
+    /// Smart tone, like iPhone Photos (−1…1):
+    /// - Positive: region-aware shadow lift + highlight recovery, a smooth perceptual midtone
+    ///   lift with anchored black/white, and subtle wide-radius local contrast so lifted
+    ///   shadows stay crisp instead of flat.
+    /// - Negative: deepens shadows and midtones for a denser, moodier look.
+    /// At 0, returns the input unchanged.
+    static func brilliance(_ image: CIImage, amount rawAmount: Double, unit: CGFloat) -> CIImage {
+        let b = min(max(rawAmount, -1), 1)
+        guard b != 0 else { return image }
+        let bounds = image.extent
+        let highlightAmount = b > 0 ? 1.0 - 0.55 * b : 1.0
+        let shadowAmount = b > 0 ? 0.72 * b : 0.65 * b
+        var out = image.applyingFilter("CIHighlightShadowAdjust", parameters: [
+            "inputHighlightAmount": highlightAmount,
+            "inputShadowAmount": shadowAmount,
+            "inputRadius": max(1, 18 * unit),
+        ])
+        let pts = brillianceCurve(amount: b)
+        out = out
+            .applyingFilter("CILinearToSRGBToneCurve")
+            .applyingFilter("CIToneCurve", parameters: [
+                "inputPoint0": CIVector(x: pts[0].x, y: pts[0].y),
+                "inputPoint1": CIVector(x: pts[1].x, y: pts[1].y),
+                "inputPoint2": CIVector(x: pts[2].x, y: pts[2].y),
+                "inputPoint3": CIVector(x: pts[3].x, y: pts[3].y),
+                "inputPoint4": CIVector(x: pts[4].x, y: pts[4].y),
+            ])
+            .applyingFilter("CISRGBToneCurveToLinear")
+        if b > 0 {
+            out = out.clampedToExtent()
+                .applyingFilter("CIUnsharpMask", parameters: [
+                    kCIInputRadiusKey: max(1, 38 * unit),
+                    kCIInputIntensityKey: 0.28 * b,
+                ])
+        }
+        return out.cropped(to: bounds)
+    }
+
     // MARK: Dehaze
 
     /// −1…1. Clearing: wide-radius local contrast, a deeper black point and a little more

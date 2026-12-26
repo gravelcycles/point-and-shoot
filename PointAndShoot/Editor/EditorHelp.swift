@@ -20,6 +20,8 @@ enum EditorHelp {
         "exposure": Entry(
             text: "Brightens or darkens the whole photo, in stops (±6). On a RAW it's applied when the RAW is developed, like exposing differently, so going down can bring back highlights the sensor kept.",
             film: "Gives the film more or less light, in stops (±6), from the RAW. The film's curve rolls highlights softly into the print's white and shadows into its dense blacks, so it reads like a different exposure, not a brightness slider."),
+        "brilliance": Entry(
+            text: "Smart tone, like iPhone Photos: + opens up dark shadows, holds bright highlights back, and adds gentle local contrast so the photo feels brighter and clearer without washing out. − deepens shadows and midtones for a denser, moodier look."),
         "contrast": Entry(
             text: "Steepens (+) or flattens (−) the tone curve: brighter lights and darker darks, or the reverse. Mid-grey stays put. Shown on Chromagraph's scale (±4).",
             film: "Makes the print harder (+, up to twice as steep) or softer (−). It turns around the Pivot: the brightness at the pivot stays put while lighter tones get lighter and darker ones darker. Shown on Chromagraph's scale (±4)."),
@@ -133,6 +135,8 @@ enum EditorHelp {
         switch tab {
         case "exposure":
             return isFilm ? "Set Exposure first, then shape the tones. Because the film rolls off, you can go further than on a digital develop before anything looks clipped." : nil
+        case "brilliance":
+            return "Use Brilliance for a quick one-slider lift of dark areas with protected highlights, then refine individual regions with Shadow/Highlight or Curve."
         case "contrast":
             return isFilm
                 ? "Contrast sets how steep, Pivot where it turns. Put the pivot on what should stay the same (a face, the sky) and Contrast moves everything else around it. Fade (its own tab) lifts the blacks on top."
@@ -163,8 +167,10 @@ enum EditorHelp {
             return "Warmth and Tint together set white balance: Warmth for daylight vs. tungsten, Tint for green vs. magenta casts. Set them before colour grading."
         case "saturation":
             return isFilm
-                ? "Saturation works inside the film's dyes (richer is darker); Vibrance works afterwards on the muted colours. B&W turns the whole picture black and white, and the Mixer then acts like coloured lens filters."
-                : "Saturation changes every colour, Vibrance mostly the muted ones. B&W turns the photo black and white, and the Mixer then acts like coloured lens filters."
+                ? "Saturation works inside the film's dyes (richer is darker); for a gentler boost on muted colours only, use Vibrance (next tab). B&W turns the whole picture black and white, and the Mixer then acts like coloured lens filters."
+                : "Saturation changes every colour; for a gentler boost on muted colours only, use Vibrance (next tab). B&W turns the photo black and white, and the Mixer then acts like coloured lens filters."
+        case "vibrance":
+            return "Vibrance boosts or dials back muted colours while keeping skin tones and already-rich colours natural. Pair it with Saturation for broader colour shifts."
         case "crossover":
             return "Crossover belongs to the look: the stock's own split between highlight and shadow colour. Printer Lights (Film tool) shift the whole print warmer or cooler on top."
         case "mixer":
