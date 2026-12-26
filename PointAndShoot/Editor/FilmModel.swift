@@ -1242,12 +1242,13 @@ enum FilmGrain {
     }
 
     /// Pre-grain optical film MTF blur sigma (px) for Snapseed-style `Grain Blur` (0…1):
-    /// gently softens crisp digital edges before adding grain, scaled with `Grain Size` and
-    /// frame size (`unit`). 0 when off (older photos render identically).
+    /// softens crisp digital edges before adding grain, scaled with frame size (`unit`).
+    /// 0 when off (older photos render identically); reaches ~1.85·unit at 100 so the
+    /// softness is clearly visible on both screen previews and full-res exports.
     static func opticalBlurSigma(blur: Double, size: Double, unit: Double) -> Double {
         guard blur > 0 else { return 0 }
         let b = min(max(blur, 0), 1)
-        return 0.45 * b * max(0.7, cellPixels(size: size, unit: unit) * 0.65)
+        return 1.85 * b * max(unit, 0.5)
     }
 
     /// The 1-D filter engines 1–6 softened their grain with: an explicit 3×3 Gaussian under
@@ -1356,6 +1357,13 @@ enum SnapseedGrain {
         (25 + 2.75 * min(max(snapseedSize, 0), 100)).rounded()
     }
 
+    /// 2D Simplex cell period (px) for frame scale `unit = longSide / 1000`.
+    /// Matched visually and spectrally (2D FFT peak frequency) against Snapseed 4.2.6's
+    /// `grain_sweep` 100% crops across Size 0, 25, 50, 75, 100.
+    static func cellPixels(sizeNorm s: Double, unit: Double) -> Double {
+        max(1.8, (0.48 + 3.77 * min(max(s, 0), 1)) * unit)
+    }
+
     /// Fine grain Gaussian sigma (px) for frame scale `unit = longSide / 1000`.
     /// Matches Snapseed's measured `r50 / unit = 0.20 + 1.10·s` (`r50 = 1.6651·σ`) within ~3%.
     static func fineSigma(sizeNorm s: Double, unit: Double) -> Double {
@@ -1406,13 +1414,13 @@ enum SnapseedGrain {
         return g * (0.035 + 0.022 / (0.105 + sn)) * (1 + 0.22 * t)
     }
 
-    /// Pre-grain optical MTF blur sigma (px) for Grain (0…100), normalized Size (0…1),
-    /// and Grain Blur (0…100: 0 = sharp/off, 50 = Snapseed default Blur 0, 100 = max).
+    /// Pre-grain optical MTF blur sigma (px) for `Grain Blur` (0…100: 0 = razor-sharp/off,
+    /// 50 = moderate optical softness ~0.9·unit, 100 = dreamy Snapseed max ~1.85·unit).
+    /// Scales cleanly with `unit` and works independently of `Grain` intensity so dragging
+    /// `Grain Blur` always visibly softens edges on both previews and full-res exports.
     static func opticalBlurSigma(grain: Double, sizeNorm s: Double, blur: Double, unit: Double) -> Double {
-        let g = min(max(grain, 0), 100) / 100
-        let b = min(max(blur, 0), 100) / 50
-        guard g > 0, b > 0 else { return 0 }
-        let sn = min(max(s, 0), 1)
-        return min(1.35 * unit, unit * g * (0.25 + 1.35 * sn) * b)
+        let b = min(max(blur, 0), 100) / 100
+        guard b > 0 else { return 0 }
+        return 1.85 * b * max(unit, 0.5)
     }
 }

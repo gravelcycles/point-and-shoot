@@ -536,7 +536,7 @@ enum EditPipeline {
             ])
         }
 
-        if r.grain > 0 && r.film == nil {
+        if (r.grain > 0 || r.grainBlurValue > 0) && r.film == nil {
             if r.lut != nil {
                 image = addSnapseedGrain(image, grain: r.grain, sizeSlider: r.grainSizeValue,
                                          texture: r.grainTextureValue / 100, blur: r.grainBlurValue,
@@ -613,7 +613,6 @@ enum EditPipeline {
     static func addPlainGrain(_ image: CIImage, grain: Double, size: Double,
                               texture: Double = 0, blur: Double = 0, unit: CGFloat,
                               animate: Bool = false) -> CIImage {
-        guard grain > 0, var noise = CIFilter(name: "CIRandomGenerator")?.outputImage else { return image }
         let bounds = image.extent
         var baseImage = image
         if blur > 0 {
@@ -622,6 +621,7 @@ enum EditPipeline {
                 baseImage = baseImage.clampedToExtent().applyingGaussianBlur(sigma: bSigma).cropped(to: bounds)
             }
         }
+        guard grain > 0, var noise = CIFilter(name: "CIRandomGenerator")?.outputImage else { return baseImage }
         if animate {
             noise = noise.transformed(by: CGAffineTransform(translationX: CGFloat(Int.random(in: 0..<1024)),
                                                             y: CGFloat(Int.random(in: 0..<1024))))
@@ -718,14 +718,13 @@ enum EditPipeline {
             .cropped(to: bounds)
     }
 
-    /// Snapseed-calibrated 4-axis film grain (`SnapseedGrain` in `FilmModel.swift`) for
-    /// Model-2 `ColorLUT` looks: matches Snapseed 4.2.6's measured amplitude curve, spatial
-    /// correlation radius (`r50`), multi-scale clumping (`Grain Texture`), pre-grain optical
-    /// MTF softening (`Grain Blur`), and wide midtone luminance envelope `min(1, 8·Y(1 − Y))`.
+    /// Snapseed-calibrated 4-axis film grain (`SnapseedGrain` + `SnapseedGrainProcessor`)
+    /// for Model-2 `ColorLUT` looks: pre-grain optical MTF blur (`Grain Blur`) followed by a
+    /// single-pass Metal 2D Simplex grain shader (band-pass cellular grain with zero DC
+    /// blotches, 2-octave fBm `Grain Texture` clumping, and Snapseed's wide midtone envelope).
     static func addSnapseedGrain(_ image: CIImage, grain: Double, sizeSlider: Double,
                                  texture: Double = 0, blur: Double = 0, unit: CGFloat,
                                  animate: Bool = false) -> CIImage {
-        guard grain > 0, var noise = CIFilter(name: "CIRandomGenerator")?.outputImage else { return image }
         let bounds = image.extent
         let sNorm = SnapseedGrain.sizeNorm(grainSizeSlider: sizeSlider)
         var baseImage = image
@@ -733,95 +732,10 @@ enum EditPipeline {
         if bSigma > 0.05 {
             baseImage = baseImage.clampedToExtent().applyingGaussianBlur(sigma: bSigma).cropped(to: bounds)
         }
-        if animate {
-            noise = noise.transformed(by: CGAffineTransform(translationX: CGFloat(Int.random(in: 0..<1024)),
-                                                            y: CGFloat(Int.random(in: 0..<1024))))
-        }
-        let fineSigma = SnapseedGrain.fineSigma(sizeNorm: sNorm, unit: Double(unit))
-        let coarseSigma = texture > 0 ? SnapseedGrain.coarseSigma(fineSigma: fineSigma, texture: texture) : 0
-        let pad = CGFloat(ceil(fineSigma * 3) + ceil(coarseSigma * 3) + 6)
-        let padded = bounds.insetBy(dx: -pad, dy: -pad)
-
-        // Monochrome zero-mean uniform noise (alpha = 1 first to avoid un-premultiplication).
-        noise = noise.cropped(to: padded).settingAlphaOne(in: padded)
-            .applyingFilter("CIColorMatrix", parameters: [
-                "inputRVector": CIVector(x: 1, y: 0, z: 0, w: 0),
-                "inputGVector": CIVector(x: 1, y: 0, z: 0, w: 0),
-                "inputBVector": CIVector(x: 1, y: 0, z: 0, w: 0),
-                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0),
-                "inputBiasVector": CIVector(x: -0.5, y: -0.5, z: -0.5, w: 1),
-            ])
-            .cropped(to: padded)
-
-        // Fine grain spatial scale (exact Gaussian blur matching Snapseed's r50(Size)).
-        let fineNoise = noise.applyingGaussianBlur(sigma: fineSigma).cropped(to: padded).settingAlphaOne(in: padded)
-        let blend = SnapseedGrain.blendWeights(fineSigma: fineSigma, coarseSigma: coarseSigma, texture: texture)
-        if coarseSigma > 0 {
-            let fW = CGFloat(blend.fine), cW = CGFloat(blend.coarse)
-            let finePart = fineNoise
-                .applyingFilter("CIColorMatrix", parameters: [
-                    "inputRVector": CIVector(x: fW, y: 0, z: 0, w: 0),
-                    "inputGVector": CIVector(x: 0, y: fW, z: 0, w: 0),
-                    "inputBVector": CIVector(x: 0, y: 0, z: fW, w: 0),
-                    "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
-                    "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 0),
-                ])
-                .cropped(to: bounds)
-            let coarsePart = fineNoise
-                .applyingGaussianBlur(sigma: coarseSigma)
-                .applyingFilter("CIColorMatrix", parameters: [
-                    "inputRVector": CIVector(x: cW, y: 0, z: 0, w: 0),
-                    "inputGVector": CIVector(x: 0, y: cW, z: 0, w: 0),
-                    "inputBVector": CIVector(x: 0, y: 0, z: cW, w: 0),
-                    "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
-                    "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 0),
-                ])
-                .cropped(to: bounds)
-            noise = finePart
-                .applyingFilter("CIAdditionCompositing", parameters: [kCIInputBackgroundImageKey: coarsePart])
-                .settingAlphaOne(in: bounds)
-        } else {
-            noise = fineNoise.cropped(to: bounds)
-        }
-
-        let target = SnapseedGrain.targetStd(grain: grain, sizeNorm: sNorm, texture: texture)
-        let k = CGFloat(target / ((1 / 12.0.squareRoot()) * blend.stdFactor))
-        let scaled = noise
-            .applyingFilter("CIColorMatrix", parameters: [
-                "inputRVector": CIVector(x: k, y: 0, z: 0, w: 0),
-                "inputGVector": CIVector(x: 0, y: k, z: 0, w: 0),
-                "inputBVector": CIVector(x: 0, y: 0, z: k, w: 0),
-                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
-                "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 0),
-            ])
-            .cropped(to: bounds)
-
-        let encoded = baseImage.applyingFilter("CILinearToSRGBToneCurve").settingAlphaOne(in: bounds)
-        // Snapseed's wide midtone envelope: flat across Y 0.15…0.85, tapering to 0 at black & white.
-        let weight = encoded
-            .applyingFilter("CIColorMatrix", parameters: [
-                "inputRVector": CIVector(x: 0.2126, y: 0.7152, z: 0.0722, w: 0),
-                "inputGVector": CIVector(x: 0.2126, y: 0.7152, z: 0.0722, w: 0),
-                "inputBVector": CIVector(x: 0.2126, y: 0.7152, z: 0.0722, w: 0),
-                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
-                "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 0),
-            ])
-            .applyingFilter("CIColorPolynomial", parameters: [
-                "inputRedCoefficients": CIVector(x: 0, y: 8, z: -8, w: 0),
-                "inputGreenCoefficients": CIVector(x: 0, y: 8, z: -8, w: 0),
-                "inputBlueCoefficients": CIVector(x: 0, y: 8, z: -8, w: 0),
-                "inputAlphaCoefficients": CIVector(x: 1, y: 0, z: 0, w: 0),
-            ])
-            .applyingFilter("CIColorClamp", parameters: [
-                "inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 1),
-                "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1),
-            ])
-            .cropped(to: bounds)
-        let weighted = scaled.applyingFilter("CIMultiplyCompositing", parameters: [kCIInputBackgroundImageKey: weight])
-        return weighted
-            .applyingFilter("CIAdditionCompositing", parameters: [kCIInputBackgroundImageKey: encoded])
-            .settingAlphaOne(in: bounds)
-            .applyingFilter("CISRGBToneCurveToLinear")
-            .cropped(to: bounds)
+        guard grain > 0 else { return baseImage }
+        let cell = SnapseedGrain.cellPixels(sizeNorm: sNorm, unit: Double(unit))
+        let amp = SnapseedGrain.targetStd(grain: grain, sizeNorm: sNorm, texture: texture)
+        return SnapseedGrainProcessor.apply(to: baseImage, cellSize: cell, amplitude: amp,
+                                            texture: texture, animate: animate)
     }
 }

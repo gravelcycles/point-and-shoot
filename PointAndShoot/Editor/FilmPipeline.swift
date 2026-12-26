@@ -255,7 +255,7 @@ enum FilmPipeline {
             }
             // Keep Grain independent of Style Strength (like Snapseed): turning Style
             // Strength down to 0% keeps the grain active on the neutral photo.
-            if s.grain > 0 {
+            if s.grain > 0 || s.grainBlur > 0 {
                 let targetStd = stock.grainDensity * FilmGrain.outputGain * s.grain
                 let eqGrain = targetStd / EditPipeline.plainGrainStd * 50
                 blended = EditPipeline.addPlainGrain(blended, grain: eqGrain, size: s.grainSize,
@@ -306,6 +306,11 @@ enum FilmPipeline {
         } else if s.grain > 0 {
             x = addGrain(to: x, stock: stock, amount: s.grain, size: s.grainSize, color: s.grainColor,
                          frame: s.engine >= 6, pixel: s.pixelGrain, unit: unit, animate: s.animateGrain)
+        } else if s.grainBlur > 0 && !s.pixelGrain {
+            let bSigma = FilmGrain.opticalBlurSigma(blur: s.grainBlur, size: s.grainSize, unit: Double(unit))
+            if bSigma > 0.05 {
+                x = x.clampedToExtent().applyingGaussianBlur(sigma: bSigma).cropped(to: bounds)
+            }
         }
 
         x = x.applyingFilter("CIColorCube", parameters: [
