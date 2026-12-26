@@ -250,9 +250,19 @@ struct EditRecipe: Codable, Equatable {
     /// user `.cube` LUTs). nil = not a LUT look — older edits decode fine.
     var lut: ColorLUTRecipe?
 
-    var lutStrengthValue: Double {
-        get { lut?.strength ?? 100 }
-        set { lut?.strength = min(max(newValue, 0), 100) }
+    /// Unified Style Strength (0…100%) across BOTH film models (`FilmRecipe` and
+    /// `ColorLUTRecipe`), matching Snapseed's Style Strength control while keeping Grain
+    /// independent. nil/100 on `FilmRecipe` renders bit-identically to older edits.
+    var lookStrengthValue: Double {
+        get { lut?.strength ?? film?.strength ?? 100 }
+        set {
+            let v = min(max(newValue, 0), 100)
+            if lut != nil {
+                lut?.strength = v
+            } else if film != nil {
+                film?.strength = v >= 100 ? nil : v
+            }
+        }
     }
 
     /// Key-path views of the film settings, for the sliders (only shown with a film look).
@@ -798,6 +808,8 @@ struct FilmRecipe: Codable, Equatable {
     /// Halation spread in percent (25…300, nil = 100) and colour (−100 red … 100 warm white).
     var halationSize: Double?
     var halationColor: Double?
+    /// Style Strength, 0…100 (nil = 100, full look; blends color/tone independently of grain).
+    var strength: Double?
     /// Grain one pixel across at any size (Chromagraph's "Force Pixel Size Grain"). nil = off.
     var pixelGrain: Bool?
 
@@ -922,12 +934,12 @@ struct Adjustment: Identifiable {
     /// Every slider by id (the editor's sub-tabs pick from these).
     static let catalog: [String: Adjustment] = {
         var out: [String: Adjustment] = [:]
-        for a in tune + filmDetails + details + raw + filmTool + extras + [lutStrength] where out[a.id] == nil { out[a.id] = a }
+        for a in tune + filmDetails + details + raw + filmTool + extras + [lookStrength] where out[a.id] == nil { out[a.id] = a }
         return out
     }()
 
-    /// Style Strength for 3D LUT looks (0…100%, matching Snapseed's Style Strength).
-    static let lutStrength = Adjustment(id: "lutStrength", name: "Strength", range: 0...100, keyPath: \.lutStrengthValue)
+    /// Unified Style Strength for every film & 3D LUT look (0…100%, matching Snapseed's Style Strength).
+    static let lookStrength = Adjustment(id: "lookStrength", name: "Strength", range: 0...100, keyPath: \.lookStrengthValue)
 
     static func degrees(_ v: Double) -> String { "\(Int(v.rounded()))°" }
     static func times(_ v: Double) -> String { String(format: "%.2f×", v / 100) }
@@ -1138,70 +1150,71 @@ struct Look: Identifiable {
         // Snapseed 4.2.6 exact 17³ 3D color LUTs (Model 2: ColorLUT.swift, packed by
         // scripts/snapseed-pack-luts.py from Hald CLUT captures and cross-validated against
         // 20 full-res RAW scenes: zero-shot Oklab ΔE 0.0020–0.0057 across all 31 films).
-        // 1) Flagship Grainy Film Emulsions (11: KP1–TC1)
+        // 1) Flagship Grainy Film Emulsions (11: KP1–TC1) — exact Snapseed defaults
+        //    (Style Strength 80, Grain 25, measured Size/Texture, subtle default Grain Blur 25)
         Look(id: "snap_kp1", name: "Studio 400", detail: "Snapseed KP1 (400-speed portrait negative): creamy highlights, warm natural skin, gentle contrast and soft organic grain.",
-             set: .snapseed, apply: lut("snap_kp1", strength: 80) { $0.grain = 45; $0.grainSize = 110; $0.grainTexture = 50 }),
+             set: .snapseed, apply: lut("snap_kp1", strength: 80) { $0.grain = 25; $0.grainSize = 149; $0.grainTexture = 50; $0.grainBlur = 25 }),
         Look(id: "snap_kp2", name: "Studio 160", detail: "Snapseed KP2 (160-speed portrait negative): muted cyan-grey skies, rich teal foliage, fine grain and warm skin tones.",
-             set: .snapseed, apply: lut("snap_kp2", strength: 80) { $0.grain = 40; $0.grainSize = 85; $0.grainTexture = 45 }),
+             set: .snapseed, apply: lut("snap_kp2", strength: 80) { $0.grain = 25; $0.grainSize = 108; $0.grainTexture = 45; $0.grainBlur = 20 }),
         Look(id: "snap_kg1", name: "Sunburst 200", detail: "Snapseed KG1 (200-speed consumer negative): golden sunlit warmth, lively yellows and olive greens, crisp cyan sky.",
-             set: .snapseed, apply: lut("snap_kg1", strength: 80) { $0.grain = 45; $0.grainSize = 100; $0.grainTexture = 45 }),
+             set: .snapseed, apply: lut("snap_kg1", strength: 80) { $0.grain = 25; $0.grainSize = 135; $0.grainTexture = 45; $0.grainBlur = 25 }),
         Look(id: "snap_ke1", name: "Amber 200", detail: "Snapseed KE1 (200-speed slide): punchy amber-orange warmth, lifted cyan skies and bold color contrast.",
-             set: .snapseed, apply: lut("snap_ke1", strength: 80) { $0.grain = 45; $0.grainSize = 100; $0.grainTexture = 45 }),
+             set: .snapseed, apply: lut("snap_ke1", strength: 80) { $0.grain = 25; $0.grainSize = 135; $0.grainTexture = 45; $0.grainBlur = 25 }),
         Look(id: "snap_fs1", name: "Emerald 200", detail: "Snapseed FS1 (200-speed cool negative): crisp cool shadows, subtle rose highlights and deep blue skies.",
-             set: .snapseed, apply: lut("snap_fs1", strength: 80) { $0.grain = 45; $0.grainSize = 100; $0.grainTexture = 45 }),
+             set: .snapseed, apply: lut("snap_fs1", strength: 80) { $0.grain = 25; $0.grainSize = 135; $0.grainTexture = 45; $0.grainBlur = 25 }),
         Look(id: "snap_fs2", name: "Nightfall 800", detail: "Snapseed FS2 (800-speed fast negative): deep inky cool shadows, punchy midtones and coarser 800-speed grain.",
-             set: .snapseed, apply: lut("snap_fs2", strength: 80) { $0.grain = 55; $0.grainSize = 125; $0.grainTexture = 55 }),
+             set: .snapseed, apply: lut("snap_fs2", strength: 80) { $0.grain = 25; $0.grainSize = 163; $0.grainTexture = 55; $0.grainBlur = 30 }),
         Look(id: "snap_fp1", name: "Airy 400", detail: "Snapseed FP1 (400-speed pastel pro negative): clean whites, vivid cyan-blue skies and open balanced tones.",
-             set: .snapseed, apply: lut("snap_fp1", strength: 80) { $0.grain = 45; $0.grainSize = 110; $0.grainTexture = 50 }),
+             set: .snapseed, apply: lut("snap_fp1", strength: 80) { $0.grain = 25; $0.grainSize = 149; $0.grainTexture = 50; $0.grainBlur = 25 }),
         Look(id: "snap_ag1", name: "Optima 200", detail: "Snapseed AG1 (200-speed European color negative): warm balanced contrast, classic skin and clean greens.",
-             set: .snapseed, apply: lut("snap_ag1", strength: 80) { $0.grain = 45; $0.grainSize = 100; $0.grainTexture = 50 }),
+             set: .snapseed, apply: lut("snap_ag1", strength: 80) { $0.grain = 25; $0.grainSize = 135; $0.grainTexture = 50; $0.grainBlur = 25 }),
         Look(id: "snap_as1", name: "Scala 200", detail: "Snapseed AS1 (200-speed B&W reversal slide): crisp silver monochrome with rich midtone separation and medium grain.",
-             set: .snapseed, apply: lut("snap_as1", strength: 100) { $0.grain = 45; $0.grainSize = 100; $0.grainTexture = 50 }),
+             set: .snapseed, apply: lut("snap_as1", strength: 100) { $0.grain = 25; $0.grainSize = 135; $0.grainTexture = 50; $0.grainBlur = 25 }),
         Look(id: "snap_pd1", name: "Instant 600", detail: "Snapseed PD1 (instant pack film): lifted olive-brown blacks, dusty slate skies and creamy low-contrast highlights.",
-             set: .snapseed, apply: lut("snap_pd1", strength: 80) { $0.grain = 40; $0.grainSize = 80; $0.grainTexture = 45 }),
+             set: .snapseed, apply: lut("snap_pd1", strength: 80) { $0.grain = 25; $0.grainSize = 94; $0.grainTexture = 45; $0.grainBlur = 20 }),
         Look(id: "snap_tc1", name: "Dye Transfer", detail: "Snapseed TC1 (three-strip cinema): bold saturated primaries, crimson reds and deep cyan skies.",
-             set: .snapseed, apply: lut("snap_tc1", strength: 80) { $0.grain = 45; $0.grainSize = 110; $0.grainTexture = 50 }),
-        // 2) Classic Grainy Film Styles (20: Y01–X05)
+             set: .snapseed, apply: lut("snap_tc1", strength: 80) { $0.grain = 25; $0.grainSize = 149; $0.grainTexture = 50; $0.grainBlur = 25 }),
+        // 2) Classic Grainy Film Styles (20: Y01–X05 — exact Snapseed default Grain 25, Size 25 -> 94)
         Look(id: "snap_y01", name: "Film Y01", detail: "Snapseed Classic Grainy Film Y01: soft pastel cyan highlights and warm lifted shadows.",
-             set: .snapseedClassic, apply: lut("snap_y01", strength: 80) { $0.grain = 40; $0.grainSize = 80 }),
+             set: .snapseedClassic, apply: lut("snap_y01", strength: 80) { $0.grain = 25; $0.grainSize = 94 }),
         Look(id: "snap_y02", name: "Film Y02", detail: "Snapseed Classic Grainy Film Y02: deep teal-amber contrast with warm golden highlights.",
-             set: .snapseedClassic, apply: lut("snap_y02", strength: 80) { $0.grain = 40; $0.grainSize = 80 }),
+             set: .snapseedClassic, apply: lut("snap_y02", strength: 80) { $0.grain = 25; $0.grainSize = 94 }),
         Look(id: "snap_a01", name: "Film A01", detail: "Snapseed Classic Grainy Film A01: warm neutral negative with subtle amber skin and clean shadows.",
-             set: .snapseedClassic, apply: lut("snap_a01", strength: 80) { $0.grain = 40; $0.grainSize = 80 }),
+             set: .snapseedClassic, apply: lut("snap_a01", strength: 80) { $0.grain = 25; $0.grainSize = 94 }),
         Look(id: "snap_a02", name: "Film A02", detail: "Snapseed Classic Grainy Film A02: vivid warm reds and deep punchy shadow contrast.",
-             set: .snapseedClassic, apply: lut("snap_a02", strength: 80) { $0.grain = 40; $0.grainSize = 80 }),
+             set: .snapseedClassic, apply: lut("snap_a02", strength: 80) { $0.grain = 25; $0.grainSize = 94 }),
         Look(id: "snap_a03", name: "Film A03", detail: "Snapseed Classic Grainy Film A03: golden rose tint with softened matte blacks.",
-             set: .snapseedClassic, apply: lut("snap_a03", strength: 80) { $0.grain = 40; $0.grainSize = 80 }),
+             set: .snapseedClassic, apply: lut("snap_a03", strength: 80) { $0.grain = 25; $0.grainSize = 94 }),
         Look(id: "snap_a04", name: "Film A04", detail: "Snapseed Classic Grainy Film A04: cool violet-tinted shadows and crisp bright whites.",
-             set: .snapseedClassic, apply: lut("snap_a04", strength: 80) { $0.grain = 40; $0.grainSize = 80 }),
+             set: .snapseedClassic, apply: lut("snap_a04", strength: 80) { $0.grain = 25; $0.grainSize = 94 }),
         Look(id: "snap_b01", name: "Film B01", detail: "Snapseed Classic Grainy Film B01: understated cool daylight film with clean neutral skin.",
-             set: .snapseedClassic, apply: lut("snap_b01", strength: 80) { $0.grain = 40; $0.grainSize = 80 }),
+             set: .snapseedClassic, apply: lut("snap_b01", strength: 80) { $0.grain = 25; $0.grainSize = 94 }),
         Look(id: "snap_b02", name: "Film B02", detail: "Snapseed Classic Grainy Film B02: crisp cyan-blue tint with rich natural foliage.",
-             set: .snapseedClassic, apply: lut("snap_b02", strength: 80) { $0.grain = 40; $0.grainSize = 80 }),
+             set: .snapseedClassic, apply: lut("snap_b02", strength: 80) { $0.grain = 25; $0.grainSize = 94 }),
         Look(id: "snap_b03", name: "Film B03", detail: "Snapseed Classic Grainy Film B03: muted dusty rose midtones over cool shadows.",
-             set: .snapseedClassic, apply: lut("snap_b03", strength: 80) { $0.grain = 40; $0.grainSize = 80 }),
+             set: .snapseedClassic, apply: lut("snap_b03", strength: 80) { $0.grain = 25; $0.grainSize = 94 }),
         Look(id: "snap_b04", name: "Film B04", detail: "Snapseed Classic Grainy Film B04: cool desaturated film with slate skies and soft highlights.",
-             set: .snapseedClassic, apply: lut("snap_b04", strength: 80) { $0.grain = 40; $0.grainSize = 80 }),
+             set: .snapseedClassic, apply: lut("snap_b04", strength: 80) { $0.grain = 25; $0.grainSize = 94 }),
         Look(id: "snap_l01", name: "Film L01", detail: "Snapseed Classic Grainy Film L01: soft luminous low-contrast film with warm cream highlights.",
-             set: .snapseedClassic, apply: lut("snap_l01", strength: 80) { $0.grain = 40; $0.grainSize = 80 }),
+             set: .snapseedClassic, apply: lut("snap_l01", strength: 80) { $0.grain = 25; $0.grainSize = 94 }),
         Look(id: "snap_l02", name: "Film L02", detail: "Snapseed Classic Grainy Film L02: bright green-cyan cross-processed vintage tones.",
-             set: .snapseedClassic, apply: lut("snap_l02", strength: 80) { $0.grain = 40; $0.grainSize = 80 }),
+             set: .snapseedClassic, apply: lut("snap_l02", strength: 80) { $0.grain = 25; $0.grainSize = 94 }),
         Look(id: "snap_l03", name: "Film L03", detail: "Snapseed Classic Grainy Film L03: warm peach highlights over soft faded shadows.",
-             set: .snapseedClassic, apply: lut("snap_l03", strength: 80) { $0.grain = 40; $0.grainSize = 80 }),
+             set: .snapseedClassic, apply: lut("snap_l03", strength: 80) { $0.grain = 25; $0.grainSize = 94 }),
         Look(id: "snap_l04", name: "Film L04", detail: "Snapseed Classic Grainy Film L04: punchy warm-cool split tone with crisp contrast.",
-             set: .snapseedClassic, apply: lut("snap_l04", strength: 80) { $0.grain = 40; $0.grainSize = 80 }),
+             set: .snapseedClassic, apply: lut("snap_l04", strength: 80) { $0.grain = 25; $0.grainSize = 94 }),
         Look(id: "snap_l05", name: "Film L05", detail: "Snapseed Classic Grainy Film L05: dreamy pastel matte finish with gentle lifted blacks.",
-             set: .snapseedClassic, apply: lut("snap_l05", strength: 80) { $0.grain = 40; $0.grainSize = 80 }),
+             set: .snapseedClassic, apply: lut("snap_l05", strength: 80) { $0.grain = 25; $0.grainSize = 94 }),
         Look(id: "snap_x01", name: "Film X01", detail: "Snapseed Classic Grainy Film X01: balanced modern film grade with rich deep shadows.",
-             set: .snapseedClassic, apply: lut("snap_x01", strength: 80) { $0.grain = 40; $0.grainSize = 80 }),
+             set: .snapseedClassic, apply: lut("snap_x01", strength: 80) { $0.grain = 25; $0.grainSize = 94 }),
         Look(id: "snap_x02", name: "Film X02", detail: "Snapseed Classic Grainy Film X02: bold cyan-green shadows and warm sunlit skin.",
-             set: .snapseedClassic, apply: lut("snap_x02", strength: 80) { $0.grain = 40; $0.grainSize = 80 }),
+             set: .snapseedClassic, apply: lut("snap_x02", strength: 80) { $0.grain = 25; $0.grainSize = 94 }),
         Look(id: "snap_x03", name: "Film X03", detail: "Snapseed Classic Grainy Film X03: deep emerald greens and dramatic high-contrast highlights.",
-             set: .snapseedClassic, apply: lut("snap_x03", strength: 80) { $0.grain = 40; $0.grainSize = 80 }),
+             set: .snapseedClassic, apply: lut("snap_x03", strength: 80) { $0.grain = 25; $0.grainSize = 94 }),
         Look(id: "snap_x04", name: "Film X04", detail: "Snapseed Classic Grainy Film X04: warm magenta-gold cast with vibrant street-photo color.",
-             set: .snapseedClassic, apply: lut("snap_x04", strength: 80) { $0.grain = 40; $0.grainSize = 80 }),
+             set: .snapseedClassic, apply: lut("snap_x04", strength: 80) { $0.grain = 25; $0.grainSize = 94 }),
         Look(id: "snap_x05", name: "Film X05", detail: "Snapseed Classic Grainy Film X05: nostalgic cool olive fade with restrained saturation.",
-             set: .snapseedClassic, apply: lut("snap_x05", strength: 80) { $0.grain = 40; $0.grainSize = 80 }),
+             set: .snapseedClassic, apply: lut("snap_x05", strength: 80) { $0.grain = 25; $0.grainSize = 94 }),
         // 3) Snapseed Looks (7 clean signature looks)
         Look(id: "snap_look_pop", name: "Pop", detail: "Snapseed Look Pop: punchy saturation, bright midtones and crisp contrast.",
              set: .snapseedLooks, apply: lut("snap_look_pop", strength: 100)),
@@ -1217,35 +1230,35 @@ struct Look: Identifiable {
              set: .snapseedLooks, apply: lut("snap_look_structure", strength: 100) { $0.structure = 12 }),
         Look(id: "snap_look_silhouette", name: "Silhouette", detail: "Snapseed Look Silhouette: stark ink-black shadows and bright high-key monochrome.",
              set: .snapseedLooks, apply: lut("snap_look_silhouette", strength: 100) { $0.structure = -20 }),
-        // 4) Snapseed Noir (14 B&W film noir styles)
+        // 4) Snapseed Noir (14 B&W film noir styles — exact Snapseed default Grain 25, Size 25 -> 94)
         Look(id: "snap_noir_s01", name: "Noir S01", detail: "Snapseed Noir S01: warm soft silver monochrome with gentle shadow wash.",
-             set: .snapseedNoir, apply: lut("snap_noir_s01", strength: 100) { $0.grain = 40 }),
+             set: .snapseedNoir, apply: lut("snap_noir_s01", strength: 100) { $0.grain = 25; $0.grainSize = 94 }),
         Look(id: "snap_noir_s02", name: "Noir S02", detail: "Snapseed Noir S02: dark moody warm-toned monochrome with deep blacks.",
-             set: .snapseedNoir, apply: lut("snap_noir_s02", strength: 100) { $0.grain = 40 }),
+             set: .snapseedNoir, apply: lut("snap_noir_s02", strength: 100) { $0.grain = 25; $0.grainSize = 94 }),
         Look(id: "snap_noir_s03", name: "Noir S03", detail: "Snapseed Noir S03: antique sepia-washed noir with soft highlights.",
-             set: .snapseedNoir, apply: lut("snap_noir_s03", strength: 100) { $0.grain = 40 }),
+             set: .snapseedNoir, apply: lut("snap_noir_s03", strength: 100) { $0.grain = 25; $0.grainSize = 94 }),
         Look(id: "snap_noir_s04", name: "Noir S04", detail: "Snapseed Noir S04: bold silver-gelatin contrast with neutral blacks.",
-             set: .snapseedNoir, apply: lut("snap_noir_s04", strength: 100) { $0.grain = 40 }),
+             set: .snapseedNoir, apply: lut("snap_noir_s04", strength: 100) { $0.grain = 25; $0.grainSize = 94 }),
         Look(id: "snap_noir_c01", name: "Noir C01", detail: "Snapseed Noir C01: cool cyan-tinted film noir with crisp highlight roll-off.",
-             set: .snapseedNoir, apply: lut("snap_noir_c01", strength: 100) { $0.grain = 40 }),
+             set: .snapseedNoir, apply: lut("snap_noir_c01", strength: 100) { $0.grain = 25; $0.grainSize = 94 }),
         Look(id: "snap_noir_c02", name: "Noir C02", detail: "Snapseed Noir C02: atmospheric blue-steel monochrome with open midtones.",
-             set: .snapseedNoir, apply: lut("snap_noir_c02", strength: 100) { $0.grain = 40 }),
+             set: .snapseedNoir, apply: lut("snap_noir_c02", strength: 100) { $0.grain = 25; $0.grainSize = 94 }),
         Look(id: "snap_noir_c03", name: "Noir C03", detail: "Snapseed Noir C03: slate-blue faded noir with gentle lifted shadows.",
-             set: .snapseedNoir, apply: lut("snap_noir_c03", strength: 100) { $0.grain = 40 }),
+             set: .snapseedNoir, apply: lut("snap_noir_c03", strength: 100) { $0.grain = 25; $0.grainSize = 94 }),
         Look(id: "snap_noir_f01", name: "Noir F01", detail: "Snapseed Noir F01: classic faded darkroom monochrome with soft matte blacks.",
-             set: .snapseedNoir, apply: lut("snap_noir_f01", strength: 100) { $0.grain = 40 }),
+             set: .snapseedNoir, apply: lut("snap_noir_f01", strength: 100) { $0.grain = 25; $0.grainSize = 94 }),
         Look(id: "snap_noir_f02", name: "Noir F02", detail: "Snapseed Noir F02: charcoal low-key faded noir with smooth tonal steps.",
-             set: .snapseedNoir, apply: lut("snap_noir_f02", strength: 100) { $0.grain = 40 }),
+             set: .snapseedNoir, apply: lut("snap_noir_f02", strength: 100) { $0.grain = 25; $0.grainSize = 94 }),
         Look(id: "snap_noir_f03", name: "Noir F03", detail: "Snapseed Noir F03: smoky neutral monochrome with lifted shadow detail.",
-             set: .snapseedNoir, apply: lut("snap_noir_f03", strength: 100) { $0.grain = 40 }),
+             set: .snapseedNoir, apply: lut("snap_noir_f03", strength: 100) { $0.grain = 25; $0.grainSize = 94 }),
         Look(id: "snap_noir_f04", name: "Noir F04", detail: "Snapseed Noir F04: bright airy faded noir with silky highlights.",
-             set: .snapseedNoir, apply: lut("snap_noir_f04", strength: 100) { $0.grain = 40 }),
+             set: .snapseedNoir, apply: lut("snap_noir_f04", strength: 100) { $0.grain = 25; $0.grainSize = 94 }),
         Look(id: "snap_noir_h01", name: "Noir H01", detail: "Snapseed Noir H01: punchy high-contrast street noir with crisp blacks.",
-             set: .snapseedNoir, apply: lut("snap_noir_h01", strength: 100) { $0.grain = 40 }),
+             set: .snapseedNoir, apply: lut("snap_noir_h01", strength: 100) { $0.grain = 25; $0.grainSize = 94 }),
         Look(id: "snap_noir_h02", name: "Noir H02", detail: "Snapseed Noir H02: hard-edged graphic noir with glowing whites.",
-             set: .snapseedNoir, apply: lut("snap_noir_h02", strength: 100) { $0.grain = 40 }),
+             set: .snapseedNoir, apply: lut("snap_noir_h02", strength: 100) { $0.grain = 25; $0.grainSize = 94 }),
         Look(id: "snap_noir_h03", name: "Noir H03", detail: "Snapseed Noir H03: intense dramatic silver noir with deep shadow crush.",
-             set: .snapseedNoir, apply: lut("snap_noir_h03", strength: 100) { $0.grain = 40 }),
+             set: .snapseedNoir, apply: lut("snap_noir_h03", strength: 100) { $0.grain = 25; $0.grainSize = 94 }),
         // 5) Snapseed Vintage (12 classic vintage color styles)
         Look(id: "snap_vintage_01", name: "Vintage 1", detail: "Snapseed Vintage Style 1: warm amber highlights with soft faded vignette.",
              set: .snapseedVintage, apply: lut("snap_vintage_01", strength: 100) { $0.vignette = 30 }),

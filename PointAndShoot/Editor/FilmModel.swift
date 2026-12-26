@@ -145,6 +145,7 @@ enum FilmMath {
         -0.001210, 0.017601, 0.983609,
     ]
     static let rec2020ToP3: [Double] = inverse3(p3ToRec2020)
+    static let rec2020ToSRGB: [Double] = inverse3(sRGBToRec2020)
     static let lumP3 = (0.2289746, 0.6917385, 0.0792869)
 
     /// Linear sRGB → linear Rec.2020 (both D65).
@@ -500,6 +501,49 @@ enum FilmLUT {
         let k = interp(ly, unrenderLogSatY, unrenderSatBoost)
         func chan(_ v: Double) -> Double { max(1 + (v / yc - 1) / k, 0) * s }
         return (chan(r), chan(g), chan(b))
+    }
+
+    /// Forward inverse of `sceneFromDisplay(rgb:engine:)`: maps scene-linear Rec.2020
+    /// light to Apple-rendered linear sRGB display light so `Style Strength = 0%` on a
+    /// RAW film photo lands on a clean neutral display render matching the viewfinder.
+    static func displayFromScene(rgb: (Double, Double, Double)) -> (Double, Double, Double) {
+        let r = max(rgb.0, 0), g = max(rgb.1, 0), b = max(rgb.2, 0)
+        let s = 0.2627 * r + 0.6780 * g + 0.0593 * b
+        guard s > 1e-6 else { return (0, 0, 0) }
+        let ls = log2(s)
+        let d = ls < unrenderLogScene[0]
+            ? unrenderDisplayY[0] * s / unrenderSceneY[0]
+            : min(exp2(interp(ls, unrenderLogScene, unrenderLogDisplay)), 1)
+        let k = interp(log2(max(d, 1e-6)), unrenderLogSatY, unrenderSatBoost)
+        func chan(_ v: Double) -> Double { min(max(1 + (v / s - 1) * k, 0) * d, 1) }
+        return (chan(r), chan(g), chan(b))
+    }
+
+    /// Small 33³ RGBA Float32 cube applying `displayFromScene` (scene-linear Rec.2020 shaped
+    /// by `shaperScale`/`shaperPower` → encoded sRGB display). Used only when a RAW film
+    /// look's `Style Strength` is below 100%.
+    static func neutralDisplayCube(dimension n: Int = 33) -> [Float] {
+        var cube = [Float](repeating: 1, count: n * n * n * 4)
+        let step = 1.0 / Double(n - 1)
+        var i = 0
+        for b in 0..<n {
+            let sb = unshaped(Double(b) * step)
+            for g in 0..<n {
+                let sg = unshaped(Double(g) * step)
+                for r in 0..<n {
+                    let sr = unshaped(Double(r) * step)
+                    let d2020 = displayFromScene(rgb: (sr, sg, sb))
+                    // Rec.2020 linear -> Display P3 linear -> sRGB linear (clamp 0..1)
+                    let srgb = FilmMath.mul(FilmMath.rec2020ToSRGB, d2020)
+                    cube[i]     = Float(FilmMath.encodeSRGB(min(max(srgb.0, 0), 1)))
+                    cube[i + 1] = Float(FilmMath.encodeSRGB(min(max(srgb.1, 0), 1)))
+                    cube[i + 2] = Float(FilmMath.encodeSRGB(min(max(srgb.2, 0), 1)))
+                    cube[i + 3] = 1
+                    i += 4
+                }
+            }
+        }
+        return cube
     }
 
     static func unshaped(_ u: Double) -> Double {
@@ -1290,5 +1334,85 @@ enum FilmGrain {
             }
         }
         return v.squareRoot()
+    }
+}
+
+/// Snapseed 4.2.6's 4-axis film grain laws, calibrated directly to 72 full-resolution
+/// `grain_sweep` exports across 24 (Grain, Grain Size, Grain Texture, Grain Blur) configs
+/// on 16–24 MP RAW frames (`snapseed-dataset/exports/grain_sweep/`).
+///
+/// Used by our second film model (`ColorLUTRecipe`) so Snapseed's Grain, Grain Size,
+/// Grain Texture and Grain Blur sliders match Snapseed's measured amplitude, spatial
+/// correlation radius (`r50`), multi-scale clumping and pre-grain optical MTF blur.
+enum SnapseedGrain {
+    /// Maps Point & Shoot's Grain Size slider (25…300, default 100) onto Snapseed's
+    /// normalized 0…1 size range (Snapseed 0…100).
+    static func sizeNorm(grainSizeSlider: Double) -> Double {
+        min(max((grainSizeSlider - 25) / 275, 0), 1)
+    }
+
+    /// Inverse helper: Snapseed's 0…100 Grain Size → Point & Shoot's 25…300 slider.
+    static func grainSizeSlider(snapseedSize: Double) -> Double {
+        (25 + 2.75 * min(max(snapseedSize, 0), 100)).rounded()
+    }
+
+    /// Fine grain Gaussian sigma (px) for frame scale `unit = longSide / 1000`.
+    /// Matches Snapseed's measured `r50 / unit = 0.20 + 1.10·s` (`r50 = 1.6651·σ`) within ~3%.
+    static func fineSigma(sizeNorm s: Double, unit: Double) -> Double {
+        max(0.55, (0.12 + 0.67 * min(max(s, 0), 1)) * unit)
+    }
+
+    /// Coarse clumping Gaussian sigma (px) for `Grain Texture` (0…1). 0 when texture is off.
+    static func coarseSigma(fineSigma: Double, texture: Double) -> Double {
+        guard texture > 0 else { return 0 }
+        let t = min(max(texture, 0), 1)
+        return max(1.0, fineSigma * (1.75 + 0.95 * t))
+    }
+
+    /// Exact 2-D blend weights `(fine, coarse)` and 2-D std shrink factor for combining
+    /// fine Gaussian grain `G(σ_fine)` with a coarsely clumped copy `G(σ_coarse)(G(σ_fine))`.
+    static func blendWeights(fineSigma: Double, coarseSigma: Double,
+                             texture: Double) -> (fine: Double, coarse: Double, stdFactor: Double) {
+        let gF = FilmGrain.gaussianKernel(sigma: fineSigma)
+        let baseStd = FilmGrain.stdFactor(gF)
+        guard texture > 0, coarseSigma > 0 else { return (1, 0, baseStd) }
+        let gC = FilmGrain.gaussianKernel(sigma: coarseSigma)
+        let rC = gC.count / 2
+        let n = gF.count + gC.count - 1
+        var h = [Double](repeating: 0, count: n)
+        for i in 0..<gF.count {
+            for j in 0..<gC.count { h[i + j] += gF[i] * gC[j] }
+        }
+        let coarseStd = FilmGrain.stdFactor(h)
+        let matchGain = coarseStd > 1e-12 ? baseStd / coarseStd : 1
+        let a = 0.72 * min(max(texture, 0), 1)
+        let wF = 1 - a
+        let wC = a * matchGain
+        var cross = 0.0
+        for i in 0..<gF.count { cross += gF[i] * h[i + rC] }
+        let var2D = wF * wF * baseStd * baseStd
+            + 2 * wF * wC * cross * cross
+            + wC * wC * coarseStd * coarseStd
+        return (wF, wC, var2D.squareRoot())
+    }
+
+    /// Target encoded sRGB luminance std on flat midtones (0…1 scale) for Snapseed's
+    /// Grain (0…100), normalized Size (0…1) and Texture (0…1).
+    static func targetStd(grain: Double, sizeNorm s: Double, texture: Double) -> Double {
+        let g = min(max(grain, 0), 100) / 100
+        guard g > 0 else { return 0 }
+        let sn = min(max(s, 0), 1)
+        let t = min(max(texture, 0), 1)
+        return g * (0.035 + 0.022 / (0.105 + sn)) * (1 + 0.22 * t)
+    }
+
+    /// Pre-grain optical MTF blur sigma (px) for Grain (0…100), normalized Size (0…1),
+    /// and Grain Blur (0…100: 0 = sharp/off, 50 = Snapseed default Blur 0, 100 = max).
+    static func opticalBlurSigma(grain: Double, sizeNorm s: Double, blur: Double, unit: Double) -> Double {
+        let g = min(max(grain, 0), 100) / 100
+        let b = min(max(blur, 0), 100) / 50
+        guard g > 0, b > 0 else { return 0 }
+        let sn = min(max(s, 0), 1)
+        return min(1.35 * unit, unit * g * (0.25 + 1.35 * sn) * b)
     }
 }

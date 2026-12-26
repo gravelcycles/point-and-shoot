@@ -20,6 +20,8 @@ enum FilmPipeline {
         var engine = FilmLUT.currentEngine
         /// Stops, applied to scene light before the film.
         var exposure: Double = 0
+        /// Style Strength, 0…1 (1 = full look, 0 = neutral original; grain stays independent).
+        var strength: Double = 1
         /// 0…2, 1 = the look as designed.
         var halation: Double = 1
         /// 0…4, 1 = the look as designed.
@@ -183,12 +185,85 @@ enum FilmPipeline {
         _ = printCube(stock, recipe.filmControls)
     }
 
+    private static let neutralDisplayCubeData: Data = {
+        FilmLUT.neutralDisplayCube(dimension: 33).withUnsafeBufferPointer { Data(buffer: $0) }
+    }()
+
+    /// Neutral display rendering of `image` used as the `Strength = 0%` anchor when a
+    /// scene-linear RAW film look's Style Strength is below 100%.
+    private static func neutralDisplay(_ image: CIImage, ev: Double) -> CIImage {
+        var x = ev != 0 ? image.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: ev]) : image
+        let m = FilmMath.sRGBToRec2020.map { CGFloat($0 / FilmLUT.shaperScale) }
+        x = x
+            .applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: m[0], y: m[1], z: m[2], w: 0),
+                "inputGVector": CIVector(x: m[3], y: m[4], z: m[5], w: 0),
+                "inputBVector": CIVector(x: m[6], y: m[7], z: m[8], w: 0),
+                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+                "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+            ])
+            .applyingFilter("CIColorClamp", parameters: [
+                "inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 0),
+                "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1),
+            ])
+            .applyingFilter("CIGammaAdjust", parameters: ["inputPower": 1 / FilmLUT.shaperPower])
+            .applyingFilter("CIColorCube", parameters: [
+                "inputCubeDimension": 33,
+                "inputCubeData": neutralDisplayCubeData,
+            ])
+            .applyingFilter("CISRGBToneCurveToLinear")
+        return x.cropped(to: image.extent)
+    }
+
     // MARK: Render
 
     /// `image` is linear light in the working space (extended linear sRGB): scene light from
     /// a RAW develop with no tone curve, or a display-referred image for `.displayReferred`.
     /// `unit` is the long side / 1000, so spatial effects scale with the picture.
     static func apply(_ image: CIImage, settings s: Settings, unit: CGFloat) -> CIImage {
+        let strength = min(max(s.strength, 0), 1)
+        if strength < 0.9999 {
+            let bounds = image.extent
+            let stock = s.tuning ?? FilmStock.named(s.stockID)
+            let ev = s.exposure + stock.exposure
+            let neutral: CIImage
+            if s.source == .displayReferred {
+                neutral = s.exposure != 0
+                    ? image.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: s.exposure]).cropped(to: bounds)
+                    : image
+            } else {
+                neutral = neutralDisplay(image, ev: ev)
+            }
+            var blended: CIImage
+            if strength <= 0.0001 {
+                blended = neutral
+            } else {
+                var full = s
+                full.strength = 1
+                full.grain = 0
+                let graded = apply(image, settings: full, unit: unit)
+                // Linear blend in perceptual sRGB space (matches Snapseed's Style Strength).
+                let nEnc = neutral.applyingFilter("CILinearToSRGBToneCurve")
+                let gEnc = graded.applyingFilter("CILinearToSRGBToneCurve")
+                blended = gEnc.applyingFilter("CIDissolveTransition", parameters: [
+                    kCIInputImageKey: nEnc,
+                    kCIInputTargetImageKey: gEnc,
+                    kCIInputTimeKey: strength,
+                ])
+                .cropped(to: bounds)
+                .applyingFilter("CISRGBToneCurveToLinear")
+            }
+            // Keep Grain independent of Style Strength (like Snapseed): turning Style
+            // Strength down to 0% keeps the grain active on the neutral photo.
+            if s.grain > 0 {
+                let targetStd = stock.grainDensity * FilmGrain.outputGain * s.grain
+                let eqGrain = targetStd / EditPipeline.plainGrainStd * 50
+                blended = EditPipeline.addPlainGrain(blended, grain: eqGrain, size: s.grainSize,
+                                                     texture: s.grainTexture, blur: s.grainBlur,
+                                                     unit: unit, animate: s.animateGrain)
+            }
+            return blended.cropped(to: bounds)
+        }
         let stock = s.tuning ?? FilmStock.named(s.stockID)
         let bounds = image.extent
         var x = image

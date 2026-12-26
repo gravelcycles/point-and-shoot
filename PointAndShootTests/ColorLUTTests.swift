@@ -90,4 +90,106 @@ final class ColorLUTTests: XCTestCase {
         XCTAssertGreaterThan(g?.grain ?? 0, 0, "Snapseed film LUT look should keep its grain")
         XCTAssertGreaterThan(g?.grainTextureValue ?? 0, 0, "Snapseed film LUT look should keep its grain texture")
     }
+
+    /// Universal Style Strength works on physical FilmModel looks too: 100 matches untouched,
+    /// 0 matches the neutral display original while keeping grain independent, and 50 is the
+    /// perceptual sRGB midpoint.
+    func testFilmModelStyleStrengthAndGrainIndependence() throws {
+        let look = try XCTUnwrap(Look.named("portrait400"))
+        var r100 = look.recipe; r100.grain = 0; r100.lookStrengthValue = 100
+        var r50  = look.recipe; r50.grain = 0;  r50.lookStrengthValue = 50
+        var r0   = look.recipe; r0.grain = 0;   r0.lookStrengthValue = 0
+
+        let orig = renderPatch(r: 0.65, g: 0.45, b: 0.35, recipe: EditRecipe())
+        let p0   = renderPatch(r: 0.65, g: 0.45, b: 0.35, recipe: r0)
+        let p50  = renderPatch(r: 0.65, g: 0.45, b: 0.35, recipe: r50)
+        let p100 = renderPatch(r: 0.65, g: 0.45, b: 0.35, recipe: r100)
+
+        for ch in 0..<3 {
+            XCTAssertEqual(p0[ch], orig[ch], accuracy: 0.015, "Film strength=0 should return to original")
+            XCTAssertEqual(p50[ch], 0.5 * (p0[ch] + p100[ch]), accuracy: 0.02, "Film strength=50 should be sRGB midpoint")
+        }
+        // Grain stays active even when Style Strength = 0%
+        var r0Grain = look.recipe; r0Grain.grain = 50; r0Grain.lookStrengthValue = 0
+        let rect = CGRect(x: 0, y: 0, width: 128, height: 128)
+        let src = CIImage(color: CIColor(red: 0.5, green: 0.5, blue: 0.5, alpha: 1, colorSpace: sRGB)!).cropped(to: rect)
+        let out = EditPipeline.apply(r0Grain, to: src, developedFromRAW: false)
+        var buf = [Float](repeating: 0, count: 128 * 128 * 4)
+        EditPipeline.context.render(out, toBitmap: &buf, rowBytes: 128 * 16, bounds: rect, format: .RGBAf, colorSpace: sRGB)
+        let gVals = stride(from: 1, to: buf.count, by: 4).map { Double(buf[$0]) }
+        let mean = gVals.reduce(0, +) / Double(gVals.count)
+        let sd = (gVals.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Double(gVals.count)).squareRoot()
+        let expectedGrain = FilmStock.named("portrait400").grainDensity * FilmGrain.outputGain
+        XCTAssertEqual(sd, expectedGrain, accuracy: expectedGrain * 0.25, "Grain should stay active at its exact stock strength even at Style Strength = 0%")
+
+        // Tolerant JSON round-trip for FilmRecipe.strength
+        let decoded = try XCTUnwrap(EditRecipe.decodeSaved(try JSONEncoder().encode(r50)))
+        XCTAssertEqual(decoded.lookStrengthValue, 50)
+        XCTAssertNil(r100.film?.strength, "100% stores as nil for back-compat")
+    }
+
+    /// SnapseedGrain matches Snapseed 4.2.6's measured 4-axis grain laws: linear Grain
+    /// amplitude, exact Size scaling, Texture clumping (higher lag-1 correlation), and
+    /// Grain Blur pre-grain edge softening.
+    func testSnapseedGrainMatchesMeasuredLaws() {
+        let side = 256
+        let rect = CGRect(x: 0, y: 0, width: side, height: side)
+        let grey = CIImage(color: CIColor(red: 0.5, green: 0.5, blue: 0.5, alpha: 1, colorSpace: sRGB)!).cropped(to: rect)
+        let unit: CGFloat = 2.0
+
+        func measure(grain: Double, sizeSlider: Double, texture: Double, blur: Double) -> (std: Double, lag1: Double) {
+            let out = EditPipeline.addSnapseedGrain(grey, grain: grain, sizeSlider: sizeSlider,
+                                                    texture: texture, blur: blur, unit: unit)
+            var buf = [Float](repeating: 0, count: side * side * 4)
+            EditPipeline.context.render(out, toBitmap: &buf, rowBytes: side * 16, bounds: rect, format: .RGBAf, colorSpace: sRGB)
+            let g = (0..<(side * side)).map { Double(buf[$0 * 4 + 1]) }
+            let m = g.reduce(0, +) / Double(g.count)
+            let v = g.reduce(0) { $0 + ($1 - m) * ($1 - m) } / Double(g.count)
+            var cov = 0.0
+            for y in 0..<side {
+                let row = y * side
+                for x in 0..<(side - 1) { cov += (g[row + x] - m) * (g[row + x + 1] - m) }
+            }
+            cov /= Double(side * (side - 1))
+            return (v.squareRoot(), v > 1e-10 ? cov / v : 0)
+        }
+
+        // 1. Linear amplitude scaling with Grain (25 -> 75 = 3x) at Snapseed Size 25 (slider 94)
+        let g25 = measure(grain: 25, sizeSlider: 94, texture: 0, blur: 0)
+        let g75 = measure(grain: 75, sizeSlider: 94, texture: 0, blur: 0)
+        let exp25 = SnapseedGrain.targetStd(grain: 25, sizeNorm: SnapseedGrain.sizeNorm(grainSizeSlider: 94), texture: 0)
+        XCTAssertEqual(g25.std, exp25, accuracy: exp25 * 0.25, "Grain 25 hits measured Snapseed std")
+        XCTAssertEqual(g75.std / max(g25.std, 1e-6), 3.0, accuracy: 0.35, "Grain scales linearly with slider")
+
+        // 2. Size increases spatial correlation
+        let s0   = measure(grain: 75, sizeSlider: 25,  texture: 0, blur: 0)
+        let s100 = measure(grain: 75, sizeSlider: 300, texture: 0, blur: 0)
+        XCTAssertGreaterThan(s100.lag1, s0.lag1 + 0.15, "Larger Grain Size increases spatial correlation")
+
+        // 3. Texture increases spatial clumping while tracking targetStd
+        let t0   = measure(grain: 75, sizeSlider: 162, texture: 0, blur: 0)
+        let t100 = measure(grain: 75, sizeSlider: 162, texture: 1, blur: 0)
+        XCTAssertGreaterThan(t100.lag1, t0.lag1 + 0.03, "Grain Texture increases spatial clumping")
+        let expT100 = SnapseedGrain.targetStd(grain: 75, sizeNorm: SnapseedGrain.sizeNorm(grainSizeSlider: 162), texture: 1)
+        XCTAssertEqual(t100.std, expT100, accuracy: expT100 * 0.25, "Grain Texture matches target std")
+
+        // 4. Grain Blur softens a sharp step edge before grain
+        let left = CIImage(color: CIColor(red: 0.1, green: 0.1, blue: 0.1, alpha: 1, colorSpace: sRGB)!)
+            .cropped(to: CGRect(x: 0, y: 0, width: side / 2, height: side))
+        let right = CIImage(color: CIColor(red: 0.8, green: 0.8, blue: 0.8, alpha: 1, colorSpace: sRGB)!)
+            .cropped(to: CGRect(x: side / 2, y: 0, width: side / 2, height: side))
+        let edge = right.composited(over: left).cropped(to: rect)
+        func edgeJump(_ blur: Double) -> Double {
+            let out = EditPipeline.addSnapseedGrain(edge, grain: 50, sizeSlider: 162, texture: 0, blur: blur, unit: 4.0)
+            var buf = [Float](repeating: 0, count: side * side * 4)
+            EditPipeline.context.render(out, toBitmap: &buf, rowBytes: side * 16, bounds: rect, format: .RGBAf, colorSpace: sRGB)
+            let mid = side / 2
+            var sum = 0.0
+            for y in 32..<(side - 32) {
+                sum += abs(Double(buf[(y * side + mid + 1) * 4 + 1] - buf[(y * side + mid - 2) * 4 + 1]))
+            }
+            return sum / Double(side - 64)
+        }
+        XCTAssertLessThan(edgeJump(100), edgeJump(0) * 0.65, "Grain Blur softens underlying sharp edges")
+    }
 }

@@ -1194,8 +1194,8 @@ struct EditorView: View {
     private var looksPanel: some View {
         VStack(alignment: .leading, spacing: 10) {
             looksStrip
-            if session.recipe.lut != nil {
-                controlView(.slider(Adjustment.lutStrength))
+            if session.recipe.film != nil || session.recipe.lut != nil {
+                controlView(.slider(Adjustment.lookStrength))
                     .padding(.horizontal, 20)
             }
             let controls = localToneControls
