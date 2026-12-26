@@ -20,12 +20,18 @@ enum FilmPipeline {
         var engine = FilmLUT.currentEngine
         /// Stops, applied to scene light before the film.
         var exposure: Double = 0
+        /// Style Strength, 0…1 (1 = full look, 0 = neutral original; grain stays independent).
+        var strength: Double = 1
         /// 0…2, 1 = the look as designed.
         var halation: Double = 1
         /// 0…4, 1 = the look as designed.
         var grain: Double = 1
         /// Multiplies the look's grain size (0.25…3, 1 = as designed).
         var grainSize: Double = 1
+        /// Multi-scale organic grain clumping (0…1, Snapseed Grain Texture; 0 = single-scale).
+        var grainTexture: Double = 0
+        /// Pre-grain optical film MTF softening (0…1, Snapseed Grain Blur; 0 = sharp edges).
+        var grainBlur: Double = 0
         /// −1…1: monochrome grain … the look's … strongly coloured (Film tool).
         var grainColor: Double = 0
         /// Grain one pixel across at any size (Chromagraph's "Force Pixel Size Grain").
@@ -179,12 +185,85 @@ enum FilmPipeline {
         _ = printCube(stock, recipe.filmControls)
     }
 
+    private static let neutralDisplayCubeData: Data = {
+        FilmLUT.neutralDisplayCube(dimension: 33).withUnsafeBufferPointer { Data(buffer: $0) }
+    }()
+
+    /// Neutral display rendering of `image` used as the `Strength = 0%` anchor when a
+    /// scene-linear RAW film look's Style Strength is below 100%.
+    private static func neutralDisplay(_ image: CIImage, ev: Double) -> CIImage {
+        var x = ev != 0 ? image.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: ev]) : image
+        let m = FilmMath.sRGBToRec2020.map { CGFloat($0 / FilmLUT.shaperScale) }
+        x = x
+            .applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: m[0], y: m[1], z: m[2], w: 0),
+                "inputGVector": CIVector(x: m[3], y: m[4], z: m[5], w: 0),
+                "inputBVector": CIVector(x: m[6], y: m[7], z: m[8], w: 0),
+                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+                "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+            ])
+            .applyingFilter("CIColorClamp", parameters: [
+                "inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 0),
+                "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1),
+            ])
+            .applyingFilter("CIGammaAdjust", parameters: ["inputPower": 1 / FilmLUT.shaperPower])
+            .applyingFilter("CIColorCube", parameters: [
+                "inputCubeDimension": 33,
+                "inputCubeData": neutralDisplayCubeData,
+            ])
+            .applyingFilter("CISRGBToneCurveToLinear")
+        return x.cropped(to: image.extent)
+    }
+
     // MARK: Render
 
     /// `image` is linear light in the working space (extended linear sRGB): scene light from
     /// a RAW develop with no tone curve, or a display-referred image for `.displayReferred`.
     /// `unit` is the long side / 1000, so spatial effects scale with the picture.
     static func apply(_ image: CIImage, settings s: Settings, unit: CGFloat) -> CIImage {
+        let strength = min(max(s.strength, 0), 1)
+        if strength < 0.9999 {
+            let bounds = image.extent
+            let stock = s.tuning ?? FilmStock.named(s.stockID)
+            let ev = s.exposure + stock.exposure
+            let neutral: CIImage
+            if s.source == .displayReferred {
+                neutral = s.exposure != 0
+                    ? image.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: s.exposure]).cropped(to: bounds)
+                    : image
+            } else {
+                neutral = neutralDisplay(image, ev: ev)
+            }
+            var blended: CIImage
+            if strength <= 0.0001 {
+                blended = neutral
+            } else {
+                var full = s
+                full.strength = 1
+                full.grain = 0
+                let graded = apply(image, settings: full, unit: unit)
+                // Linear blend in perceptual sRGB space (matches Snapseed's Style Strength).
+                let nEnc = neutral.applyingFilter("CILinearToSRGBToneCurve")
+                let gEnc = graded.applyingFilter("CILinearToSRGBToneCurve")
+                blended = gEnc.applyingFilter("CIDissolveTransition", parameters: [
+                    kCIInputImageKey: nEnc,
+                    kCIInputTargetImageKey: gEnc,
+                    kCIInputTimeKey: strength,
+                ])
+                .cropped(to: bounds)
+                .applyingFilter("CISRGBToneCurveToLinear")
+            }
+            // Keep Grain independent of Style Strength (like Snapseed): turning Style
+            // Strength down to 0% keeps the grain active on the neutral photo.
+            if s.grain > 0 || s.grainBlur > 0 {
+                let targetStd = stock.grainDensity * FilmGrain.outputGain * s.grain
+                let eqGrain = targetStd / EditPipeline.plainGrainStd * 50
+                blended = EditPipeline.addPlainGrain(blended, grain: eqGrain, size: s.grainSize,
+                                                     texture: s.grainTexture, blur: s.grainBlur,
+                                                     unit: unit, animate: s.animateGrain)
+            }
+            return blended.cropped(to: bounds)
+        }
         let stock = s.tuning ?? FilmStock.named(s.stockID)
         let bounds = image.extent
         var x = image
@@ -221,11 +300,17 @@ enum FilmPipeline {
             ])
 
         if s.grain > 0 && s.engine >= 7 {
-            x = addMeasuredGrain(to: x, stock: stock, amount: s.grain, size: s.grainSize, color: s.grainColor,
+            x = addMeasuredGrain(to: x, stock: stock, amount: s.grain, size: s.grainSize,
+                                 texture: s.grainTexture, blur: s.grainBlur, color: s.grainColor,
                                  pixel: s.pixelGrain, unit: unit, animate: s.animateGrain)
         } else if s.grain > 0 {
             x = addGrain(to: x, stock: stock, amount: s.grain, size: s.grainSize, color: s.grainColor,
                          frame: s.engine >= 6, pixel: s.pixelGrain, unit: unit, animate: s.animateGrain)
+        } else if s.grainBlur > 0 && !s.pixelGrain {
+            let bSigma = FilmGrain.opticalBlurSigma(blur: s.grainBlur, size: s.grainSize, unit: Double(unit))
+            if bSigma > 0.05 {
+                x = x.clampedToExtent().applyingGaussianBlur(sigma: bSigma).cropped(to: bounds)
+            }
         }
 
         x = x.applyingFilter("CIColorCube", parameters: [
@@ -437,14 +522,25 @@ enum FilmPipeline {
     /// Every intermediate image is opaque (see `addGrain`): the noise is made zero-mean
     /// before filtering, so the kernel's negative lobes never need values below 0 to be kept.
     private static func addMeasuredGrain(to image: CIImage, stock: FilmStock, amount: Double, size: Double,
+                                         texture: Double = 0, blur: Double = 0,
                                          color: Double, pixel: Bool, unit: CGFloat, animate: Bool) -> CIImage {
         guard var noise = CIFilter(name: "CIRandomGenerator")?.outputImage else { return image }
         let bounds = image.extent
+        var base = image
+        if !pixel && blur > 0 {
+            let bSigma = FilmGrain.opticalBlurSigma(blur: blur, size: size, unit: Double(unit))
+            if bSigma > 0.05 {
+                base = base.clampedToExtent().applyingGaussianBlur(sigma: bSigma).cropped(to: bounds)
+            }
+        }
         if animate {
             noise = noise.transformed(by: CGAffineTransform(translationX: CGFloat(Int.random(in: 0..<1024)),
                                                             y: CGFloat(Int.random(in: 0..<1024))))
         }
-        let padded = bounds.insetBy(dx: -CGFloat(FilmGrain.radius + 4), dy: -CGFloat(FilmGrain.radius + 4))
+        let cell = pixel ? 0 : FilmGrain.cellPixels(size: size, unit: Double(unit))
+        let coarseSigma = (!pixel && texture > 0) ? FilmGrain.clumpSigma(cell: cell, texture: texture) : 0
+        let pad = CGFloat(FilmGrain.radius + 4) + CGFloat(ceil(coarseSigma * 3))
+        let padded = bounds.insetBy(dx: -pad, dy: -pad)
         // Uniform 0…1 in R, G, B (std 1/√12), alpha forced to 1 first (CIColorMatrix
         // un-premultiplies, and the generator's alpha is random), then zero mean.
         noise = noise.cropped(to: padded).settingAlphaOne(in: padded)
@@ -457,7 +553,6 @@ enum FilmPipeline {
             ])
             .cropped(to: padded)
 
-        let cell = pixel ? 0 : FilmGrain.cellPixels(size: size, unit: Double(unit))
         let w = FilmGrain.kernel(cell: cell)
         if !pixel {
             let taps = CIVector(values: w.map { CGFloat($0) }, count: w.count)
@@ -466,7 +561,23 @@ enum FilmPipeline {
                 .applyingFilter("CIConvolution9Vertical", parameters: ["inputWeights": taps, "inputBias": 0])
                 .settingAlphaOne(in: padded)
         }
-        let stdFactor = FilmGrain.stdFactor(w)
+        let stdFactor: Double
+        if !pixel && coarseSigma > 0 {
+            let clump = FilmGrain.clumpWeights(fineKernel: w, coarseSigma: coarseSigma, texture: texture)
+            let finePart = noise
+                .applyingFilter("CIColorMatrix", parameters: scale(CGFloat(clump.fine), CGFloat(clump.fine), CGFloat(clump.fine), alpha: 1))
+                .cropped(to: bounds)
+            let coarsePart = noise
+                .applyingGaussianBlur(sigma: coarseSigma)
+                .applyingFilter("CIColorMatrix", parameters: scale(CGFloat(clump.coarse), CGFloat(clump.coarse), CGFloat(clump.coarse), alpha: 1))
+                .cropped(to: bounds)
+            noise = finePart
+                .applyingFilter("CIAdditionCompositing", parameters: [kCIInputBackgroundImageKey: coarsePart])
+                .settingAlphaOne(in: bounds)
+            stdFactor = clump.stdFactor
+        } else {
+            stdFactor = FilmGrain.stdFactor(w)
+        }
 
         // Shared (monochrome) and per-layer parts, as in `addGrain`, then each layer weighted
         // so the grain is neutral on grey.
@@ -492,7 +603,7 @@ enum FilmPipeline {
             ])
             .cropped(to: bounds)
         return grain
-            .applyingFilter("CIAdditionCompositing", parameters: [kCIInputBackgroundImageKey: image])
+            .applyingFilter("CIAdditionCompositing", parameters: [kCIInputBackgroundImageKey: base])
             .settingAlphaOne(in: bounds)
     }
 

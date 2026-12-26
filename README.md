@@ -46,6 +46,14 @@ Responsive capture and zero shutter lag are turned on wherever the hardware supp
         skies), **Metro 400** (Fuji-style consumer: lime-to-emerald greens, cool
         highlights), **Mint 400** (airy pastel, mint greens, pink skin) and **Glow 800T**
         (tungsten movie film without its anti-halation layer: teal, warm lights glowing red).
+      - **Snapseed (91 styles across 7 sets, powered by a dedicated 17³ 3D color-table model with adjustable `Strength` 0–100% and optional `Snapseed RAW` base):**
+        - **Snapseed Film (11):** exact Hald-captured 3D LUTs for `KP1`–`TC1` (**Studio 400**, **Studio 160**, **Sunburst 200**, **Amber 200**, **Emerald 200**, **Nightfall 800**, **Airy 400**, **Optima 200**, **Scala 200**, **Instant 600**, **Dye Transfer**) with matching 4-axis Metal Simplex grain.
+        - **Snapseed Classic (20):** all 20 classic Grainy Film styles (`Y01`–`X05`).
+        - **Snapseed Looks (15):** all 15 Snapseed 4.2.6 Looks (**Portrait**, **Smooth**, **Pop**, **Accentuate**, **Faded Glow**, **Morning**, **Bright**, **Fine Art**, **Push**, **Structure**, **Silhouette**, **Golden Glow**, **Vintage Glow**, **Venice ‘76**, and **Cinematic Film**), powered by native Optical Glow (`Texture → Glow`), matched LUTs, structure, vignette, and grain.
+        - **Snapseed Noir (14):** `S01`–`H03` B&W film noir styles.
+        - **Snapseed Vintage (12):** Vintage `1`–`12` with matched vignette.
+        - **Snapseed Retrolux (13):** Retrolux `1`–`13` with de-vignetted LUTs and matched vignette.
+        - **Snapseed B&W (6):** **Neutral**, **Contrast**, **Bright**, **Dark**, **Film**, and **Darken Sky**.
       - **Golden 200:** **Golden 200** (a consumer daylight negative matched to a
         lab-scanned roll: golden skin, hot yellows, pale cyan skies, olive shadows) and its
         variations: **Golden Neutral** (the same film on a neutral scanner), **Golden +2**
@@ -298,7 +306,8 @@ clean `.dng` files. Nothing reaches your camera roll until you tap Export, or tu
     Processing → Editor Controls.
   - Ranges like Chromagraph's: **Exposure ±6 stops**; under a film look **Highlights** and
     **Shadows** re-expose whole regions of the scene (up to ±3 stops) and **Contrast** goes
-    to ×2 around a **Pivot**; **Grain** up to 4× with its own **Grain Size**.
+    to ×2 around a **Pivot**; **Grain** up to 4× with **Grain Size**, **Grain Texture**
+    (multi-scale organic clumping) and **Grain Blur** (pre-grain optical film softening).
   - **ⓘ** on every tab says what each control does and how they work together.
   - **Crop** works like Photos: the crop box always fills the screen, with the rest of
     the photo dimmed around it. Drag any corner or edge to crop (or outward to take more

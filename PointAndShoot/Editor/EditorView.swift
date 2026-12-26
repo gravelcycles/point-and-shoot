@@ -144,6 +144,8 @@ struct EditorView: View {
     @State private var showFilterGuide = false
     /// The ⓘ card for the current sub-tab.
     @State private var showControlHelp = false
+    /// Remembers the last non-zero grain when toggling Grain off/on from the Looks panel.
+    @State private var rememberedGrain: Double = 25
     /// Mask tool UI state.
     @State private var selectedMaskID: UUID? = nil
     @State private var showingMaskCreator = false
@@ -327,7 +329,12 @@ struct EditorView: View {
             }
             return tabs
         case .texture:
-            var grainControls: [EditorControl] = [.slider(adj("grain")), .slider(adj("grainSize"))]
+            var grainControls: [EditorControl] = [
+                .slider(adj("grain")),
+                .slider(adj("grainSize")),
+                .slider(adj("grainTexture")),
+                .slider(adj("grainBlur")),
+            ]
             if isFilm && showAdv {
                 grainControls.append(.toggle(id: "pixelGrain", name: "Pixel Size Grain", keyPath: \.filmPixelGrain))
             }
@@ -335,6 +342,11 @@ struct EditorView: View {
             if isFilm {
                 tabs.append(EditorSubTab(id: "halation", name: "Halation", controls: [.slider(adj("halation"))]))
             }
+            tabs.append(EditorSubTab(id: "glow", name: "Glow", controls: [
+                .slider(adj("glow")),
+                .slider(adj("glowWarmth")),
+                .slider(adj("glowSaturation")),
+            ]))
             tabs.append(EditorSubTab(id: "detail", name: "Detail", controls: [.slider(adj("structure")), .slider(adj("sharpen"))]))
             tabs.append(EditorSubTab(id: "vignette", name: "Vignette", controls: [.slider(adj("vignette"))]))
             if session.hasRAW {
@@ -367,7 +379,11 @@ struct EditorView: View {
             if isRefiningMask || maskGroup == .light || maskGroup == .curve { return 308 }
             return 270
         }
-        guard tool != .looks && tool != .crop else { return 190 }
+        if tool == .looks {
+            let hasLook = session.recipe.film != nil || session.recipe.lut != nil
+            return hasLook && !localToneControls.isEmpty ? 238 : 190
+        }
+        guard tool != .crop else { return 190 }
         let count = currentSubTab?.controls.count ?? 0
         if count >= 4 { return 262 }
         if count >= 3 { return 220 }
@@ -1266,27 +1282,70 @@ struct EditorView: View {
     /// Hidden with Preferences → Editor Controls → Apple Tone. (Local Tone, our own dodge
     /// and burn, left the editor; older grades with it still render so.)
     private var localToneControls: [EditorControl] {
-        guard shows(.localTone), session.hasRAW else { return [] }
-        // A switch, then its Amount while it's on (the owner: "Apple tone on off and then a
-        // slider for it"). On under a film look prints Apple's own rendering (the classic
-        // path that worked on the phone); the gain-map strength is no longer offered.
-        var controls: [EditorControl] = [.toggle(id: "appleToneOn", name: "Apple Tone", keyPath: \.appleToneOn)]
-        if session.recipe.appleToneOn { controls.append(.slider(Adjustment.appleToneAmount)) }
+        var controls: [EditorControl] = []
+        if shows(.localTone), session.hasRAW {
+            // A switch, then its Amount while it's on (the owner: "Apple tone on off and then a
+            // slider for it"). On under a film look prints Apple's own rendering (the classic
+            // path that worked on the phone); the gain-map strength is no longer offered.
+            controls.append(.toggle(id: "appleToneOn", name: "Apple Tone", keyPath: \.appleToneOn))
+            if session.recipe.appleToneOn && !session.recipe.lutSnapseedRawBase {
+                controls.append(.slider(Adjustment.appleToneAmount))
+            }
+        }
+        if session.recipe.lut != nil {
+            controls.append(.toggle(id: "snapseedRawBase", name: "Snapseed RAW", keyPath: \.lutSnapseedRawBase))
+        }
         return controls
     }
 
     private var looksPanel: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let hasLook = session.recipe.film != nil || session.recipe.lut != nil
+        let controls = localToneControls
+        return VStack(alignment: .leading, spacing: 8) {
             looksStrip
-            let controls = localToneControls
-            if !controls.isEmpty {
+            if hasLook {
                 HStack(alignment: .bottom, spacing: 14) {
+                    controlView(.slider(Adjustment.lookStrength))
+                        .frame(maxWidth: 230)
+                    Spacer(minLength: 0)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Grain")
+                            .font(.system(size: 12, weight: .semibold))
+                            .lineLimit(1)
+                        Toggle("Grain", isOn: Binding(
+                            get: { session.recipe.grain > 0 },
+                            set: { on in
+                                pushUndo()
+                                withAnimation(.snappy) {
+                                    if on {
+                                        let fallback = lookBaseline.grain > 0 ? lookBaseline.grain : (rememberedGrain > 0 ? rememberedGrain : 25)
+                                        session.recipe.grain = rememberedGrain > 0 && lookBaseline.grain == 0 ? rememberedGrain : fallback
+                                    } else {
+                                        if session.recipe.grain > 0 { rememberedGrain = session.recipe.grain }
+                                        session.recipe.grain = 0
+                                    }
+                                }
+                            }))
+                            .labelsHidden()
+                            .tint(.tan)
+                            .frame(height: 28)
+                    }
+                    .fixedSize()
+                    .accessibilityIdentifier("editor.toggle.grainOn")
+                }
+                .padding(.horizontal, 20)
+            }
+            if !controls.isEmpty {
+                HStack(alignment: .bottom, spacing: 10) {
                     ForEach(controls) { control in
                         switch control {
                         case .toggle(let id, let name, let keyPath):
-                            // Compact, labelled like a slider, so both fit one row.
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(name).font(.system(size: 12, weight: .semibold))
+                            // Compact, labelled like a slider, so everything fits cleanly on one row.
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(name)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
                                 Toggle(name, isOn: Binding(get: { session.recipe[keyPath: keyPath] },
                                                            set: { v in
                                                                pushUndo()
@@ -1304,6 +1363,7 @@ struct EditorView: View {
                             controlView(control)
                         }
                     }
+                    Spacer(minLength: 0)
                     Button {
                         Haptics.selectionChanged()
                         showControlHelp = true
@@ -1316,11 +1376,16 @@ struct EditorView: View {
                     }
                     .buttonStyle(PressScaleStyle())
                     .accessibilityIdentifier("editor.looks.info")
-                    .accessibilityLabel("About Apple Tone")
+                    .accessibilityLabel("About Looks Controls")
                     // Its own anchor (one presentation per view).
                     .sheet(isPresented: $showControlHelp) {
-                        ControlHelpSheet(title: "Apple Tone", tabID: "local",
-                                         controls: controls.map(\.help), isFilm: isFilm)
+                        var helpItems = controls.map(\.help)
+                        if hasLook {
+                            helpItems.insert((id: "grainOn", name: "Grain"), at: 0)
+                            helpItems.insert((id: "lookStrength", name: "Strength"), at: 0)
+                        }
+                        return ControlHelpSheet(title: "Looks Controls", tabID: "local",
+                                                controls: helpItems, isFilm: isFilm)
                     }
                 }
                 .padding(.leading, 20)

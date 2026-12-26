@@ -57,6 +57,12 @@ enum EditorHelp {
         "highlightRecovery": Entry(text: "Brings back skies and other bright areas that print as plain white. The RAW is developed with extra headroom, then everything brighter than about a stop over mid-grey is compressed: at 100 a sky 4 stops over prints about where a 2-stop one did, clouds and all. Shadows and midtones stay put."),
         "rawBlack": Entry(text: "Sets where black sits in the RAW itself, before colour: higher sends the darkest tones to black, which deepens and warms the shadows and makes colours richer. A darker scene is affected more."),
         // Looks (under the looks strip)
+        "lookStrength": Entry(
+            text: "How strongly the active look blends over the photo (0–100%, matching Snapseed's Style Strength). Works on both physical film stocks and 3D color-table looks while keeping Grain independent; double-tap to reset to the look's default."),
+        "grainOn": Entry(
+            text: "Quickly turns film grain off or back on at the active look's grain amount without leaving the Looks tab. Fine-tune size, texture and blur in Texture → Grain."),
+        "snapseedRawBase": Entry(
+            text: "Off (default): starts from clean iPhone Camera / Apple RAW colors with Snapseed's RAW auto-interpretation normalized out. On: turns off Apple local tone mapping on RAWs and applies Snapseed's flatter, ~10% calmer RAW Develop base before the style."),
         "appleTone": Entry(
             text: "How much of the iPhone's own local tone mapping the RAW is developed with: shade lifted, skies and windows held, like the Camera app. 0 is the RAW's plain, even develop; the mark is the camera's own amount. Stays as you try other looks.",
             film: "Borrows just the iPhone's local tone mapping, region by region, before the film sees the light: faces come up out of shade and skies hold, as the viewfinder shows them, while the film keeps its own curve and colour. 0 is the plain develop, 100 Apple's full amount. Stays as you try other looks."),
@@ -94,8 +100,15 @@ enum EditorHelp {
         "grainSize": Entry(
             text: "How big the grain is, relative to the picture (1.00× is the default). Bigger reads like a faster film; its strength stays the same.",
             film: "How big the grain is, as a share of the picture (1.00× is the look's: about a pixel across at 2880 px, like Chromagraph's). Bigger grain is also a little stronger (about 1.4× at 3.00×); below 1.00× it can't get finer than a pixel, so it gets weaker instead."),
+        "grainTexture": Entry(
+            text: "Multi-scale organic clumping (0–100, inspired by Snapseed's Grain Texture). At 0, grain is uniform single-scale; turning it up blends coarser silver-halide clumps for a rougher analog feel."),
+        "grainBlur": Entry(
+            text: "Pre-grain optical film softening (0–100, inspired by Snapseed's Grain Blur). Gently softens crisp digital edges right before grain is added, leaving the grain itself sharp."),
         "pixelGrain": Entry(text: "One-pixel grain at any size, like Chromagraph's Force Pixel Size Grain: crisp and digital-looking, the same at every export size. Grain Size then does nothing."),
         "halation": Entry(text: "The red glow film gets around bright lights and bright edges, from light bouncing off the back of the film. 50 is the look as designed, 0 none, 100 twice as strong."),
+        "glow": Entry(text: "Soft optical diffusion (Snapseed Glamour Glow / Pro-Mist filter): adds a dreamy highlight halo and velvety micro-contrast without washing out blacks."),
+        "glowWarmth": Entry(text: "Shifts the optical glow tint from cool moonlight (−) to warm golden hour (+)."),
+        "glowSaturation": Entry(text: "Boosts (+) or mutes (−) the color saturation inside the glow halo."),
         "structure": Entry(text: "Mid-size local contrast: + brings out texture (stone, fabric, skin), − softens it for a gentler look."),
         "sharpen": Entry(text: "Sharpens fine edges, on brightness only so no colour fringes. A little goes a long way; film looks rarely need it."),
         "dehaze": Entry(text: "+ cuts through haze: broad local contrast, deeper blacks and a little more colour, so distant things come forward. − adds a pale blue-grey haze."),

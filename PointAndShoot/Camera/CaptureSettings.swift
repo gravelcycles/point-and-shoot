@@ -524,9 +524,11 @@ extension CameraSettings {
     /// older default grade is dropped here.
     var startingGrade: EditRecipe? {
         guard var g = defaultGradeForActiveLook ?? Look.named(activeLook)?.recipe else { return nil }
-        if g.film == nil {
+        if g.film == nil && g.lut == nil {
             g.grain = 0
             g.grainSize = nil
+            g.grainTexture = nil
+            g.grainBlur = nil
             if g == EditRecipe() { return nil }
         }
         return g
