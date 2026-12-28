@@ -156,7 +156,7 @@ final class EditSession {
     @ObservationIgnored private var previewGraphCache: (key: PreviewCacheKey, image: CIImage)?
     /// Caches the developed `CIRAWFilter` output across look switches and post-RAW slider drags
     /// whose RAW develop parameters didn't change (avoids re-running 70–200 ms Apple LTM).
-    @ObservationIgnored private var cachedRAWDevelop: (key: EditPipeline.RAWDevelopKey, image: CIImage, appleToneOff: CIImage?)?
+    @ObservationIgnored private var cachedRAWDevelop: (key: EditPipeline.RAWDevelopKey, image: CIImage, appleToneOff: CIImage?, filmNeutral: CIImage?)?
 
     @ObservationIgnored private let customInitialRecipe: EditRecipe?
     @ObservationIgnored private let onCommit: ((EditRecipe) -> Bool)?
@@ -392,6 +392,7 @@ final class EditSession {
         guard let source = sourcePreview() else { return nil }
         let out = EditPipeline.apply(Self.cropBase(recipe), to: source.image, developedFromRAW: developsFromRAW, applyCrop: false,
                                      appleTone: appleToneMap, people: peopleMasks, appleToneOff: source.appleToneOff,
+                                     filmNeutral: source.filmNeutral,
                                      maskAssets: maskAssets, maskCacheID: shot.id.uuidString)
         previewGraphCache = (key, out)
         return out
@@ -459,6 +460,7 @@ final class EditSession {
         let overlayMask = includeOverlay ? maskOverlayID.flatMap { id in recipe.maskList.first { $0.id == id } } : nil
         let out = EditPipeline.apply(recipe, to: source.image, developedFromRAW: developsFromRAW, appleTone: appleToneMap,
                                      people: peopleMasks, appleToneOff: source.appleToneOff,
+                                     filmNeutral: source.filmNeutral,
                                      maskAssets: maskAssets, maskCacheID: shot.id.uuidString,
                                      overlayMask: overlayMask, liveMaskStroke: includeOverlay ? liveMaskStroke : nil,
                                      liveMaskRegion: includeOverlay ? liveMaskRegion : nil,
@@ -484,6 +486,7 @@ final class EditSession {
         pre.mono = false
         return EditPipeline.apply(pre, to: source.image, developedFromRAW: developsFromRAW, appleTone: appleToneMap,
                                   people: peopleMasks, appleToneOff: source.appleToneOff,
+                                  filmNeutral: source.filmNeutral,
                                   maskAssets: maskAssets, maskCacheID: shot.id.uuidString,
                                   skipMixer: true)
     }
@@ -522,29 +525,31 @@ final class EditSession {
         return buffer.sample(at: framed)
     }
 
-    /// The image the grade applies to, and (while Apple Tone's Amount blends) the RAW
-    /// developed with Apple Tone off.
-    private func sourcePreview() -> (image: CIImage, appleToneOff: CIImage?)? {
+    /// The image the grade applies to, plus secondary RAW develops when blending Apple Tone
+    /// Amount (`appleToneOff`) or a film look's Style Strength (`filmNeutral`).
+    private func sourcePreview() -> (image: CIImage, appleToneOff: CIImage?, filmNeutral: CIImage?)? {
         if developsFromRAW, let raw = (useDetail ? detailRAW : nil) ?? previewRAW {
             let detail = useDetail && detailRAW != nil
             let key = EditPipeline.RAWDevelopKey(recipe: recipe, defaults: rawDefaults, detail: detail)
             if let cached = cachedRAWDevelop, cached.key == key {
-                return (cached.image, cached.appleToneOff)
+                return (cached.image, cached.appleToneOff, cached.filmNeutral)
             }
             let developed = EditPipeline.develop(raw, recipe: recipe, defaults: rawDefaults)
             guard var image = developed.image else { return nil }
             var off = developed.appleToneOff
+            var neutral = developed.filmNeutral
             // Cache the screen-size develop output as a GPU intermediate (~34 MB at 2400×1800)
             // so switching Snapseed looks or dragging post-RAW sliders skips Apple's 70–200 ms
             // CIRAWFilter Local Tone Mapping pass. Keep detail (4096 px) uncached to save RAM.
             if !detail {
                 image = image.insertingIntermediate(cache: true)
                 off = off?.insertingIntermediate(cache: true)
+                neutral = neutral?.insertingIntermediate(cache: true)
             }
-            cachedRAWDevelop = (key, image, off)
-            return (image, off)
+            cachedRAWDevelop = (key, image, off, neutral)
+            return (image, off, neutral)
         }
-        return ((useDetail ? detailBase : nil) ?? previewBase).map { ($0, nil) }
+        return ((useDetail ? detailBase : nil) ?? previewBase).map { ($0, nil, nil) }
     }
 
     /// Loads Apple Tone's gain map once (from the shot's folder, or measured from the RAW:

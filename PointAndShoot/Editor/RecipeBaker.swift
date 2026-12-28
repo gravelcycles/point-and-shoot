@@ -51,7 +51,8 @@ enum RecipeBaker {
                 appleTone = AppleToneMap.build(mapRAW)?.gainImage()
             }
             output = developed.image.map { EditPipeline.apply(recipe, to: $0, developedFromRAW: true, appleTone: appleTone,
-                                                              appleToneOff: developed.appleToneOff) }
+                                                              appleToneOff: developed.appleToneOff,
+                                                              filmNeutral: developed.filmNeutral) }
                 ?? EditPipeline.apply(recipe, to: base, developedFromRAW: false)
         } else {
             output = EditPipeline.apply(recipe, to: base, developedFromRAW: false)

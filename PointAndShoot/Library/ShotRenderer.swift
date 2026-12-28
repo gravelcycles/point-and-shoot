@@ -32,6 +32,8 @@ enum ShotRenderer {
         var defaults = RAWDefaults()
         /// The RAW developed with Apple Tone off, while its Amount blends (`EditPipeline.develop`).
         var appleToneOff: CIImage?
+        /// The RAW developed without the film look, while Style Strength blends (`EditPipeline.develop`).
+        var filmNeutral: CIImage?
     }
 
     /// Visible Files-app root (`Documents/` on device, or overridden by `ShotStore` for tests).
@@ -93,7 +95,7 @@ enum ShotRenderer {
             let developed = EditPipeline.develop(raw, recipe: recipe, defaults: defaults)
             if let image = developed.image, image.extent.width > 1 {
                 return Source(image: image, fromRAW: true, raw: raw, defaults: defaults,
-                              appleToneOff: developed.appleToneOff)
+                              appleToneOff: developed.appleToneOff, filmNeutral: developed.filmNeutral)
             }
         }
         // A processed original, or the camera's quick preview where the RAW can't be decoded.
@@ -130,6 +132,7 @@ enum ShotRenderer {
         let maskAssets = recipe.usesMaskAssets ? MaskEngine.assets(for: shot, in: dir, options: maskOptions) : nil
         return EditPipeline.apply(recipe, to: source.image, developedFromRAW: source.fromRAW, appleTone: appleTone,
                                   people: people, appleToneOff: source.appleToneOff,
+                                  filmNeutral: source.filmNeutral,
                                   maskAssets: maskAssets, maskCacheID: shot.id.uuidString)
     }
 
