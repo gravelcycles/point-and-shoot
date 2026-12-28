@@ -77,6 +77,7 @@ final class ShotStore {
     @ObservationIgnored private var prewarmNewestTask: Task<Void, Never>?
     @ObservationIgnored private var versionPrefetchTask: Task<Void, Never>?
     @ObservationIgnored private var tryPrewarmTask: Task<Void, Never>?
+    @ObservationIgnored private var memoryWarningObserver: NSObjectProtocol?
     nonisolated private static let versionPreviewLimiter = VersionPreviewLimiter(limit: 2)
     /// Serial background queue for shot metadata writes & folder removals so async deletes
     /// and subsequent Undos never race on disk and never block the main thread.
@@ -101,6 +102,23 @@ final class ShotStore {
         versionThumbCache.totalCostLimit = 64 * 1024 * 1024
         versionPreviewCache.countLimit = 16
         versionPreviewCache.totalCostLimit = 128 * 1024 * 1024
+        memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.previewCache.removeAllObjects()
+                self.versionPreviewCache.removeAllObjects()
+            }
+        }
+    }
+
+    deinit {
+        if let observer = memoryWarningObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
     }
 
     func dir(_ id: UUID) -> URL { root.appendingPathComponent(id.uuidString, isDirectory: true) }
@@ -1045,10 +1063,12 @@ final class ShotStore {
         }
         if trashChanged { trash = updatedTrash }
         if !mutations.isEmpty {
-            let synced: [StoragePathSync] = ioQueue.sync {
-                Self.executeBucketMutations(mutations, documentsRoot: documentsRoot)
+            ioQueue.async { [weak self] in
+                let synced = Self.executeBucketMutations(mutations, documentsRoot: documentsRoot)
+                Task { @MainActor [weak self] in
+                    self?.applySyncedStoragePaths(synced)
+                }
             }
-            applySyncedStoragePaths(synced)
         }
         Diag.log(.roll, "\(on ? "favorite" : "unfavorite") \(changing.count)")
     }
@@ -1329,6 +1349,9 @@ final class ShotStore {
     private nonisolated static func writeCachedVersionJPEG(_ image: CIImage, to url: URL, quality: Double) {
         let fm = FileManager.default
         var cacheDir = url.deletingLastPathComponent()
+        let shotDir = cacheDir.deletingLastPathComponent()
+        // Never resurrect a purged shot directory if a render finished late.
+        guard fm.fileExists(atPath: shotDir.path) else { return }
         if !fm.fileExists(atPath: cacheDir.path) {
             try? fm.createDirectory(at: cacheDir, withIntermediateDirectories: true)
             var rv = URLResourceValues()
@@ -1374,7 +1397,7 @@ final class ShotStore {
         let targetSide = CGFloat(tier)
         let token = UUID()
         let task = Task<UIImage?, Never> { [weak self] in
-            let rendered = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+            let work = Task.detached(priority: .userInitiated) { () -> UIImage? in
                 guard !Task.isCancelled else { return nil }
                 // Fast disk cache hit: never waits behind slow RAW renders.
                 if let diskHit = Self.readCachedVersionImage(in: shotDir, versionID: versionID,
@@ -1382,7 +1405,7 @@ final class ShotStore {
                     return diskHit
                 }
                 guard !Task.isCancelled else { return nil }
-                await Self.versionPreviewLimiter.acquire()
+                guard await Self.versionPreviewLimiter.acquire() else { return nil }
                 defer { Task { await Self.versionPreviewLimiter.release() } }
                 guard !Task.isCancelled else { return nil }
                 // Re-check disk in case a larger tier just wrote our thumb while we waited.
@@ -1392,12 +1415,15 @@ final class ShotStore {
                 }
                 let r = (recipe.rawInitialized || !currentShot.isRAW) ? recipe
                     : ShotRenderer.prepare(recipe, shot: currentShot, in: shotDir)
-                guard let ci = ShotRenderer.render(currentShot, in: shotDir, recipe: r, maxSide: targetSide),
+                guard !Task.isCancelled,
+                      let ci = ShotRenderer.render(currentShot, in: shotDir, recipe: r, maxSide: targetSide),
+                      !Task.isCancelled,
                       let cg = EditPipeline.context.createCGImage(ci, from: ci.extent, format: .RGBA8,
                                                                   colorSpace: EditPipeline.displayColorSpace)
                 else { return nil }
                 let img = UIImage(cgImage: cg)
                 let ready = img.preparingForDisplay() ?? img
+                guard !Task.isCancelled else { return ready }
                 // Persist to disk so repeat visits, app restarts, and RAM evictions are instant.
                 let exactURL = Self.versionCacheURL(in: shotDir, versionID: versionID, revision: revision, tier: tier)
                 let quality: Double = tier <= 360 ? 0.85 : (tier <= 900 ? 0.88 : 0.90)
@@ -1410,7 +1436,12 @@ final class ShotStore {
                     }
                 }
                 return ready
-            }.value
+            }
+            let rendered = await withTaskCancellationHandler {
+                await work.value
+            } onCancel: {
+                work.cancel()
+            }
             guard let self else { return rendered }
             if self.inFlightVersionPreviews[key]?.token == token {
                 self.inFlightVersionPreviews.removeValue(forKey: key)
@@ -1491,25 +1522,56 @@ final class ShotStore {
         guard !shots.isEmpty else { return }
         tryPrewarmTask = Task(priority: .utility) { [weak self] in
             try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled, let self else { return }
+            // Batch disk-existence checks in a single background pass for already-materialized
+            // versions so we avoid hundreds of MainActor ↔ detached task hops.
+            var diskChecks: [(shotID: UUID, thumbPath: String, previewPath: String)] = []
+            var candidates: [Shot] = []
+            candidates.reserveCapacity(shots.count)
             for shot in shots {
-                guard !Task.isCancelled, let self else { return }
+                if let version = self.existingTryVersion(attempt.id, for: shot.id) {
+                    if self.cachedVersionPreview(shotID: shot.id, versionID: version.id,
+                                                 revision: version.revision, maxSide: 360) != nil {
+                        continue
+                    }
+                    let thumbURL = self.versionCacheURL(shotID: shot.id, versionID: version.id,
+                                                        revision: version.revision, maxSide: 360)
+                    let previewURL = self.versionCacheURL(shotID: shot.id, versionID: version.id,
+                                                          revision: version.revision, maxSide: 1280)
+                    diskChecks.append((shot.id, thumbURL.path, previewURL.path))
+                }
+                candidates.append(shot)
+            }
+            let cachedOnDisk: Set<UUID>
+            if diskChecks.isEmpty {
+                cachedOnDisk = []
+            } else {
+                let checkWork = Task.detached(priority: .utility) { () -> Set<UUID> in
+                    let fm = FileManager.default
+                    var hits: Set<UUID> = []
+                    for item in diskChecks {
+                        if Task.isCancelled { break }
+                        if fm.fileExists(atPath: item.thumbPath) || fm.fileExists(atPath: item.previewPath) {
+                            hits.insert(item.shotID)
+                        }
+                    }
+                    return hits
+                }
+                cachedOnDisk = await withTaskCancellationHandler {
+                    await checkWork.value
+                } onCancel: {
+                    checkWork.cancel()
+                }
+            }
+            for shot in candidates where !cachedOnDisk.contains(shot.id) {
+                guard !Task.isCancelled else { return }
                 guard let version = self.tryVersion(attempt, for: shot.id) else { continue }
                 if self.cachedVersionPreview(shotID: shot.id, versionID: version.id,
                                              revision: version.revision, maxSide: 360) != nil {
                     continue
                 }
-                let thumbURL = self.versionCacheURL(shotID: shot.id, versionID: version.id,
-                                                    revision: version.revision, maxSide: 360)
-                let previewURL = self.versionCacheURL(shotID: shot.id, versionID: version.id,
-                                                      revision: version.revision, maxSide: 1280)
-                let alreadyOnDisk = await Task.detached(priority: .utility) {
-                    let fm = FileManager.default
-                    return fm.fileExists(atPath: thumbURL.path) || fm.fileExists(atPath: previewURL.path)
-                }.value
-                if alreadyOnDisk {
-                    continue
-                }
                 _ = await self.versionPreview(shot: shot, version: version, maxSide: 360)
+                await Task.yield()
             }
         }
     }
@@ -2184,24 +2246,47 @@ final class ShotStore {
 }
 
 /// Bounds concurrent `versionPreview` RAW renders so scrolling an album try grid never sparks
-/// dozens of simultaneous 25–75 MB DNG decodes.
+/// dozens of simultaneous 25–75 MB DNG decodes. Waiters exit promptly on task cancellation.
 private actor VersionPreviewLimiter {
     private var available: Int
-    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var waiters: [(id: UUID, cont: CheckedContinuation<Bool, Never>)] = []
 
     init(limit: Int) { self.available = max(1, limit) }
 
-    func acquire() async {
+    func acquire() async -> Bool {
+        if Task.isCancelled { return false }
         if available > 0 {
             available -= 1
-            return
+            return true
         }
-        await withCheckedContinuation { waiters.append($0) }
+        let id = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { cont in
+                if Task.isCancelled {
+                    cont.resume(returning: false)
+                    return
+                }
+                if available > 0 {
+                    available -= 1
+                    cont.resume(returning: true)
+                    return
+                }
+                waiters.append((id, cont))
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter(id) }
+        }
+    }
+
+    private func cancelWaiter(_ id: UUID) {
+        if let idx = waiters.firstIndex(where: { $0.id == id }) {
+            waiters.remove(at: idx).cont.resume(returning: false)
+        }
     }
 
     func release() {
         if !waiters.isEmpty {
-            waiters.removeFirst().resume()
+            waiters.removeFirst().cont.resume(returning: true)
         } else {
             available += 1
         }

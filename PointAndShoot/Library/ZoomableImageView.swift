@@ -24,6 +24,8 @@ struct ZoomableImageView: UIViewRepresentable {
     var onTouches: (_ multiTouch: Bool) -> Void = { _ in }
     /// The viewer's hold on the page on screen, for zoom-to-crop.
     var cropHandle: ZoomCropHandle? = nil
+    /// Optional sync group (e.g., side-by-side Compare) to mirror zoom and pan across peers.
+    var syncGroup: ZoomSyncGroup? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -32,6 +34,8 @@ struct ZoomableImageView: UIViewRepresentable {
         view.coordinator = context.coordinator
         context.coordinator.view = view
         view.accessibilityIdentifier = accessibilityID
+        view.syncGroup = syncGroup
+        syncGroup?.register(view)
         return view
     }
 
@@ -41,6 +45,11 @@ struct ZoomableImageView: UIViewRepresentable {
         c.onZoom = onZoom
         c.onTouches = onTouches
         view.pixelSize = pixelSize
+        if view.syncGroup !== syncGroup {
+            view.syncGroup?.unregister(view)
+            view.syncGroup = syncGroup
+            syncGroup?.register(view)
+        }
         view.setImage(image)
         // Only the page on screen answers to `accessibilityID` (UI tests pinch it); the
         // pager's other pages are off screen.
@@ -48,6 +57,11 @@ struct ZoomableImageView: UIViewRepresentable {
         if view.accessibilityIdentifier != aid { view.accessibilityIdentifier = aid }
         if !isCurrent { view.resetZoom(animated: false) }
         if isCurrent { cropHandle?.view = view }
+    }
+
+    static func dismantleUIView(_ view: ZoomingScrollView, coordinator: Coordinator) {
+        view.syncGroup?.unregister(view)
+        view.syncGroup = nil
     }
 
     final class Coordinator: NSObject {
@@ -71,6 +85,7 @@ struct ZoomableImageView: UIViewRepresentable {
 
 final class ZoomingScrollView: UIScrollView, UIScrollViewDelegate {
     weak var coordinator: ZoomableImageView.Coordinator?
+    weak var syncGroup: ZoomSyncGroup?
     var pixelSize: CGSize = .zero
     private let imageView = UIImageView()
     private var laidOutSize: CGSize = .zero
@@ -191,6 +206,41 @@ final class ZoomingScrollView: UIScrollView, UIScrollViewDelegate {
         return (region, cropped)
     }
 
+    func normalizedVisibleCenter() -> CGPoint {
+        let size = imageView.bounds.size
+        guard size.width > 0, size.height > 0 else { return CGPoint(x: 0.5, y: 0.5) }
+        let visibleCenter = CGPoint(x: bounds.midX, y: bounds.midY)
+        let inImage = convert(visibleCenter, to: imageView)
+        return CGPoint(
+            x: min(max(inImage.x / size.width, 0), 1),
+            y: min(max(inImage.y / size.height, 0), 1)
+        )
+    }
+
+    func applySynced(scale: CGFloat, normalizedCenter: CGPoint) {
+        let size = imageView.bounds.size
+        guard size.width > 0, size.height > 0, bounds.width > 0, bounds.height > 0 else { return }
+        let clampedScale = min(max(scale, minimumZoomScale), maximumZoomScale)
+        if abs(zoomScale - clampedScale) > 0.001 {
+            zoomScale = clampedScale
+            centre()
+        }
+        let targetX = normalizedCenter.x * imageView.frame.width - bounds.width / 2
+        let targetY = normalizedCenter.y * imageView.frame.height - bounds.height / 2
+        let minX = -contentInset.left
+        let maxX = max(minX, contentSize.width - bounds.width + contentInset.right)
+        let minY = -contentInset.top
+        let maxY = max(minY, contentSize.height - bounds.height + contentInset.bottom)
+        let nextOffset = CGPoint(
+            x: min(max(targetX, minX), maxX),
+            y: min(max(targetY, minY), maxY)
+        )
+        if hypot(contentOffset.x - nextOffset.x, contentOffset.y - nextOffset.y) > 0.25 {
+            contentOffset = nextOffset
+        }
+        coordinator?.report(clampedScale)
+    }
+
     func resetZoom(animated: Bool) {
         guard zoomScale != 1 else { return }
         setZoomScale(1, animated: animated)
@@ -224,10 +274,48 @@ final class ZoomingScrollView: UIScrollView, UIScrollViewDelegate {
         // While fingers are pinching (even below 1×) or it's bouncing back, it counts as
         // zoomed, so the viewer's swipe-down stays out of the way until it has settled.
         coordinator?.report(isZooming || isZoomBouncing ? max(zoomScale, 1.02) : zoomScale, immediately: isZooming)
+        syncGroup?.sync(from: self)
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        if zoomScale > 1.001 || isDragging || isDecelerating {
+            syncGroup?.sync(from: self)
+        }
     }
 
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
         coordinator?.report(scale)
+        syncGroup?.sync(from: self)
+    }
+}
+
+/// Links multiple `ZoomableImageView` instances (e.g., side-by-side Compare) so pinching,
+/// double-tapping, or panning one mirrors the same zoom and focal point on the others.
+@MainActor
+final class ZoomSyncGroup {
+    private struct WeakView { weak var view: ZoomingScrollView? }
+    private var members: [WeakView] = []
+    private var syncing = false
+
+    func register(_ view: ZoomingScrollView) {
+        members.removeAll { $0.view == nil || $0.view === view }
+        members.append(WeakView(view: view))
+    }
+
+    func unregister(_ view: ZoomingScrollView) {
+        members.removeAll { $0.view == nil || $0.view === view }
+    }
+
+    func sync(from source: ZoomingScrollView) {
+        guard !syncing else { return }
+        syncing = true
+        defer { syncing = false }
+        let center = source.normalizedVisibleCenter()
+        let scale = source.zoomScale
+        for entry in members {
+            guard let peer = entry.view, peer !== source else { continue }
+            peer.applySynced(scale: scale, normalizedCenter: center)
+        }
     }
 }
 

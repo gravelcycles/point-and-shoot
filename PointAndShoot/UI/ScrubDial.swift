@@ -24,33 +24,14 @@ struct ScrubDial: View {
 
     var body: some View {
         let current = position ?? CGFloat(index)
-        Canvas { context, size in
-            guard count > 0 else { return }
-            let centerX = size.width / 2
-            let halfSpan = Int(ceil(size.width / (2 * spacing))) + 2
-            let lo = max(0, Int(floor(current)) - halfSpan)
-            let hi = min(count - 1, Int(ceil(current)) + halfSpan)
-            guard lo <= hi else { return }
-            for i in lo...hi {
-                let x = centerX + (CGFloat(i) - current) * spacing
-                let text = label(i)
-                let selected = i == index
-                let color: Color = selected ? accent : Color.white.opacity(text == nil ? 0.38 : 0.85)
-                let tickW: CGFloat = text == nil ? 1 : 1.5
-                let tickH: CGFloat = text == nil ? 9 : 16
-                let rect = CGRect(x: x - tickW / 2, y: 0, width: tickW, height: tickH)
-                context.fill(Path(rect), with: .color(color))
-                if let text {
-                    let resolved = context.resolve(
-                        Text(text)
-                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(color)
-                    )
-                    context.draw(resolved, at: CGPoint(x: x, y: tickH + 5), anchor: .top)
-                }
-            }
-        }
+        ScrubDialCanvas(
+            position: current,
+            count: count,
+            index: index,
+            spacing: spacing,
+            accent: accent,
+            label: label
+        )
         .overlay(alignment: .top) {
             Capsule().fill(accent).frame(width: 2.5, height: 24).offset(y: -3)
         }
@@ -72,7 +53,7 @@ struct ScrubDial: View {
             including: onReset != nil ? .all : .subviews
         )
         .gesture(
-            DragGesture(minimumDistance: 0)
+            DragGesture(minimumDistance: onReset != nil ? 4 : 0)
                 .updating($dragging) { _, state, _ in state = true }
                 .onChanged { value in
                     if position == nil { startIndex = index; onEditingChanged(true) }
@@ -107,4 +88,50 @@ struct ScrubDial: View {
     }
 
     private func clamp(_ v: CGFloat) -> CGFloat { min(max(v, 0), CGFloat(count - 1)) }
+}
+
+/// Animatable wrapper around `Canvas` so `withAnimation(.spring(...)) { position = nil }`
+/// smoothly coasts and settles ticks at 120 fps instead of snapping on release.
+private struct ScrubDialCanvas: View, Animatable {
+    var position: CGFloat
+    let count: Int
+    let index: Int
+    let spacing: CGFloat
+    let accent: Color
+    let label: (Int) -> String?
+
+    var animatableData: CGFloat {
+        get { position }
+        set { position = newValue }
+    }
+
+    var body: some View {
+        Canvas { context, size in
+            guard count > 0 else { return }
+            let centerX = size.width / 2
+            let halfSpan = Int(ceil(size.width / (2 * spacing))) + 2
+            let lo = max(0, Int(floor(position)) - halfSpan)
+            let hi = min(count - 1, Int(ceil(position)) + halfSpan)
+            guard lo <= hi else { return }
+            for i in lo...hi {
+                let x = centerX + (CGFloat(i) - position) * spacing
+                let text = label(i)
+                let selected = i == index
+                let color: Color = selected ? accent : Color.white.opacity(text == nil ? 0.38 : 0.85)
+                let tickW: CGFloat = text == nil ? 1 : 1.5
+                let tickH: CGFloat = text == nil ? 9 : 16
+                let rect = CGRect(x: x - tickW / 2, y: 0, width: tickW, height: tickH)
+                context.fill(Path(rect), with: .color(color))
+                if let text {
+                    let resolved = context.resolve(
+                        Text(text)
+                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(color)
+                    )
+                    context.draw(resolved, at: CGPoint(x: x, y: tickH + 5), anchor: .top)
+                }
+            }
+        }
+    }
 }

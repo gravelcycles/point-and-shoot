@@ -1935,10 +1935,14 @@ enum MaskEngine {
         return c
     }()
 
-    /// Tracks async edge-preserved mask bakes currently queued on `assetQueue` so rapid main-thread
-    /// slider drags never schedule duplicate bakes for the same mask key.
+    /// Dedicated serial queue for async edge-preserved mask bakes so Feather/Depth/Range slider
+    /// refinements never wait behind multi-second Vision/Depth/SAM 2 inference on `assetQueue`.
+    private static let framedBakeQueue = DispatchQueue(label: "io.github.gravelcycles.pointandshoot.framedMaskBake", qos: .userInitiated)
+    /// Tracks async edge-preserved mask bakes currently queued on `framedBakeQueue` and the latest
+    /// requested key per `(cacheID, mask.id)` so rapid slider drags coalesce to the newest value.
     private static let framedBakeLock = NSLock()
     nonisolated(unsafe) private static var inFlightFramedBakes: Set<String> = []
+    nonisolated(unsafe) private static var latestFramedBakeKey: [String: String] = [:]
     /// Posted on the main queue when an async edge-preserved mask finishes baking into `framedMaskCache`.
     static let framedMaskDidBakeNotification = Notification.Name("MaskEngine.framedMaskDidBake")
 
@@ -2117,7 +2121,9 @@ enum MaskEngine {
         // 512 px framed mask immediately and bake the crisp `.L8` edge-preserved mask off-main.
         if Thread.isMainThread {
             let keyStr = key as String
+            let slot = "\(cacheID)|\(mask.id.uuidString)"
             framedBakeLock.lock()
+            latestFramedBakeKey[slot] = keyStr
             let shouldBake = inFlightFramedBakes.insert(keyStr).inserted
             framedBakeLock.unlock()
             if shouldBake {
@@ -2127,12 +2133,18 @@ enum MaskEngine {
                     let guide: CIImage
                 }
                 let input = BakeInput(rawMask: rawMask, guide: guide)
-                assetQueue.async {
+                framedBakeQueue.async {
                     defer {
                         framedBakeLock.lock()
                         inFlightFramedBakes.remove(keyStr)
                         framedBakeLock.unlock()
                     }
+                    // Skip stale intermediate slider positions if a newer shape key superseded us.
+                    framedBakeLock.lock()
+                    let isLatest = (latestFramedBakeKey[slot] == keyStr)
+                    framedBakeLock.unlock()
+                    guard isLatest else { return }
+
                     let upsampled = framedMask(input.rawMask, guide: input.guide, base: base, recipe: recipe,
                                                applyCrop: applyCrop, edgePreserve: true)
                     let bakeBounds = CGRect(x: 0, y: 0, width: targetW, height: targetH)
@@ -2149,6 +2161,10 @@ enum MaskEngine {
                                         size: CGSize(width: targetW, height: targetH), format: .L8, colorSpace: nil)
                         .samplingLinear()
                     framedMaskCache.setObject(MaskImageBox(baked), forKey: keyStr as NSString)
+                    framedBakeLock.lock()
+                    let stillLatest = (latestFramedBakeKey[slot] == keyStr)
+                    framedBakeLock.unlock()
+                    guard stillLatest else { return }
                     DispatchQueue.main.async {
                         NotificationCenter.default.post(name: framedMaskDidBakeNotification, object: nil,
                                                         userInfo: ["cacheID": cacheID])

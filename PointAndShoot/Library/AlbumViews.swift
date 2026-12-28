@@ -85,6 +85,7 @@ private struct ZoomableAlbumPage: View {
     let tick: Int
     var isCurrent = true
     var accessibilityID = "album.photo"
+    var syncGroup: ZoomSyncGroup? = nil
     var onTap: () -> Void = {}
     var onZoom: (CGFloat) -> Void = { _ in }
     var onTouches: (Bool) -> Void = { _ in }
@@ -94,6 +95,7 @@ private struct ZoomableAlbumPage: View {
     @State private var detail: UIImage?
     @State private var detailKey: String?
     @State private var detailTask: Task<Void, Never>?
+    @State private var currentZoomScale: CGFloat = 1
 
     private var activeVersion: EditVersion? {
         guard let attempt else { return nil }
@@ -102,7 +104,9 @@ private struct ZoomableAlbumPage: View {
 
     private var editKey: String {
         if let attempt {
-            let rev = activeVersion?.revision ?? -1
+            // A newly materialized try version starts at revision 0, so defaulting to 0 avoids
+            // cancelling the first `.task(id: editKey)` when `tryVersion` lazily creates it.
+            let rev = activeVersion?.revision ?? 0
             return "\(shot.id.uuidString)-\(shot.revision)-try-\(attempt.id.uuidString)-r\(rev)-\(tick)"
         }
         return "\(shot.id.uuidString)-\(shot.revision)-main-\(tick)"
@@ -133,10 +137,12 @@ private struct ZoomableAlbumPage: View {
                     accessibilityID: accessibilityID,
                     onTap: onTap,
                     onZoom: { scale in
+                        currentZoomScale = scale
                         onZoom(scale)
                         if scale > 1.3 { loadDetail() }
                     },
-                    onTouches: onTouches)
+                    onTouches: onTouches,
+                    syncGroup: syncGroup)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ProgressView().tint(.white)
@@ -151,17 +157,23 @@ private struct ZoomableAlbumPage: View {
             if let hit = cachedNow {
                 image = hit
                 loadedKey = currentKey
+                if currentZoomScale > 1.3 && isCurrent { loadDetail() }
                 return
             }
             let loaded = await load()
             guard !Task.isCancelled, editKey == currentKey else { return }
             image = loaded
             loadedKey = currentKey
+            if currentZoomScale > 1.3 && isCurrent { loadDetail() }
         }
         .onChange(of: isCurrent) { _, current in
-            if !current { dropDetail() }
+            if !current {
+                currentZoomScale = 1
+                dropDetail()
+            }
         }
         .onDisappear {
+            currentZoomScale = 1
             dropDetail()
         }
     }
@@ -192,10 +204,15 @@ private struct ZoomableAlbumPage: View {
         }
         detailTask = Task {
             let start = Date()
-            let rendered = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+            let work = Task.detached(priority: .userInitiated) { () -> UIImage? in
                 guard !Task.isCancelled else { return nil }
                 return ShotRenderer.renderZoomDetail(shot, in: dir, recipe: recipe)
-            }.value
+            }
+            let rendered = await withTaskCancellationHandler {
+                await work.value
+            } onCancel: {
+                work.cancel()
+            }
             detailTask = nil
             guard !Task.isCancelled, let rendered, editKey == currentKey else { return }
             detail = rendered
@@ -559,14 +576,41 @@ struct AlbumView: View {
             .navigationBarTitleDisplayMode(.inline)
             .navigationBarBackButtonHidden(selecting || inPager)
             .toolbar(hideBars ? .hidden : .visible, for: .navigationBar)
+            .statusBarHidden(hideBars)
             .toolbar { toolbar(shots) }
-            .safeAreaInset(edge: .top, spacing: 0) { if !hideBars { editStrip } }
-            .safeAreaInset(edge: .bottom, spacing: 0) { if !shots.isEmpty && !hideBars { dock(shots) } }
+            // Grid uses safeAreaInset so scrolling starts below editStrip and clears dock;
+            // full-screen pager overlays them so toggling chrome never resizes ZoomingScrollView
+            // or resets the active zoom scale.
+            .safeAreaInset(edge: .top, spacing: 0) { if !inPager { editStrip } }
+            .safeAreaInset(edge: .bottom, spacing: 0) { if !shots.isEmpty && !inPager { dock(shots) } }
             .overlay(alignment: .top) {
-                if let progress {
-                    ProgressPill(progress: progress).padding(.top, 8)
-                } else if let notice {
-                    Toast(text: notice).padding(.top, 8).padding(.horizontal, 24).transition(.opacity)
+                VStack(spacing: 6) {
+                    if inPager && !hideBars {
+                        editStrip
+                            .transition(.opacity)
+                    }
+                    if let progress {
+                        ProgressPill(progress: progress).padding(.top, inPager ? 2 : 8)
+                    } else if let notice {
+                        Toast(text: notice).padding(.top, inPager ? 2 : 8).padding(.horizontal, 24).transition(.opacity)
+                    }
+                    if inPager && holdingMain {
+                        HStack {
+                            Spacer()
+                            Text("Main")
+                                .font(.system(size: 11, weight: .bold))
+                                .padding(.horizontal, 8).padding(.vertical, 4)
+                                .background(.ultraThinMaterial, in: Capsule())
+                                .padding(.trailing, 12)
+                        }
+                    }
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if inPager && !shots.isEmpty {
+                    dock(shots)
+                        .opacity(hideBars ? 0 : 1)
+                        .allowsHitTesting(!hideBars)
                 }
             }
             .overlay(alignment: .topTrailing) {
@@ -601,9 +645,13 @@ struct AlbumView: View {
                 }
                 pageZoomed = false
                 dragY = 0
+                holdingMain = false
                 pagerTracker.pinchedDuringDrag = false
                 if TestHooks.isUITest { zoomProbe = "1.00" }
                 if id == nil { chromeHidden = false }
+            }
+            .onChange(of: edit) { _, _ in
+                holdingMain = false
             }
             .onChange(of: pageZoomed) { _, zoomed in
                 if zoomed, dragY != 0 { withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { dragY = 0 } }
@@ -854,15 +902,6 @@ struct AlbumView: View {
                         }
                     }
             )
-            .overlay(alignment: .topTrailing) {
-                if holdingMain {
-                    Text("Main")
-                        .font(.system(size: 11, weight: .bold))
-                        .padding(.horizontal, 8).padding(.vertical, 4)
-                        .background(.ultraThinMaterial, in: Capsule())
-                        .padding(12)
-                }
-            }
         }
     }
 
@@ -916,7 +955,7 @@ struct AlbumView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled((album?.tries.isEmpty ?? true) || working)
-                .opacity((album?.tries.isEmpty ?? true) ? 0.35 : 1)
+                .opacity(((album?.tries.isEmpty ?? true) || working) ? 0.35 : 1)
                 .accessibilityIdentifier("album.compare")
 
                 Button { export(shots) } label: {
@@ -1042,7 +1081,7 @@ struct AlbumView: View {
         }
         Color.clear.fullScreenCover(isPresented: $showCompare) {
             AlbumCompareView(albumID: albumID, store: store, camera: camera, first: edit,
-                             second: secondEdit(after: edit))
+                             second: secondEdit(after: edit), initialPageID: pageID)
         }
         Color.clear.fullScreenCover(item: $editing, onDismiss: {
             if ScreenOrientation.screen == .editor { ScreenOrientation.screen = .viewer }
@@ -1218,18 +1257,21 @@ struct AlbumCompareView: View {
     @State private var first: AlbumEdit
     @State private var second: AlbumEdit
     @State private var pageID: UUID?
+    @State private var pagerTracker = AlbumPagerTracker()
     @State private var share: ShareItem?
     @State private var working = false
     @State private var progress: BatchProgress?
     @State private var notice: String?
     @State private var noticeID = UUID()
 
-    init(albumID: UUID, store: ShotStore, camera: CameraController, first: AlbumEdit, second: AlbumEdit) {
+    init(albumID: UUID, store: ShotStore, camera: CameraController, first: AlbumEdit, second: AlbumEdit,
+         initialPageID: UUID? = nil) {
         self.albumID = albumID
         self.store = store
         self.camera = camera
         _first = State(initialValue: first)
         _second = State(initialValue: second)
+        _pageID = State(initialValue: initialPageID)
     }
 
     private var album: Album? { store.album(albumID) }
@@ -1252,22 +1294,64 @@ struct AlbumCompareView: View {
                 }
                 .padding(.horizontal, 14).padding(.vertical, 6)
 
-                ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(spacing: 0) {
-                        ForEach(shots) { shot in
-                            let current = (pageID ?? shots.first?.id) == shot.id
-                            pair(shot, isCurrent: current)
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        LazyHStack(spacing: 0) {
+                            ForEach(shots) { shot in
+                                let current = (pageID ?? shots.first?.id) == shot.id
+                                ComparePairPage(
+                                    shot: shot,
+                                    album: album,
+                                    store: store,
+                                    first: first,
+                                    second: second,
+                                    isCurrent: current,
+                                    sideways: verticalSizeClass == .compact
+                                )
                                 .containerRelativeFrame([.horizontal, .vertical])
                                 .id(shot.id)
+                            }
+                        }
+                        .scrollTargetLayout()
+                    }
+                    .scrollTargetBehavior(.paging)
+                    .scrollPosition(id: Binding<UUID?>(
+                        get: { pageID },
+                        set: { id in
+                            guard let id, !pagerTracker.isRotating else { return }
+                            pageID = id
+                        }
+                    ))
+                    .onAppear {
+                        let initial = (pageID.flatMap { id in shots.contains(where: { $0.id == id }) ? id : nil })
+                            ?? shots.first?.id
+                        pageID = initial
+                        pagerTracker.settledID = initial
+                        if let initial { proxy.scrollTo(initial) }
+                    }
+                    .onChange(of: pageID) { _, id in
+                        if !pagerTracker.isRotating {
+                            DispatchQueue.main.async {
+                                if !pagerTracker.isRotating, pageID == id { pagerTracker.settledID = id }
+                            }
                         }
                     }
-                    .scrollTargetLayout()
+                    .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+                        let turned = pagerTracker.pagerSize != .zero && size != pagerTracker.pagerSize
+                        pagerTracker.pagerSize = size
+                        guard turned, let id = pagerTracker.settledID ?? pageID else { return }
+                        pagerTracker.isRotating = true
+                        pagerTracker.rotationGeneration &+= 1
+                        let gen = pagerTracker.rotationGeneration
+                        DispatchQueue.main.async {
+                            if pageID != id { pageID = id }
+                            proxy.scrollTo(id)
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                                if pagerTracker.rotationGeneration == gen { pagerTracker.isRotating = false }
+                            }
+                        }
+                    }
                 }
-                .scrollTargetBehavior(.paging)
-                .scrollPosition(id: Binding<UUID?>(
-                    get: { pageID },
-                    set: { if let id = $0 { pageID = id } }
-                ))
             }
             .background(Color.black)
             .overlay(alignment: .bottom) {
@@ -1290,7 +1374,6 @@ struct AlbumCompareView: View {
                     ActivityView(items: item.urls).presentationDetents([.medium, .large]).ignoresSafeArea()
                 }
             }
-            .onAppear { if pageID == nil { pageID = shots.first?.id } }
             .task(id: ComparePrefetchKey(pageID: pageID, first: first, second: second, count: shots.count)) {
                 let attempts: [AlbumTry] = [first, second].compactMap { choice in
                     if case .attempt(let id) = choice { return album?.tryNamed(id) }
@@ -1336,47 +1419,22 @@ struct AlbumCompareView: View {
         .accessibilityIdentifier(id)
     }
 
-    private func pair(_ shot: Shot, isCurrent: Bool) -> some View {
-        let layout = verticalSizeClass == .compact
-            ? AnyLayout(HStackLayout(spacing: 4)) : AnyLayout(VStackLayout(spacing: 4))
-        return layout {
-            side(shot, edit: first, isCurrent: isCurrent, id: "compare.photo.first")
-            side(shot, edit: second, isCurrent: isCurrent, id: "compare.photo.second")
-        }
-        .padding(.horizontal, 4)
-    }
-
-    private func side(_ shot: Shot, edit: AlbumEdit, isCurrent: Bool, id: String) -> some View {
-        let attempt: AlbumTry? = {
-            if case .attempt(let id) = edit { return album?.tryNamed(id) }
-            return nil
-        }()
-        return ZoomableAlbumPage(shot: shot, attempt: attempt, store: store, tick: 0,
-                                 isCurrent: isCurrent, accessibilityID: id)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .clipped()
-            .overlay(alignment: .topLeading) {
-                Text(editName(edit, in: album))
-                    .font(.system(size: 11, weight: .bold))
-                    .padding(.horizontal, 8).padding(.vertical, 4)
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .padding(8)
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("compare.side")
-    }
-
     private func dock(_ shots: [Shot]) -> some View {
-        HStack(spacing: 0) {
+        let disabled = working || shots.isEmpty
+        return HStack(spacing: 0) {
             Button { shareBoth(shots) } label: {
                 albumDockLabel("Share Both", icon: "square.and.arrow.up")
             }
             .buttonStyle(.plain)
+            .disabled(disabled)
+            .opacity(disabled ? 0.35 : 1)
             .accessibilityIdentifier("compare.shareBoth")
             Button { saveBoth(shots) } label: {
                 albumDockLabel("Save Both", icon: "square.and.arrow.down", tint: .tan)
             }
             .buttonStyle(.plain)
+            .disabled(disabled)
+            .opacity(disabled ? 0.35 : 1)
             .accessibilityIdentifier("compare.saveBoth")
         }
         .disabled(working || shots.isEmpty)
@@ -1444,5 +1502,49 @@ struct AlbumCompareView: View {
             try? await Task.sleep(for: .seconds(2.4))
             if noticeID == id { withAnimation { notice = nil } }
         }
+    }
+}
+
+/// One photo's pair in `AlbumCompareView`, owning a per-page `ZoomSyncGroup` so pinching,
+/// double-tapping, or panning either side mirrors identically on the other.
+private struct ComparePairPage: View {
+    let shot: Shot
+    let album: Album?
+    let store: ShotStore
+    let first: AlbumEdit
+    let second: AlbumEdit
+    let isCurrent: Bool
+    let sideways: Bool
+
+    @State private var syncGroup = ZoomSyncGroup()
+
+    var body: some View {
+        let layout = sideways
+            ? AnyLayout(HStackLayout(spacing: 4)) : AnyLayout(VStackLayout(spacing: 4))
+        layout {
+            side(edit: first, id: "compare.photo.first")
+            side(edit: second, id: "compare.photo.second")
+        }
+        .padding(.horizontal, 4)
+    }
+
+    private func side(edit: AlbumEdit, id: String) -> some View {
+        let attempt: AlbumTry? = {
+            if case .attempt(let tryID) = edit { return album?.tryNamed(tryID) }
+            return nil
+        }()
+        return ZoomableAlbumPage(shot: shot, attempt: attempt, store: store, tick: 0,
+                                 isCurrent: isCurrent, accessibilityID: id, syncGroup: syncGroup)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
+            .overlay(alignment: .topLeading) {
+                Text(editName(edit, in: album))
+                    .font(.system(size: 11, weight: .bold))
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .padding(8)
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("compare.side")
     }
 }

@@ -183,11 +183,20 @@ enum ShotRenderer {
     /// encoded, carrying the original's metadata (capture settings, GPS).
     static func exportData(_ shot: Shot, in dir: URL, recipe: EditRecipe, format: ExportFormat,
                            maxSide: CGFloat?, quality: Double) -> Data? {
-        // Scale the RAW demosaic up front (accounting for crop) instead of demosaicing full 48 MP
-        // only to shrink to `maxSide` afterwards; `scaled` still clamps exact output dimensions.
+        // Scale the RAW demosaic up front (accounting for crop and straighten zoom-in) instead of
+        // demosaicing full 48 MP only to shrink to `maxSide` afterwards; `scaled` still clamps
+        // exact output dimensions.
         let decodeMaxSide: CGFloat? = maxSide.map { side in
             let cropMin = max(0.05, min(recipe.crop.width, recipe.crop.height))
-            return ceil(side / cropMin)
+            var straightenScale: CGFloat = 1
+            if recipe.straighten != 0 {
+                let w = CGFloat(shot.pixelWidth ?? 4032)
+                let h = CGFloat(shot.pixelHeight ?? 3024)
+                let aspect = max(w, h) / max(1, min(w, h))
+                let rad = CGFloat(abs(recipe.straighten)) * .pi / 180
+                straightenScale = max(1, cos(rad) + aspect * sin(rad))
+            }
+            return ceil(side * straightenScale / cropMin)
         }
         guard var image = render(shot, in: dir, recipe: recipe, maxSide: decodeMaxSide) else { return nil }
         image = scaled(image, maxSide: maxSide)

@@ -1877,10 +1877,15 @@ private struct ShotPage: View, Equatable {
         let recipe = store.recipe(for: shot.id)
         detailTask = Task {
             let start = Date()
-            let rendered = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+            let work = Task.detached(priority: .userInitiated) { () -> UIImage? in
                 guard !Task.isCancelled else { return nil }
                 return ShotRenderer.renderZoomDetail(shot, in: dir, recipe: recipe)
-            }.value
+            }
+            let rendered = await withTaskCancellationHandler {
+                await work.value
+            } onCancel: {
+                work.cancel()
+            }
             detailTask = nil
             guard !Task.isCancelled, let rendered, self.shot.revision == revision else { return }
             detail = rendered

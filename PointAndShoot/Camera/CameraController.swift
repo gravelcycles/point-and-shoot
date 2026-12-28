@@ -310,9 +310,11 @@ final class CameraController: NSObject {
         burstTimer?.invalidate()
         burstTimer = nil
         burstCount = 0
-        renderer.releaseFrameBuffers()
         sessionQueue.async {
             if self.session.isRunning { self.session.stopRunning() }
+            // Release preview pixel buffers after the session stops so no trailing video frame
+            // repopulates `lastClean`/`lastBase` while browsing, editing, or backgrounded.
+            self.renderer.releaseFrameBuffers()
             DispatchQueue.main.async { self.isSessionRunning = false }
         }
     }

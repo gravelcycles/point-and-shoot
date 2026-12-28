@@ -436,13 +436,14 @@ struct CameraView: View {
             // Taps in the gaps between controls belong to the controls, not to tap-to-focus on
             // the viewfinder underneath.
             .background(Color.black.opacity(0.001))
-            .padding(.top, 26)
+            .padding(.top, 6)
             .background(
                 LinearGradient(stops: [
                     .init(color: .clear, location: 0),
                     .init(color: .black.opacity(0.7), location: 0.25),
                     .init(color: .black, location: 0.6),
                 ], startPoint: .top, endPoint: .bottom)
+                .padding(.top, -20)
                 .opacity(controlsNeedScrim ? 1 : 0)
                 .animation(.easeOut(duration: 0.2), value: controlsNeedScrim)
                 .allowsHitTesting(false)

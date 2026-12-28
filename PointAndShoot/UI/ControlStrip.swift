@@ -41,7 +41,10 @@ struct ControlStrip: View {
         let blinkOnly = kind == .ev && !enabled && camera.settings.exposureWarnings
         return Button {
             if kind == .ev && heldEV { heldEV = false; return }
-            guard enabled else { return }
+            guard enabled else {
+                if blinkOnly { camera.toast = "Hold METER for exposure warnings" }
+                return
+            }
             withAnimation(.snappy(duration: 0.25)) { active = active == kind ? nil : kind }
         } label: {
             VStack(spacing: 2) {
@@ -99,7 +102,7 @@ struct ControlStrip: View {
         .disabled(!enabled && !blinkOnly)
         .opacity(enabled ? 1 : (blinkOnly ? 0.65 : 0.35))
         .accessibilityIdentifier("strip.\(kind.rawValue)")
-        .accessibilityHint("Double-tap to reset to automatic")
+        .accessibilityHint(blinkOnly ? "Hold to preview exposure warnings" : "Double-tap to reset to automatic")
     }
 }
 
