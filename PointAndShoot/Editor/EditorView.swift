@@ -156,6 +156,8 @@ struct EditorView: View {
     @State private var maskOverlayFlash = false
     @State private var overlayFlashTask: Task<Void, Never>? = nil
     @State private var canvasZoom = ZoomState.identity
+    @State private var isCanvasPinching = false
+    @State private var pendingZoomOutCacheClear = false
     @State private var brushSubtract = false
     @State private var brushSize: Double = 0.09
     @State private var brushEdgeAware = true
@@ -819,6 +821,13 @@ struct EditorView: View {
                                pixelSize: session.pixelSize,
                                onZoom: zoomChanged,
                                onZoomState: { z in canvasZoom = z },
+                               onPinch: { pinching in
+                                   isCanvasPinching = pinching
+                                   if !pinching && pendingZoomOutCacheClear && !session.zoomedIn {
+                                       pendingZoomOutCacheClear = false
+                                       EditPipeline.context.clearCaches()
+                                   }
+                               },
                                onBrush: isMaskBrushing ? handleMaskBrush : (isCanvasMixerPicking ? handleMixerPick : nil),
                                // Press and hold the photo: the untouched original (not in Crop, Mask Refine, or Mixer Pick).
                                onHold: (tool == .crop || isMaskBrushing || isCanvasMixerPicking) ? nil : { held in
@@ -1024,14 +1033,21 @@ struct EditorView: View {
     }
 
     /// Zoomed in: render from the sharper source (loaded the first time).
-    /// Zoomed back out: purge cached 12–48 MP Core Image intermediates so RAM stays low.
+    /// Zoomed back out: purge cached 12–48 MP Core Image intermediates so RAM stays low,
+    /// deferring until the pinch ends so `clearCaches()` never locks `CIContext` mid-gesture.
     private func zoomChanged(_ scale: CGFloat) {
         let zoomed = scale > 1.01
         let wasZoomed = session.zoomedIn
         if wasZoomed != zoomed {
             session.zoomedIn = zoomed
             if wasZoomed && !zoomed {
-                EditPipeline.context.clearCaches()
+                if isCanvasPinching {
+                    pendingZoomOutCacheClear = true
+                } else {
+                    EditPipeline.context.clearCaches()
+                }
+            } else if zoomed {
+                pendingZoomOutCacheClear = false
             }
         }
         if zoomed && !session.detailReady { Task { await session.loadDetail() } }

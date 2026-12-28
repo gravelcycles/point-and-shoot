@@ -92,6 +92,43 @@ enum EditPipeline {
     }
     static let recoveryHeadroom = 3.0
 
+    /// Captures every parameter read by `configure(_:recipe:defaults:)` and `develop(_:recipe:defaults:)`.
+    /// When unchanged across look switches (e.g. browsing Snapseed LUTs) or post-RAW slider drags,
+    /// `EditSession` reuses the cached `CIRAWFilter` output without re-running Apple Local Tone Mapping.
+    struct RAWDevelopKey: Equatable {
+        enum Mode: Equatable {
+            case appleRender(localTone: Double, boost: Double, blendsAppleTone: Bool, offDevelopExposure: Double)
+            case film
+            case plain(localTone: Double, boost: Double)
+        }
+        let detail: Bool
+        let developExposure: Double
+        let shadowBias: Float
+        let warmth: Double
+        let tint: Double
+        let rawNoiseReduction: Double
+        let mode: Mode
+
+        init(recipe r: EditRecipe, defaults d: RAWDefaults, detail: Bool) {
+            self.detail = detail
+            self.developExposure = EditPipeline.rawExposureSplit(r).develop
+            self.shadowBias = EditPipeline.shadowBias(defaults: d, recipe: r)
+            self.warmth = r.warmth
+            self.tint = r.tint
+            self.rawNoiseReduction = r.rawNoiseReduction
+            if r.printsAppleRender {
+                let offDev = r.blendsAppleTone ? EditPipeline.rawExposureSplit(r.withoutAppleTone).develop : 0
+                self.mode = .appleRender(localTone: r.rawLocalTone, boost: r.rawBoost,
+                                         blendsAppleTone: r.blendsAppleTone, offDevelopExposure: offDev)
+            } else if r.film != nil {
+                self.mode = .film
+            } else {
+                let ltm = r.lutSnapseedRawBase ? 0 : r.rawLocalTone
+                self.mode = .plain(localTone: ltm, boost: r.rawBoost)
+            }
+        }
+    }
+
     static func configure(_ raw: CIRAWFilter, recipe r: EditRecipe, defaults d: RAWDefaults) {
         // Under a film look, plus the film's develop exposure (`rawFilmExposure`); under the classic Apple
         // Tone, the viewfinder's correction for the scene instead.
@@ -327,7 +364,7 @@ enum EditPipeline {
                                                   opacity: overlayOpacity,
                                                   guide: guide)
             }
-            return blended
+            return clipToBounds(blended, blended.extent)
         }
         // Apple Tone: Apple's local tone mapping as a gain on the scene light, before the
         // geometry (the map is measured on the unrotated develop, so it follows rotation,
@@ -574,7 +611,23 @@ enum EditPipeline {
                                             opacity: overlayOpacity, guide: framed)
         }
 
-        return image.cropped(to: bounds)
+        return clipToBounds(image, bounds)
+    }
+
+    /// Clips `image` strictly to `bounds` with transparent `(0, 0, 0, 0)` pixels outside.
+    ///
+    /// Core Image's `cropped(to:)` only sets metadata/ROI: when an earlier step used
+    /// `settingAlphaOne(in:)` or an infinite generator (grain, glow, mask overlay) followed
+    /// by a `CIColorCube` or `CIToneCurve` with a lifted/tinted black point, Core Image can
+    /// fuse the color kernel across a larger canvas and bleed that shadow color into the
+    /// black letterbox area around the photo. `CISourceInCompositing` with an opaque rect
+    /// forces an explicit alpha-0 mask outside `bounds` while leaving extended-range and
+    /// Display P3 pixels inside `bounds` bit-for-bit untouched.
+    static func clipToBounds(_ image: CIImage, _ bounds: CGRect) -> CIImage {
+        let mask = CIImage(color: .white).cropped(to: bounds)
+        return image
+            .applyingFilter("CISourceInCompositing", parameters: [kCIInputBackgroundImageKey: mask])
+            .cropped(to: bounds)
     }
 
     /// The sky in the film's own rendering of `image` (a quarter-size render without grain
