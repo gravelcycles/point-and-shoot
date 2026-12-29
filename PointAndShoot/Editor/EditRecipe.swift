@@ -44,6 +44,14 @@ struct EditRecipe: Codable, Equatable {
     var glow: Double?
     var glowWarmth: Double?
     var glowSaturation: Double?
+    /// Optical depth-of-field / focus blur (`Texture → Focus`): blur strength (`0…100`, 0 = off),
+    /// focal plane depth (`0…100`, 0 = far, 100 = near, nil = auto subject depth),
+    /// depth-of-field range (`0…100`, nil = 30), and optional tap-to-focus point in the
+    /// upright uncropped `base` frame. Optional so older edits decode and render unchanged.
+    var focusBlur: Double?
+    var focusDepth: Double?
+    var focusRange: Double?
+    var focusPoint: MaskPoint?
     /// Where Contrast turns (film looks, engine 5+): 0…100 display brightness, like
     /// Chromagraph's Pivot 0…1. nil = 35, about where 18% grey prints (as before).
     var contrastPivot: Double?
@@ -580,6 +588,18 @@ struct EditRecipe: Codable, Equatable {
         get { glowSaturation ?? 0 }
         set { glowSaturation = newValue == 0 ? nil : min(max(newValue, -100), 100) }
     }
+    var focusBlurValue: Double {
+        get { focusBlur ?? 0 }
+        set { focusBlur = newValue <= 0 ? nil : min(newValue, 100) }
+    }
+    var focusDepthValue: Double {
+        get { focusDepth ?? 65 }
+        set { focusDepth = min(max(newValue, 0), 100) }
+    }
+    var focusRangeValue: Double {
+        get { focusRange ?? 30 }
+        set { focusRange = newValue == 30 ? nil : min(max(newValue, 0), 100) }
+    }
 
     /// The grade without grain: what the viewfinder and the LOOK strip's thumbnails show.
     /// Grain is for the photo; live, it only crawls over the picture and hides focus and
@@ -685,9 +705,9 @@ struct EditRecipe: Codable, Equatable {
         masks?.contains(where: \.isActive) ?? false
     }
 
-    /// True if any mask exists on this recipe (needs semantic/guide mask assets when rendered).
+    /// True if any mask or Focus Blur exists on this recipe (needs semantic/depth assets when rendered).
     var usesMaskAssets: Bool {
-        !(masks?.isEmpty ?? true)
+        !(masks?.isEmpty ?? true) || focusBlurValue > 0
     }
 
     /// Decodes a saved edit from any app version: fields it lacks take their defaults
@@ -790,6 +810,10 @@ struct EditRecipe: Codable, Equatable {
         r.quarterTurns = target.quarterTurns
         r.flipped = target.flipped
         r.masks = target.masks
+        r.focusBlur = target.focusBlur
+        r.focusDepth = target.focusDepth
+        r.focusRange = target.focusRange
+        r.focusPoint = target.focusPoint
         r.useRAW = target.useRAW
         r.rawInitialized = target.rawInitialized
         r.rawNoiseReduction = target.rawNoiseReduction
@@ -815,6 +839,10 @@ struct EditRecipe: Codable, Equatable {
         r.quarterTurns = 0
         r.flipped = false
         r.masks = nil
+        r.focusBlur = nil
+        r.focusDepth = nil
+        r.focusRange = nil
+        r.focusPoint = nil
         r.useRAW = true
         r.rawInitialized = false
         // A film look's develop exposure depends on each new shot's RAW type: settled per shot.
@@ -847,8 +875,12 @@ struct EditRecipe: Codable, Equatable {
         appleToneMix = keep.appleToneMix
         // Black Point is part of the RAW develop too: it stays as the look changes.
         rawBlackPoint = keep.rawBlackPoint
-        // Local masks belong to the photo's scene/lighting, so trying another look keeps them.
+        // Local masks and Focus Blur belong to the photo's scene/depth, so trying another look keeps them.
         masks = keep.masks
+        focusBlur = keep.focusBlur
+        focusDepth = keep.focusDepth
+        focusRange = keep.focusRange
+        focusPoint = keep.focusPoint
         // Local Tone has no slider any more (like Subject): a look change or a reset clears it.
     }
 }
@@ -989,6 +1021,10 @@ struct Adjustment: Identifiable {
         .init(id: "glow", name: "Glow", range: 0...100, keyPath: \.glowValue),
         .init(id: "glowWarmth", name: "Glow Warmth", range: -100...100, keyPath: \.glowWarmthValue),
         .init(id: "glowSaturation", name: "Glow Saturation", range: -100...100, keyPath: \.glowSaturationValue),
+        .init(id: "focusBlur", name: "Focus Blur", range: 0...100, keyPath: \.focusBlurValue, format: LensBlur.apertureLabel),
+        .init(id: "focusDepth", name: "Focal Plane", range: 0...100, keyPath: \.focusDepthValue,
+              format: { v in v < 20 ? "Far \(Int(v.rounded()))" : v > 80 ? "Near \(Int(v.rounded()))" : "\(Int(v.rounded()))" }),
+        .init(id: "focusRange", name: "Focus Range", range: 0...100, keyPath: \.focusRangeValue),
         .init(id: "fade", name: "Fade", range: 0...100, keyPath: \.fade),
         .init(id: "grain", name: "Grain", range: 0...200, keyPath: \.grain, format: Adjustment.grainScale),
         .init(id: "grainSize", name: "Grain Size", range: 25...300, keyPath: \.grainSizeValue,
@@ -1012,6 +1048,10 @@ struct Adjustment: Identifiable {
         .init(id: "glow", name: "Glow", range: 0...100, keyPath: \.glowValue),
         .init(id: "glowWarmth", name: "Glow Warmth", range: -100...100, keyPath: \.glowWarmthValue),
         .init(id: "glowSaturation", name: "Glow Saturation", range: -100...100, keyPath: \.glowSaturationValue),
+        .init(id: "focusBlur", name: "Focus Blur", range: 0...100, keyPath: \.focusBlurValue, format: LensBlur.apertureLabel),
+        .init(id: "focusDepth", name: "Focal Plane", range: 0...100, keyPath: \.focusDepthValue,
+              format: { v in v < 20 ? "Far \(Int(v.rounded()))" : v > 80 ? "Near \(Int(v.rounded()))" : "\(Int(v.rounded()))" }),
+        .init(id: "focusRange", name: "Focus Range", range: 0...100, keyPath: \.focusRangeValue),
         .init(id: "fade", name: "Fade", range: 0...100, keyPath: \.fade),
         .init(id: "vignette", name: "Vignette", range: -100...100, keyPath: \.vignette),
     ]

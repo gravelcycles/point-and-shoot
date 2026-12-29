@@ -449,13 +449,15 @@ struct MaskPanel: View {
                 }
                 .padding(.horizontal, 20)
             case .detail:
-                VStack(spacing: 8) {
+                VStack(spacing: 4) {
                     maskSlider(id: "maskContrast", name: "Contrast", range: -100...100,
                                format: Adjustment.contrastScale, index: idx, keyPath: \.contrast)
                     maskSlider(id: "maskStructure", name: "Structure", range: -100...100,
                                index: idx, keyPath: \.structure)
                     maskSlider(id: "maskDehaze", name: "Dehaze", range: -100...100,
                                index: idx, keyPath: \.dehaze)
+                    maskSlider(id: "maskBlur", name: "Blur", range: 0...100,
+                               format: LensBlur.apertureLabel, index: idx, keyPath: \.blurValue)
                 }
                 .padding(.horizontal, 20)
             }
@@ -492,6 +494,7 @@ struct MaskPanel: View {
             masks[idx].adjustments.contrast = 0
             masks[idx].adjustments.structure = 0
             masks[idx].adjustments.dehaze = 0
+            masks[idx].adjustments.blur = nil
         }
         selectionTick += 1
     }
@@ -505,7 +508,7 @@ struct MaskPanel: View {
         case .color:
             a.warmth != 0 || a.tint != 0 || a.saturation != 0
         case .detail:
-            a.contrast != 0 || a.structure != 0 || a.dehaze != 0
+            a.contrast != 0 || a.structure != 0 || a.dehaze != 0 || a.blurValue > 0
         }
     }
 

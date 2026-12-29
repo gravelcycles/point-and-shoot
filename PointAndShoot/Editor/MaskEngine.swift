@@ -2290,6 +2290,11 @@ enum MaskEngine {
                                           base: base, recipe: recipe, applyCrop: applyCrop,
                                           edgePreserve: edgePreserve)
 
+            let hasToneOrColor = (!isFilm && (a.exposure != 0 || a.warmth != 0 || a.tint != 0
+                                              || a.highlights != 0 || a.shadows != 0 || a.blackPointValue != 0))
+                || a.hasAnyCurve || a.contrast != 0 || a.saturation != 0 || a.dehaze != 0 || a.structure != 0
+
+            if hasToneOrColor {
             var adjusted = out
             if !isFilm {
                 if a.exposure != 0 {
@@ -2373,6 +2378,11 @@ enum MaskEngine {
             out = adjusted.applyingFilter("CIBlendWithMask", parameters: [
                 kCIInputBackgroundImageKey: out, kCIInputMaskImageKey: effectiveMask,
             ]).cropped(to: e)
+            }
+
+            if a.blurValue > 0 {
+                out = LensBlur.apply(out, blurMap: framed, amount: a.blurValue / 100, unit: unit)
+            }
         }
         return out
     }

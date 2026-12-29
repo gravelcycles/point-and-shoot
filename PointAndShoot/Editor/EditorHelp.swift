@@ -109,6 +109,11 @@ enum EditorHelp {
         "glow": Entry(text: "Soft optical diffusion (Snapseed Glamour Glow / Pro-Mist filter): adds a dreamy highlight halo and velvety micro-contrast without washing out blacks."),
         "glowWarmth": Entry(text: "Shifts the optical glow tint from cool moonlight (−) to warm golden hour (+)."),
         "glowSaturation": Entry(text: "Boosts (+) or mutes (−) the color saturation inside the glow halo."),
+        "focusHeader": Entry(text: "Tap or drag anywhere on the photo to rack focus onto that depth plane. Tap Auto Focus to lock onto the main subject automatically, or Map to preview the sharp focal plane in amber."),
+        "focusBlur": Entry(text: "Adds optical shallow depth of field (f/16 to f/1.4) using the photo's depth map, keeping the focal plane crisp and blurring foreground and background cleanly without halos."),
+        "focusDepth": Entry(text: "Shifts the sharp focal plane smoothly from far background (0) to closest foreground (100). Tapping the photo sets this automatically."),
+        "focusRange": Entry(text: "Sets how wide the sharp zone is around the focal plane: lower values give a razor-thin macro slice, higher values keep more of the scene crisp."),
+        "maskBlur": Entry(text: "Adds optical lens blur (f/16 to f/1.4) strictly inside this mask without edge halos — ideal on a background, depth, radial, or brushed mask."),
         "structure": Entry(text: "Mid-size local contrast: + brings out texture (stone, fabric, skin), − softens it for a gentler look."),
         "sharpen": Entry(text: "Sharpens fine edges, on brightness only so no colour fringes. A little goes a long way; film looks rarely need it."),
         "dehaze": Entry(text: "+ cuts through haze: broad local contrast, deeper blacks and a little more colour, so distant things come forward. − adds a pale blue-grey haze."),
@@ -127,8 +132,8 @@ enum EditorHelp {
         "maskTypes": Entry(
             text: "Use Select to tap or box any wall, road, or object, or pick Sky, People, Foreground, Background, Depth (slice near vs. far), Radial, Linear, or Brush."),
         "maskLighting": Entry(
-            text: "Adjust Light (Exposure, Highlights, Shadows, Black Point), a full RGB/channel Tone Curve, Color, or Detail strictly inside the active mask. Dragging a slider hides the red overlay automatically.",
-            film: "Light, Black Point and Warmth act on linear RAW scene light before the film prints it, so darkening bright skies recovers real detail and deepening Black Point creates rich film blacks inside just that mask."),
+            text: "Adjust Light (Exposure, Highlights, Shadows, Black Point), a full RGB/channel Tone Curve, Color, or Detail (Contrast, Structure, Dehaze, Blur) strictly inside the active mask. Dragging a slider hides the red overlay automatically.",
+            film: "Light, Black Point and Warmth act on linear RAW scene light before the film prints it, so darkening bright skies recovers real detail and deepening Black Point creates rich film blacks inside just that mask. Detail includes halo-free optical Blur."),
         "maskRefine": Entry(
             text: "Add or Subtract with Tap (click/swipe surfaces + All Similar), Box (rough square that tightens or grows to fit), Lasso (freehand arch/shape snap), or Edge Aware Brush. Depth masks also tune Near, Far, and Falloff."),
         "maskEngines": Entry(
@@ -194,6 +199,8 @@ enum EditorHelp {
             return isFilm
                 ? "Grain sets the strength and Grain Size the size; bigger grain also reads stronger. Tap + More for Pixel Size Grain, or Film → Silver for Grain Colour."
                 : "Grain sets the strength, Grain Size the size."
+        case "focus":
+            return "Tap or drag on the photo to lock focus onto any object, then dial Focus Blur toward f/1.4 for creamy bokeh. Use Focus Range to widen or tighten what stays sharp, and toggle Map to inspect the focal plane."
         case "halation":
             return "Strength sets how bright the glow is around lights. Shape its spread and colour in Film → Halation (+ More)."
         case "detail":

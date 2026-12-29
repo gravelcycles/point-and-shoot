@@ -253,6 +253,19 @@ final class ColorLUTTests: XCTestCase {
             return sum / Double(side - 64)
         }
         XCTAssertLessThan(edgeJump(100), edgeJump(0) * 0.65, "Grain Blur softens underlying sharp edges")
+
+        // 5. Color photos get subtle dye chroma scatter; monochrome stays strictly pure grey.
+        func chromaStd(monochrome: Bool) -> Double {
+            let out = EditPipeline.addSnapseedGrain(grey, grain: 75, sizeSlider: 200, texture: 0, blur: 0,
+                                                    monochrome: monochrome, unit: unit)
+            var buf = [Float](repeating: 0, count: side * side * 4)
+            EditPipeline.context.render(out, toBitmap: &buf, rowBytes: side * 16, bounds: rect, format: .RGBAf, colorSpace: sRGB)
+            let diffs = (0..<(side * side)).map { Double(buf[$0 * 4] - buf[$0 * 4 + 1]) }
+            let mean = diffs.reduce(0, +) / Double(diffs.count)
+            return (diffs.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Double(diffs.count)).squareRoot()
+        }
+        XCTAssertLessThan(chromaStd(monochrome: true), 1e-4, "Monochrome Snapseed grain must have zero color speckle")
+        XCTAssertGreaterThan(chromaStd(monochrome: false), 0.004, "Color Snapseed grain includes subtle organic dye chroma")
     }
 
     /// Snapseed RAW Base is OFF by default (so all Snapseed styles start from clean Apple/iPhone

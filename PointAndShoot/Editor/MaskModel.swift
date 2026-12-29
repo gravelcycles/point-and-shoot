@@ -356,6 +356,8 @@ struct MaskAdjustments: Codable, Equatable, Hashable {
     var structure: Double = 0
     /// -100…100
     var dehaze: Double = 0
+    /// Optical lens blur (0…100; 0/nil = sharp) applied inside this mask.
+    var blur: Double? = nil
 
     // Per-mask Lightroom-style Tone Curve (parametric + RGB / R / G / B point curves).
     // Optional so untouched masks stay compact and existing saved recipes decode seamlessly.
@@ -371,6 +373,10 @@ struct MaskAdjustments: Codable, Equatable, Hashable {
     var blackPointValue: Double {
         get { blackPoint ?? 0 }
         set { blackPoint = newValue == 0 ? nil : newValue }
+    }
+    var blurValue: Double {
+        get { blur ?? 0 }
+        set { blur = newValue <= 0 ? nil : min(newValue, 100) }
     }
     var curveHighlightsValue: Double {
         get { curveHighlights ?? 0 }
@@ -443,7 +449,7 @@ struct MaskAdjustments: Codable, Equatable, Hashable {
     var isIdentity: Bool {
         exposure == 0 && highlights == 0 && shadows == 0 && blackPointValue == 0 && contrast == 0
             && warmth == 0 && tint == 0 && saturation == 0 && structure == 0 && dehaze == 0
-            && !hasAnyCurve
+            && blurValue == 0 && !hasAnyCurve
     }
 
     /// Adjustments that act on linear scene light before the film stock renders.
@@ -453,7 +459,7 @@ struct MaskAdjustments: Codable, Equatable, Hashable {
 
     /// Adjustments applied after the film stock (or all adjustments on Original).
     var hasPostFilmChanges: Bool {
-        contrast != 0 || saturation != 0 || structure != 0 || dehaze != 0 || hasAnyCurve
+        contrast != 0 || saturation != 0 || structure != 0 || dehaze != 0 || blurValue > 0 || hasAnyCurve
     }
 
     /// True if this mask darkens bright areas, so film RAWs keep highlight recovery headroom.

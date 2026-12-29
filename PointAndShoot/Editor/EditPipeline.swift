@@ -25,15 +25,49 @@ struct RAWDefaults {
 enum EditPipeline {
     static let device: MTLDevice = MTLCreateSystemDefaultDevice()!
     static let queue: MTLCommandQueue = device.makeCommandQueue()!
-    /// Keeps `cacheIntermediates: true` (default) so `CIRAWFilter`'s DNG demosaic stays cached
-    /// across slider moves (~16 ms vs ~145 ms per frame). Heavy `CIEdgePreserveUpsampleFilter`
-    /// pyramids run on `MaskEngine.assetContext` (`cacheIntermediates: false`), and caches are
-    /// explicitly purged on zoom-out, memory warnings, and editor close.
+    /// Disables Core Image's internal intermediate cache so rapid slider scrubbing (Grain,
+    /// Blur, Curves, Masks) while zoomed in at 12–48 MP never accumulates multi-gigabyte
+    /// `.RGBAh` intermediates (caused 3.19 GB Jetsam OOM kills). Instead, `EditSession`
+    /// explicitly bakes the `CIRAWFilter` output once per `RAWDevelopKey` into a single
+    /// bounded `.rgba16Float` GPU texture (`bakeLinearTexture`), keeping sliders at 60 fps
+    /// with flat, predictable memory.
     static let context = CIContext(mtlCommandQueue: queue, options: [
         .workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!,
+        .cacheIntermediates: false,
         .name: "editor",
     ])
     static let displayColorSpace = CGColorSpace(name: CGColorSpace.displayP3)!
+    private static let linearColorSpace = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
+
+    /// Bakes a `CIImage` (typically a `CIRAWFilter` develop) once into a single GPU-private
+    /// `.rgba16Float` `MTLTexture` in extended linear sRGB (~34 MB at 2400×1800, ~96 MB at
+    /// 4096×3072). Preserves HDR headroom and Display P3 wide gamut without relying on
+    /// unbounded `CIContext` intermediate caching.
+    static func bakeLinearTexture(_ image: CIImage) -> CIImage? {
+        let bounds = image.extent.integral
+        let w = Int(bounds.width), h = Int(bounds.height)
+        guard w >= 1, h >= 1, w <= 8192, h <= 8192, !bounds.isInfinite else { return nil }
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba16Float,
+            width: w,
+            height: h,
+            mipmapped: false
+        )
+        desc.usage = [.shaderRead, .shaderWrite]
+        desc.storageMode = .private
+        guard let texture = device.makeTexture(descriptor: desc),
+              let cmdBuf = queue.makeCommandBuffer() else { return nil }
+        context.render(image, to: texture, commandBuffer: cmdBuf,
+                       bounds: bounds, colorSpace: linearColorSpace)
+        cmdBuf.commit()
+        guard var baked = CIImage(mtlTexture: texture, options: [.colorSpace: linearColorSpace]) else {
+            return nil
+        }
+        if bounds.origin != .zero {
+            baked = baked.transformed(by: CGAffineTransform(translationX: bounds.minX, y: bounds.minY))
+        }
+        return baked
+    }
 
     // MARK: RAW
 
@@ -357,6 +391,7 @@ enum EditPipeline {
                       overlayMask: EditMask? = nil, liveMaskStroke: MaskStroke? = nil,
                       liveMaskRegion: MaskRegionTap? = nil,
                       overlayOpacity: Double = 0.48,
+                      showFocusMap: Bool = false,
                       mixerIsolate: ColorMixer.IsolateTarget? = nil,
                       skipMixer: Bool = false) -> CIImage {
         if r.blendsFilmStrength, let film = r.film, (!developedFromRAW || filmNeutral != nil) {
@@ -407,6 +442,12 @@ enum EditPipeline {
                                                   opacity: overlayOpacity,
                                                   guide: guide)
             }
+            if showFocusMap && !animateGrain {
+                let assets = maskAssets ?? MaskEngine.quickAssets(from: base, cacheID: maskCacheID)
+                let map = LensBlur.blurMap(recipe: r, assets: assets, base: base.extent,
+                                           framedExtent: bounds, applyCrop: applyCrop).map
+                blended = LensBlur.applyFocusOverlay(blended, blurMap: map)
+            }
             return clipToBounds(blended, bounds)
         }
         if let appleToneOff, developedFromRAW, r.blendsAppleTone {
@@ -438,6 +479,12 @@ enum EditPipeline {
                                                   liveStroke: liveMaskStroke, liveRegion: liveMaskRegion,
                                                   opacity: overlayOpacity,
                                                   guide: guide)
+            }
+            if showFocusMap && !animateGrain {
+                let assets = maskAssets ?? MaskEngine.quickAssets(from: base, cacheID: maskCacheID)
+                let map = LensBlur.blurMap(recipe: r, assets: assets, base: base.extent,
+                                           framedExtent: blended.extent, applyCrop: applyCrop).map
+                blended = LensBlur.applyFocusOverlay(blended, blurMap: map)
             }
             return clipToBounds(blended, blended.extent)
         }
@@ -486,9 +533,13 @@ enum EditPipeline {
         // Shadows/Highlights and the curve shape it the same way. Never in the live viewfinder.
         let lights = !animateGrain && r.usesPeopleMasks
         let framedPeople = lights ? people.map { PeopleMask.framed($0, base: base.extent, recipe: r, applyCrop: applyCrop) } : nil
-        // Local adjustment masks: resolve once if any mask is active or showing an overlay.
-        let needsMasks = !animateGrain && (r.hasActiveMasks || overlayMask != nil)
+        // Local adjustment masks & Focus Blur: resolve once if active or showing an overlay.
+        let needsMasks = !animateGrain && (r.hasActiveMasks || overlayMask != nil || r.focusBlurValue > 0 || showFocusMap)
         let effectiveMaskAssets = needsMasks ? (maskAssets ?? MaskEngine.quickAssets(from: base, cacheID: maskCacheID)) : nil
+        let focusBlurMap: CIImage? = (!animateGrain && (r.focusBlurValue > 0 || showFocusMap))
+            ? LensBlur.blurMap(recipe: r, assets: effectiveMaskAssets, base: base.extent,
+                               framedExtent: bounds, applyCrop: applyCrop).map
+            : nil
         // A ProRAW's own sky matte (in the people masks) beats our colour-based one for Foreground.
         let ownSky = framedPeople?.sky != nil
         if lights && r.film == nil {
@@ -538,6 +589,11 @@ enum EditPipeline {
                 image = MaskEngine.applyPreFilm(image, masks: r.maskList, assets: assets, cacheID: maskCacheID,
                                                 base: base.extent, recipe: r, applyCrop: applyCrop,
                                                 guide: framed)
+            }
+            // Optical Focus Blur on film looks runs in linear scene light before film printing
+            // so specular highlights bloom naturally and film grain stays crisp over bokeh.
+            if let focusBlurMap, r.focusBlurValue > 0 {
+                image = LensBlur.apply(image, blurMap: focusBlurMap, amount: r.focusBlurValue / 100, unit: unit)
             }
             image = FilmPipeline.apply(image, settings: fs, unit: unit)
             // Whites, blacks and fade still apply on top, as a curve.
@@ -636,6 +692,12 @@ enum EditPipeline {
             image = ColorLUTPipeline.apply(image, recipe: lut)
         }
 
+        // Optical Focus Blur on Original & 3D LUT looks runs in linear light right before
+        // Structure / Sharpen / Glow / Vignette / Grain so grain stays crisp over bokeh.
+        if r.film == nil, let focusBlurMap, r.focusBlurValue > 0 {
+            image = LensBlur.apply(image, blurMap: focusBlurMap, amount: r.focusBlurValue / 100, unit: unit)
+        }
+
         if r.structure != 0 {
             image = image.applyingFilter("CIUnsharpMask", parameters: [
                 kCIInputRadiusKey: 22 * unit,
@@ -668,9 +730,11 @@ enum EditPipeline {
         }
 
         if (r.grain > 0 || r.grainBlurValue > 0) && r.film == nil {
-            if r.lut != nil {
+            if let lut = r.lut {
+                let isMonoLUT = r.mono || lut.id.hasPrefix("snap_noir_") || lut.id.hasPrefix("snap_bw_")
                 image = addSnapseedGrain(image, grain: r.grain, sizeSlider: r.grainSizeValue,
                                          texture: r.grainTextureValue / 100, blur: r.grainBlurValue,
+                                         monochrome: isMonoLUT,
                                          unit: unit, animate: animateGrain)
             } else {
                 image = addPlainGrain(image, grain: r.grain, size: r.grainSizeValue / 100,
@@ -684,6 +748,10 @@ enum EditPipeline {
                                             base: base.extent, recipe: r, applyCrop: applyCrop,
                                             liveStroke: liveMaskStroke, liveRegion: liveMaskRegion,
                                             opacity: overlayOpacity, guide: framed)
+        }
+
+        if showFocusMap, let focusBlurMap, !animateGrain {
+            image = LensBlur.applyFocusOverlay(image, blurMap: focusBlurMap)
         }
 
         return clipToBounds(image, bounds)
@@ -947,10 +1015,13 @@ enum EditPipeline {
 
     /// Snapseed-calibrated 4-axis film grain (`SnapseedGrain` + `SnapseedGrainProcessor`)
     /// for Model-2 `ColorLUT` looks: pre-grain optical MTF blur (`Grain Blur`) followed by a
-    /// single-pass Metal 2D Simplex grain shader (band-pass cellular grain with zero DC
-    /// blotches, 2-octave fBm `Grain Texture` clumping, and Snapseed's wide midtone envelope).
+    /// single-pass Metal dual-rotated organic value-noise grain shader (crisp pixel crystals
+    /// at Size 0, organic film clumps at Size 25…100, zero Perlin/Simplex worms, 2-octave
+    /// `Grain Texture` clumping, ~18% color dye chroma scatter on color photos, and Snapseed's
+    /// wide midtone envelope).
     static func addSnapseedGrain(_ image: CIImage, grain: Double, sizeSlider: Double,
-                                 texture: Double = 0, blur: Double = 0, unit: CGFloat,
+                                 texture: Double = 0, blur: Double = 0,
+                                 monochrome: Bool = false, unit: CGFloat,
                                  animate: Bool = false) -> CIImage {
         let bounds = image.extent
         let sNorm = SnapseedGrain.sizeNorm(grainSizeSlider: sizeSlider)
@@ -962,7 +1033,8 @@ enum EditPipeline {
         guard grain > 0 else { return baseImage }
         let cell = SnapseedGrain.cellPixels(sizeNorm: sNorm, unit: Double(unit))
         let amp = SnapseedGrain.targetStd(grain: grain, sizeNorm: sNorm, texture: texture)
+        let chroma = monochrome ? 0.0 : SnapseedGrain.chromaRatio(sizeNorm: sNorm)
         return SnapseedGrainProcessor.apply(to: baseImage, cellSize: cell, amplitude: amp,
-                                            texture: texture, animate: animate)
+                                            texture: texture, chroma: chroma, animate: animate)
     }
 }
