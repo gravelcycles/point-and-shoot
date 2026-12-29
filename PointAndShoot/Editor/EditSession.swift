@@ -68,6 +68,7 @@ final class EditSession {
     @ObservationIgnored private var histogramTask: Task<Void, Never>?
     @ObservationIgnored private var thumbnailTask: Task<Void, Never>?
     @ObservationIgnored private var framedMaskObserver: NSObjectProtocol?
+    @ObservationIgnored private var memoryWarningObserver: NSObjectProtocol?
     @ObservationIgnored private var histogramGeneration = 0
     nonisolated private static let histogramContext = CIContext(mtlDevice: EditPipeline.device, options: [
         .workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!,
@@ -153,6 +154,9 @@ final class EditSession {
     /// Caches the constructed CIImage graph so unrelated SwiftUI body updates (tab switches,
     /// menu opens, histogram updates) don't re-configure CIRAWFilter or rebuild the graph.
     @ObservationIgnored private var previewGraphCache: (key: PreviewCacheKey, image: CIImage)?
+    /// Caches the developed `CIRAWFilter` output across look switches and post-RAW slider drags
+    /// whose RAW develop parameters didn't change (avoids re-running 70–200 ms Apple LTM).
+    @ObservationIgnored private var cachedRAWDevelop: (key: EditPipeline.RAWDevelopKey, image: CIImage, appleToneOff: CIImage?, filmNeutral: CIImage?)?
 
     @ObservationIgnored private let customInitialRecipe: EditRecipe?
     @ObservationIgnored private let onCommit: ((EditRecipe) -> Bool)?
@@ -251,8 +255,10 @@ final class EditSession {
         Diag.log(.editor, "editor open \(shot.id.uuidString.prefix(8)) (\(shot.kind.rawValue)\(hasRAW ? "" : ", no RAW"), \(Int(Date().timeIntervalSince(loadStart) * 1000)) ms): "
                  + recipe.developSummary + (recipe != loaded ? " (settled from: \(loaded.developSummary))" : ""))
         previewGraphCache = nil
+        cachedRAWDevelop = nil
         isLoading = false
         installFramedMaskObserver()
+        installMemoryWarningObserver()
         if wantsHistogram { scheduleHistogram(immediate: true) }
         thumbnailTask?.cancel()
         thumbnailTask = Task { await renderLookThumbnails() }
@@ -269,6 +275,24 @@ final class EditSession {
                 guard let self, !self.isLoading else { return }
                 self.previewGraphCache = nil
                 self.overlayRevision &+= 1
+            }
+        }
+    }
+
+    private func installMemoryWarningObserver() {
+        guard memoryWarningObserver == nil else { return }
+        memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.cachedRAWDevelop = nil
+                self.previewGraphCache = nil
+                if !self.zoomedIn {
+                    self.detailRAW = nil
+                    self.detailBase = nil
+                    self.detailReady = false
+                }
             }
         }
     }
@@ -368,6 +392,7 @@ final class EditSession {
         guard let source = sourcePreview() else { return nil }
         let out = EditPipeline.apply(Self.cropBase(recipe), to: source.image, developedFromRAW: developsFromRAW, applyCrop: false,
                                      appleTone: appleToneMap, people: peopleMasks, appleToneOff: source.appleToneOff,
+                                     filmNeutral: source.filmNeutral,
                                      maskAssets: maskAssets, maskCacheID: shot.id.uuidString)
         previewGraphCache = (key, out)
         return out
@@ -435,6 +460,7 @@ final class EditSession {
         let overlayMask = includeOverlay ? maskOverlayID.flatMap { id in recipe.maskList.first { $0.id == id } } : nil
         let out = EditPipeline.apply(recipe, to: source.image, developedFromRAW: developsFromRAW, appleTone: appleToneMap,
                                      people: peopleMasks, appleToneOff: source.appleToneOff,
+                                     filmNeutral: source.filmNeutral,
                                      maskAssets: maskAssets, maskCacheID: shot.id.uuidString,
                                      overlayMask: overlayMask, liveMaskStroke: includeOverlay ? liveMaskStroke : nil,
                                      liveMaskRegion: includeOverlay ? liveMaskRegion : nil,
@@ -460,6 +486,7 @@ final class EditSession {
         pre.mono = false
         return EditPipeline.apply(pre, to: source.image, developedFromRAW: developsFromRAW, appleTone: appleToneMap,
                                   people: peopleMasks, appleToneOff: source.appleToneOff,
+                                  filmNeutral: source.filmNeutral,
                                   maskAssets: maskAssets, maskCacheID: shot.id.uuidString,
                                   skipMixer: true)
     }
@@ -498,14 +525,31 @@ final class EditSession {
         return buffer.sample(at: framed)
     }
 
-    /// The image the grade applies to, and (while Apple Tone's Amount blends) the RAW
-    /// developed with Apple Tone off.
-    private func sourcePreview() -> (image: CIImage, appleToneOff: CIImage?)? {
+    /// The image the grade applies to, plus secondary RAW develops when blending Apple Tone
+    /// Amount (`appleToneOff`) or a film look's Style Strength (`filmNeutral`).
+    private func sourcePreview() -> (image: CIImage, appleToneOff: CIImage?, filmNeutral: CIImage?)? {
         if developsFromRAW, let raw = (useDetail ? detailRAW : nil) ?? previewRAW {
+            let detail = useDetail && detailRAW != nil
+            let key = EditPipeline.RAWDevelopKey(recipe: recipe, defaults: rawDefaults, detail: detail)
+            if let cached = cachedRAWDevelop, cached.key == key {
+                return (cached.image, cached.appleToneOff, cached.filmNeutral)
+            }
             let developed = EditPipeline.develop(raw, recipe: recipe, defaults: rawDefaults)
-            return developed.image.map { ($0, developed.appleToneOff) }
+            guard var image = developed.image else { return nil }
+            var off = developed.appleToneOff
+            var neutral = developed.filmNeutral
+            // Cache the screen-size develop output as a GPU intermediate (~34 MB at 2400×1800)
+            // so switching Snapseed looks or dragging post-RAW sliders skips Apple's 70–200 ms
+            // CIRAWFilter Local Tone Mapping pass. Keep detail (4096 px) uncached to save RAM.
+            if !detail {
+                image = image.insertingIntermediate(cache: true)
+                off = off?.insertingIntermediate(cache: true)
+                neutral = neutral?.insertingIntermediate(cache: true)
+            }
+            cachedRAWDevelop = (key, image, off, neutral)
+            return (image, off, neutral)
         }
-        return ((useDetail ? detailBase : nil) ?? previewBase).map { ($0, nil) }
+        return ((useDetail ? detailBase : nil) ?? previewBase).map { ($0, nil, nil) }
     }
 
     /// Loads Apple Tone's gain map once (from the shot's folder, or measured from the RAW:
@@ -649,12 +693,16 @@ final class EditSession {
         }
     }
 
-    /// Releases loaded CoreML model weights and cancels background mask jobs when closing the
-    /// editor so returning to the Camera frees ~200 MB of RAM immediately.
+    /// Releases loaded CoreML model weights, RAW filters, and GPU caches when closing the
+    /// editor so returning to the Viewer/Camera frees RAM immediately.
     func releaseMLMemory() {
         if let observer = framedMaskObserver {
             NotificationCenter.default.removeObserver(observer)
             framedMaskObserver = nil
+        }
+        if let observer = memoryWarningObserver {
+            NotificationCenter.default.removeObserver(observer)
+            memoryWarningObserver = nil
         }
         thumbnailTask?.cancel()
         thumbnailTask = nil
@@ -667,6 +715,14 @@ final class EditSession {
         mixerSampleTask?.cancel()
         mixerSampleTask = nil
         mixerSampleCache = nil
+        cachedRAWDevelop = nil
+        previewGraphCache = nil
+        previewRAW = nil
+        detailRAW = nil
+        previewBase = nil
+        detailBase = nil
+        detailReady = false
+        lookThumbnails.removeAll()
         isPreparingSAM = false
         MLMaskRuntime.unloadAll(reason: "editor closed")
         MaskEngine.clearMaskImages()

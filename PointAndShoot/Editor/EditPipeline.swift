@@ -92,6 +92,59 @@ enum EditPipeline {
     }
     static let recoveryHeadroom = 3.0
 
+    /// Captures every parameter read by `configure(_:recipe:defaults:)` and `develop(_:recipe:defaults:)`.
+    /// When unchanged across look switches (e.g. browsing Snapseed LUTs) or post-RAW slider drags,
+    /// `EditSession` reuses the cached `CIRAWFilter` output without re-running Apple Local Tone Mapping.
+    struct RAWDevelopKey: Equatable {
+        enum Mode: Equatable {
+            case appleRender(localTone: Double, boost: Double, blendsAppleTone: Bool, offDevelopExposure: Double)
+            case film
+            case plain(localTone: Double, boost: Double)
+        }
+        let detail: Bool
+        let developExposure: Double
+        let shadowBias: Float
+        let warmth: Double
+        let tint: Double
+        let rawNoiseReduction: Double
+        let mode: Mode
+        /// Non-nil while a film look's Style Strength is below 100%: tracks the neutral
+        /// (`Original`) develop parameters so dragging Strength from 99 → 0 reuses both
+        /// cached RAW develops without re-running `CIRAWFilter`.
+        let neutralExposure: Double?
+        let neutralLocalTone: Double?
+        let neutralBoost: Double?
+
+        init(recipe r: EditRecipe, defaults d: RAWDefaults, detail: Bool) {
+            self.detail = detail
+            self.developExposure = EditPipeline.rawExposureSplit(r).develop
+            self.shadowBias = EditPipeline.shadowBias(defaults: d, recipe: r)
+            self.warmth = r.warmth
+            self.tint = r.tint
+            self.rawNoiseReduction = r.rawNoiseReduction
+            if r.printsAppleRender {
+                let offDev = r.blendsAppleTone ? EditPipeline.rawExposureSplit(r.withoutAppleTone).develop : 0
+                self.mode = .appleRender(localTone: r.rawLocalTone, boost: r.rawBoost,
+                                         blendsAppleTone: r.blendsAppleTone, offDevelopExposure: offDev)
+            } else if r.film != nil {
+                self.mode = .film
+            } else {
+                let ltm = r.lutSnapseedRawBase ? 0 : r.rawLocalTone
+                self.mode = .plain(localTone: ltm, boost: r.rawBoost)
+            }
+            if r.blendsFilmStrength {
+                let anchor = r.neutralFilmAnchor
+                self.neutralExposure = EditPipeline.rawExposureSplit(anchor).develop
+                self.neutralLocalTone = anchor.rawLocalTone
+                self.neutralBoost = anchor.rawBoost
+            } else {
+                self.neutralExposure = nil
+                self.neutralLocalTone = nil
+                self.neutralBoost = nil
+            }
+        }
+    }
+
     static func configure(_ raw: CIRAWFilter, recipe r: EditRecipe, defaults d: RAWDefaults) {
         // Under a film look, plus the film's develop exposure (`rawFilmExposure`); under the classic Apple
         // Tone, the viewfinder's correction for the scene instead.
@@ -274,29 +327,88 @@ enum EditPipeline {
     /// gives both: a CIRAWFilter's output image keeps the settings it was made with
     /// (checked on macOS: the first image renders the same after the filter is reconfigured).
     /// The filter is left configured for the recipe itself.
-    static func develop(_ raw: CIRAWFilter, recipe r: EditRecipe, defaults d: RAWDefaults) -> (image: CIImage?, appleToneOff: CIImage?) {
+    static func develop(_ raw: CIRAWFilter, recipe r: EditRecipe, defaults d: RAWDefaults)
+        -> (image: CIImage?, appleToneOff: CIImage?, filmNeutral: CIImage?) {
         var off: CIImage?
         if r.blendsAppleTone {
             configure(raw, recipe: r.withoutAppleTone, defaults: d)
             off = raw.outputImage
         }
+        var neutral: CIImage?
+        if r.blendsFilmStrength {
+            configure(raw, recipe: r.neutralFilmAnchor, defaults: d)
+            neutral = raw.outputImage
+        }
         configure(raw, recipe: r, defaults: d)
-        return (raw.outputImage, off)
+        return (raw.outputImage, off, neutral)
     }
 
     /// The finished photo. `appleToneOff` is the RAW developed with Apple Tone off (`develop`):
     /// with it, a film look's Apple Tone Amount under 100 blends the photo with Apple Tone off
     /// (0) and on (100), so the slider runs between the two (the owner: it "doesn't go b/w
-    /// before apple tone and after apple tone").
+    /// before apple tone and after apple tone"). `filmNeutral` is the RAW developed without
+    /// the film look (`neutralFilmAnchor`) so Style Strength 0…100% blends cleanly between the
+    /// real Original RAW develop (with Apple Local Tone Mapping & boost) and the full film look.
     static func apply(_ r: EditRecipe, to base: CIImage, developedFromRAW: Bool, applyCrop: Bool = true,
                       animateGrain: Bool = false, appleTone: CIImage? = nil,
                       people: PeopleMask.Images? = nil, appleToneOff: CIImage? = nil,
+                      filmNeutral: CIImage? = nil,
                       maskAssets: MaskEngine.Assets? = nil, maskCacheID: String = "",
                       overlayMask: EditMask? = nil, liveMaskStroke: MaskStroke? = nil,
                       liveMaskRegion: MaskRegionTap? = nil,
                       overlayOpacity: Double = 0.48,
                       mixerIsolate: ColorMixer.IsolateTarget? = nil,
                       skipMixer: Bool = false) -> CIImage {
+        if r.blendsFilmStrength, let film = r.film, (!developedFromRAW || filmNeutral != nil) {
+            let strength = min(max((film.strength ?? 100) / 100, 0), 1)
+            let neutralSource = (developedFromRAW ? filmNeutral : nil) ?? base
+            let neutralPhoto = apply(r.neutralFilmAnchor, to: neutralSource, developedFromRAW: developedFromRAW,
+                                     applyCrop: applyCrop, animateGrain: animateGrain, people: people,
+                                     maskAssets: maskAssets, maskCacheID: maskCacheID,
+                                     mixerIsolate: mixerIsolate, skipMixer: skipMixer)
+            let bounds = neutralPhoto.extent
+            var blended: CIImage
+            if strength <= 0.0001 {
+                blended = neutralPhoto
+            } else {
+                let fullPhoto = apply(r.fullFilmForStrengthBlend, to: base, developedFromRAW: developedFromRAW,
+                                      applyCrop: applyCrop, animateGrain: animateGrain, appleTone: appleTone,
+                                      people: people, appleToneOff: appleToneOff,
+                                      maskAssets: maskAssets, maskCacheID: maskCacheID,
+                                      mixerIsolate: mixerIsolate, skipMixer: skipMixer)
+                let nEnc = neutralPhoto.applyingFilter("CILinearToSRGBToneCurve")
+                let fEnc = fullPhoto.applyingFilter("CILinearToSRGBToneCurve")
+                blended = nEnc.applyingFilter("CIDissolveTransition", parameters: [
+                    kCIInputTargetImageKey: fEnc,
+                    kCIInputTimeKey: strength,
+                ])
+                .cropped(to: bounds)
+                .applyingFilter("CISRGBToneCurveToLinear")
+            }
+            // Keep Grain independent of Style Strength (like Snapseed): turning Style
+            // Strength down to 0% keeps the film look's grain active on the neutral photo.
+            if (r.grain > 0 || r.grainBlurValue > 0), let stock = FilmStock.resolved(for: r) {
+                let unit = max(bounds.width, bounds.height) / 1000
+                let targetStd = stock.grainDensity * FilmGrain.outputGain * (r.grain / 50)
+                let eqGrain = targetStd / plainGrainStd * 50
+                blended = addPlainGrain(blended, grain: eqGrain, size: r.grainSizeValue / 100,
+                                        texture: r.grainTextureValue / 100, blur: r.grainBlurValue / 100,
+                                        unit: unit, animate: animateGrain)
+            }
+            if let overlayMask, !animateGrain,
+               let assets = maskAssets ?? MaskEngine.quickAssets(from: base, cacheID: maskCacheID) {
+                var guide = orient(base, recipe: r)
+                if applyCrop && r.crop != CGRect(x: 0, y: 0, width: 1, height: 1) {
+                    guide = crop(guide, to: r.crop)
+                }
+                blended = MaskEngine.applyOverlay(blended, mask: overlayMask, assets: assets, cacheID: maskCacheID,
+                                                  base: base.extent, recipe: r, applyCrop: applyCrop,
+                                                  liveStroke: liveMaskStroke, liveRegion: liveMaskRegion,
+                                                  opacity: overlayOpacity,
+                                                  guide: guide)
+            }
+            return clipToBounds(blended, bounds)
+        }
         if let appleToneOff, developedFromRAW, r.blendsAppleTone {
             let offPhoto = apply(r.withoutAppleTone, to: appleToneOff, developedFromRAW: true, applyCrop: applyCrop,
                                  animateGrain: animateGrain, people: people,
@@ -327,7 +439,7 @@ enum EditPipeline {
                                                   opacity: overlayOpacity,
                                                   guide: guide)
             }
-            return blended
+            return clipToBounds(blended, blended.extent)
         }
         // Apple Tone: Apple's local tone mapping as a gain on the scene light, before the
         // geometry (the map is measured on the unrotated develop, so it follows rotation,
@@ -574,7 +686,23 @@ enum EditPipeline {
                                             opacity: overlayOpacity, guide: framed)
         }
 
-        return image.cropped(to: bounds)
+        return clipToBounds(image, bounds)
+    }
+
+    /// Clips `image` strictly to `bounds` with transparent `(0, 0, 0, 0)` pixels outside.
+    ///
+    /// Core Image's `cropped(to:)` only sets metadata/ROI: when an earlier step used
+    /// `settingAlphaOne(in:)` or an infinite generator (grain, glow, mask overlay) followed
+    /// by a `CIColorCube` or `CIToneCurve` with a lifted/tinted black point, Core Image can
+    /// fuse the color kernel across a larger canvas and bleed that shadow color into the
+    /// black letterbox area around the photo. `CISourceInCompositing` with an opaque rect
+    /// forces an explicit alpha-0 mask outside `bounds` while leaving extended-range and
+    /// Display P3 pixels inside `bounds` bit-for-bit untouched.
+    static func clipToBounds(_ image: CIImage, _ bounds: CGRect) -> CIImage {
+        let mask = CIImage(color: .white).cropped(to: bounds)
+        return image
+            .applyingFilter("CISourceInCompositing", parameters: [kCIInputBackgroundImageKey: mask])
+            .cropped(to: bounds)
     }
 
     /// The sky in the film's own rendering of `image` (a quarter-size render without grain

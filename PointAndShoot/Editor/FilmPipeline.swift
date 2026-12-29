@@ -262,7 +262,7 @@ enum FilmPipeline {
                                                      texture: s.grainTexture, blur: s.grainBlur,
                                                      unit: unit, animate: s.animateGrain)
             }
-            return blended.cropped(to: bounds)
+            return EditPipeline.clipToBounds(blended, bounds)
         }
         let stock = s.tuning ?? FilmStock.named(s.stockID)
         let bounds = image.extent
@@ -323,7 +323,7 @@ enum FilmPipeline {
         } else {
             x = x.applyingFilter("CISRGBToneCurveToLinear")
         }
-        return x.cropped(to: bounds)
+        return EditPipeline.clipToBounds(x, bounds)
     }
 
     // MARK: Halation

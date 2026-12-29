@@ -128,6 +128,68 @@ final class ColorLUTTests: XCTestCase {
         XCTAssertNil(r100.film?.strength, "100% stores as nil for back-compat")
     }
 
+    /// On RAW photos (`developedFromRAW: true` with `filmNeutral`), Style Strength on film
+    /// looks (Phromagraph, Punch, Noir, Golden 200) must blend cleanly between the real
+    /// Original RAW develop (`0%`) and the full film look (`100%`), clearing look-owned B&W
+    /// and vignette/structure at `0%` while keeping `RAWDevelopKey` stable across drags.
+    func testFilmStrengthBlendsToRealOriginalRAWAnchor() throws {
+        let rect = CGRect(x: 0, y: 0, width: 32, height: 32)
+        // Distinct scene-linear RAW base vs Apple-rendered Original neutral develop.
+        let filmBase = CIImage(color: CIColor(red: 0.22, green: 0.14, blue: 0.08, alpha: 1,
+                                              colorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!)!)
+            .cropped(to: rect)
+        let originalRAW = CIImage(color: CIColor(red: 0.72, green: 0.42, blue: 0.28, alpha: 1, colorSpace: sRGB)!)
+            .cropped(to: rect)
+
+        func sample(_ image: CIImage) -> [Float] {
+            var px = [Float](repeating: 0, count: 4)
+            EditPipeline.context.render(image, toBitmap: &px, rowBytes: 16,
+                                        bounds: CGRect(x: 16, y: 16, width: 1, height: 1),
+                                        format: .RGBAf, colorSpace: sRGB)
+            return px
+        }
+
+        let origPx = sample(EditPipeline.apply(EditRecipe(), to: originalRAW, developedFromRAW: true))
+
+        for lookID in ["phromagraph", "punch", "noir", "golden200"] {
+            let look = try XCTUnwrap(Look.named(lookID))
+            var baseRecipe = EditRecipe()
+            baseRecipe.rawInitialized = true
+            baseRecipe.rawLocalTone = 100
+            baseRecipe.rawBoost = 100
+            baseRecipe = baseRecipe.withLook(look)
+            baseRecipe.grain = 0
+
+            var r100 = baseRecipe; r100.lookStrengthValue = 100
+            var r50  = baseRecipe; r50.lookStrengthValue = 50
+            var r0   = baseRecipe; r0.lookStrengthValue = 0
+
+            let p100 = sample(EditPipeline.apply(r100, to: filmBase, developedFromRAW: true, filmNeutral: originalRAW))
+            let p50  = sample(EditPipeline.apply(r50,  to: filmBase, developedFromRAW: true, filmNeutral: originalRAW))
+            let p0   = sample(EditPipeline.apply(r0,   to: filmBase, developedFromRAW: true, filmNeutral: originalRAW))
+
+            // 0% must match Original RAW (including Noir restoring full color!)
+            for ch in 0..<3 {
+                XCTAssertEqual(p0[ch], origPx[ch], accuracy: 0.01, "\(lookID) strength=0 ch \(ch) should match Original RAW")
+                XCTAssertEqual(p50[ch], 0.5 * (p0[ch] + p100[ch]), accuracy: 0.015, "\(lookID) strength=50 ch \(ch) should be sRGB midpoint")
+            }
+            // Verify the look visibly changed from Original so the blend is non-trivial.
+            let diff = abs(p100[0] - p0[0]) + abs(p100[1] - p0[1]) + abs(p100[2] - p0[2])
+            XCTAssertGreaterThan(diff, 0.05, "\(lookID) 0% vs 100% must differ visibly")
+
+            // Dragging Strength across 90 -> 50 -> 0 keeps the exact same RAWDevelopKey (no CIRAWFilter re-run).
+            let d = RAWDefaults()
+            var r90 = baseRecipe; r90.lookStrengthValue = 90
+            let k100 = EditPipeline.RAWDevelopKey(recipe: r100, defaults: d, detail: false)
+            let k90  = EditPipeline.RAWDevelopKey(recipe: r90,  defaults: d, detail: false)
+            let k50  = EditPipeline.RAWDevelopKey(recipe: r50,  defaults: d, detail: false)
+            let k0   = EditPipeline.RAWDevelopKey(recipe: r0,   defaults: d, detail: false)
+            XCTAssertNotEqual(k100, k90, "\(lookID): leaving 100% requests neutral RAW develop")
+            XCTAssertEqual(k90, k50, "\(lookID): dragging strength keeps RAWDevelopKey cached")
+            XCTAssertEqual(k50, k0,  "\(lookID): reaching 0% keeps RAWDevelopKey cached")
+        }
+    }
+
     /// SnapseedGrain matches Snapseed 4.2.6's measured 4-axis grain laws: linear Grain
     /// amplitude, exact Size scaling, Texture clumping (higher lag-1 correlation), and
     /// Grain Blur pre-grain edge softening.

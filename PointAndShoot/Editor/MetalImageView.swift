@@ -109,6 +109,10 @@ struct MetalImageView: UIViewRepresentable {
         private var rasterKey: Int?
         private var rasterJob: DispatchWorkItem?
         private var rasterGeneration = 0
+        /// Set when a source upgrade/downgrade arrives during an active pinch/pan or settle
+        /// animation so the 12 MP `renderToTexture` waits until fingers lift instead of
+        /// blocking `draw(in:)` on `EditPipeline.context` (which crushed pinch to 10–11 fps).
+        private var pendingRasterAfterGesture = false
         private static let rasterQueue = DispatchQueue(label: "editor.raster", qos: .userInitiated)
         /// The editor's sources are at most 4096 px; anything bigger isn't worth a bitmap.
         private static let rasterMaxSide: CGFloat = 4600
@@ -279,6 +283,12 @@ struct MetalImageView: UIViewRepresentable {
             }
             activeGestures += 1
             if activeGestures == 1 {
+                // Keep a queued source-upgrade raster from firing mid-pinch and blocking Metal.
+                if raster != nil && rasterKey == contentKey, let job = rasterJob {
+                    job.cancel()
+                    rasterJob = nil
+                    pendingRasterAfterGesture = true
+                }
                 let f = onPinch; DispatchQueue.main.async { f(true) }
                 stats.begin()
             }
@@ -291,6 +301,7 @@ struct MetalImageView: UIViewRepresentable {
             DispatchQueue.main.async { f(false) }
             stats.end(zoom: zoom.scale)
             animate(to: ZoomMath.settled(zoom, maxScale: maxScale, fitted: fittedSize, view: viewSize))
+            flushPendingRasterIfIdle()
         }
 
         /// Frame timing for one pinch/pan gesture, logged when it ends (never per frame):
@@ -377,7 +388,23 @@ struct MetalImageView: UIViewRepresentable {
             let o = CGSize(width: animFrom.offset.width + (animTo.offset.width - animFrom.offset.width) * e,
                            height: animFrom.offset.height + (animTo.offset.height - animFrom.offset.height) * e)
             set(ZoomState(scale: s, offset: o))
-            if t >= 1 { stopAnimation(); set(animTo) }
+            if t >= 1 {
+                stopAnimation()
+                set(animTo)
+                flushPendingRasterIfIdle()
+            }
+        }
+
+        private func flushPendingRasterIfIdle() {
+            guard pendingRasterAfterGesture, activeGestures == 0, link == nil else { return }
+            pendingRasterAfterGesture = false
+            scheduleRaster()
+        }
+
+        /// Whether a background bitmap upgrade should wait until the current pinch/pan or
+        /// settle animation finishes (pure helper, unit-tested).
+        static func shouldDeferRaster(sourceUpgrade: Bool, activeGestures: Int, isAnimating: Bool) -> Bool {
+            sourceUpgrade && (activeGestures > 0 || isAnimating)
         }
 
         // MARK: Bitmap
@@ -393,12 +420,21 @@ struct MetalImageView: UIViewRepresentable {
             if rasterKey != contentKey {
                 raster = nil
                 rasterKey = nil
+                pendingRasterAfterGesture = false
             }
             // The crop tool's base image only changes with its key (it has no sharper source):
             // a re-render of the editor that hands over an equal image keeps the bitmap, and
             // never starts another full-photo render under a crop animation.
             if placement != nil, raster != nil, rasterKey == contentKey { return }
-            let sourceUpgrade = rasterKey == contentKey      // same edit, sharper source
+            let sourceUpgrade = rasterKey == contentKey      // same edit, sharper/fit source
+            if Self.shouldDeferRaster(sourceUpgrade: sourceUpgrade, activeGestures: activeGestures,
+                                      isAnimating: link != nil) {
+                rasterJob?.cancel()
+                rasterJob = nil
+                pendingRasterAfterGesture = true
+                return
+            }
+            pendingRasterAfterGesture = false
             rasterJob?.cancel()
             rasterGeneration += 1
             latestRaster.set(rasterGeneration)
@@ -438,7 +474,7 @@ struct MetalImageView: UIViewRepresentable {
             // a full-photo render per step (it lagged badly zoomed in, on device).
             // The crop tool's image doesn't change during a drag (the crop is a placement),
             // so its bitmap is wanted at once: its gestures and animations draw from it.
-            let soon = sourceUpgrade && (zoom.isZoomed || activeGestures > 0) || placement != nil
+            let soon = (sourceUpgrade && zoom.isZoomed) || placement != nil
             DispatchQueue.main.asyncAfter(deadline: .now() + (soon ? 0.02 : 0.3), execute: job)
         }
 
@@ -492,6 +528,38 @@ struct MetalImageView: UIViewRepresentable {
             return toNormalized.concatenating(toView).concatenating(toDrawable)
         }
 
+        /// Composites `image` over a pure-black canvas of `drawableSize`, using either the
+        /// crop tool's `placement` or the canvas's fit-and-zoom transform.
+        static func composed(_ image: CIImage?, drawableSize size: CGSize, viewSize: CGSize,
+                             zoom: ZoomState, placement: CropPlacement?) -> CIImage {
+            let bounds = CGRect(origin: .zero, size: size)
+            var output = CIImage(color: .black).cropped(to: bounds)
+            guard let image, image.extent.width > 0, image.extent.height > 0, !image.extent.isInfinite else {
+                return output
+            }
+            let px = viewSize.width > 0 ? size.width / viewSize.width : 1
+            let e = image.extent
+            let clipped = EditPipeline.clipToBounds(image, e)
+            if let p = placement {
+                output = clipped.transformed(by: Self.transform(placing: e, with: p, pointsToPixels: px,
+                                                                drawableHeight: size.height))
+                    .cropped(to: bounds).composited(over: output)
+            } else {
+                let fit = min(size.width / e.width, size.height / e.height)
+                let scale = fit * zoom.scale
+                // Centre the image, then move it by the pan (Core Image's y axis points up).
+                let tx = size.width / 2 + zoom.offset.width * px - e.width * scale / 2
+                let ty = size.height / 2 - zoom.offset.height * px - e.height * scale / 2
+                let placed = clipped
+                    .transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY))
+                    .transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+                    .transformed(by: CGAffineTransform(translationX: tx, y: ty))
+                // Cropping to the screen means Core Image only renders what's visible.
+                output = placed.cropped(to: bounds).composited(over: output)
+            }
+            return output
+        }
+
         // MARK: Drawing
 
         func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
@@ -509,30 +577,9 @@ struct MetalImageView: UIViewRepresentable {
             needsRedrawAfterFrame = false
             let size = view.drawableSize
             let bounds = CGRect(origin: .zero, size: size)
-            var output = CIImage(color: .black).cropped(to: bounds)
             let fromBitmap = raster != nil && rasterKey == contentKey
-            if let image = shownImage, image.extent.width > 0, image.extent.height > 0, !image.extent.isInfinite,
-               let p = placement?.placement {
-                let px = view.bounds.width > 0 ? size.width / view.bounds.width : 1
-                output = image.transformed(by: Self.transform(placing: image.extent, with: p, pointsToPixels: px,
-                                                              drawableHeight: size.height))
-                    .cropped(to: bounds).composited(over: output)
-            } else if let image = shownImage, image.extent.width > 0, image.extent.height > 0, !image.extent.isInfinite {
-                let e = image.extent
-                // Points → drawable pixels.
-                let px = view.bounds.width > 0 ? size.width / view.bounds.width : 1
-                let fit = min(size.width / e.width, size.height / e.height)
-                let scale = fit * zoom.scale
-                // Centre the image, then move it by the pan (Core Image's y axis points up).
-                let tx = size.width / 2 + zoom.offset.width * px - e.width * scale / 2
-                let ty = size.height / 2 - zoom.offset.height * px - e.height * scale / 2
-                let placed = image
-                    .transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY))
-                    .transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-                    .transformed(by: CGAffineTransform(translationX: tx, y: ty))
-                // Cropping to the screen means Core Image only renders what's visible.
-                output = placed.cropped(to: bounds).composited(over: output)
-            }
+            let output = Self.composed(shownImage, drawableSize: size, viewSize: view.bounds.size,
+                                       zoom: zoom, placement: placement?.placement)
             EditPipeline.context.render(output, to: drawable.texture, commandBuffer: commandBuffer,
                                         bounds: bounds, colorSpace: EditPipeline.displayColorSpace)
             let trackStats = activeGestures > 0

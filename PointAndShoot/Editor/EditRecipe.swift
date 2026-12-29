@@ -277,6 +277,41 @@ struct EditRecipe: Codable, Equatable {
         }
     }
 
+    /// True while a film look's Style Strength slider is below 100%, so `EditPipeline`
+    /// blends between the real no-film photo (`neutralFilmAnchor`) at 0% and the full film
+    /// look at 100%.
+    var blendsFilmStrength: Bool {
+        guard let film else { return false }
+        return (film.strength ?? 100) < 99.99
+    }
+
+    /// The `Strength = 0%` anchor grade for a film look: removes `film` (so RAWs develop
+    /// with Apple's real tone curve and local tone mapping, using the user's own exposure,
+    /// white balance, and edits), clears untouched look-owned B&W/vignette/structure, and
+    /// strips grain (applied after the blend so Grain stays independent of Style Strength).
+    var neutralFilmAnchor: EditRecipe {
+        var n = self
+        n.film = nil
+        n.grain = 0
+        n.grainBlur = nil
+        if let lookRecipe = look.flatMap({ Look.named($0)?.recipe }) {
+            if lookRecipe.mono { n.mono = false }
+            if lookRecipe.vignette != 0 && n.vignette == lookRecipe.vignette { n.vignette = 0 }
+            if lookRecipe.structure != 0 && n.structure == lookRecipe.structure { n.structure = 0 }
+        }
+        return n
+    }
+
+    /// The `Strength = 100%` film grade without grain (grain is applied after the blend so
+    /// Grain stays crisp and independent of Style Strength).
+    var fullFilmForStrengthBlend: EditRecipe {
+        var f = self
+        f.film?.strength = nil
+        f.grain = 0
+        f.grainBlur = nil
+        return f
+    }
+
     /// Optional Snapseed RAW Develop base toggle for `ColorLUTRecipe` looks.
     /// Off (`false`/`nil`) by default so styles preserve iPhone Camera / Apple RAW colors
     /// with Snapseed's RAW auto-interpretation normalized out.

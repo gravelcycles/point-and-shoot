@@ -11,6 +11,17 @@ enum ShotRenderer {
     static let thumbSide: CGFloat = 360
     static let detailSide: CGFloat = 4096
 
+    /// Dedicated non-caching GPU context for one-shot renders (saving previews, 4096 px viewer
+    /// zoom renders, and full-res exports). Keeps `cacheIntermediates: false` so 12–48 MP RAW
+    /// renders never bloat `EditPipeline.context`'s intermediate cache or stall the editor canvas.
+    static let renderContext = CIContext(
+        mtlCommandQueue: EditPipeline.device.makeCommandQueue() ?? EditPipeline.queue,
+        options: [
+            .workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!,
+            .cacheIntermediates: false,
+            .name: "shotRenderer",
+        ])
+
     /// The original, opened for rendering at most `maxSide` pixels on the long side
     /// (nil = full resolution).
     struct Source {
@@ -21,6 +32,8 @@ enum ShotRenderer {
         var defaults = RAWDefaults()
         /// The RAW developed with Apple Tone off, while its Amount blends (`EditPipeline.develop`).
         var appleToneOff: CIImage?
+        /// The RAW developed without the film look, while Style Strength blends (`EditPipeline.develop`).
+        var filmNeutral: CIImage?
     }
 
     /// Visible Files-app root (`Documents/` on device, or overridden by `ShotStore` for tests).
@@ -82,7 +95,7 @@ enum ShotRenderer {
             let developed = EditPipeline.develop(raw, recipe: recipe, defaults: defaults)
             if let image = developed.image, image.extent.width > 1 {
                 return Source(image: image, fromRAW: true, raw: raw, defaults: defaults,
-                              appleToneOff: developed.appleToneOff)
+                              appleToneOff: developed.appleToneOff, filmNeutral: developed.filmNeutral)
             }
         }
         // A processed original, or the camera's quick preview where the RAW can't be decoded.
@@ -119,6 +132,7 @@ enum ShotRenderer {
         let maskAssets = recipe.usesMaskAssets ? MaskEngine.assets(for: shot, in: dir, options: maskOptions) : nil
         return EditPipeline.apply(recipe, to: source.image, developedFromRAW: source.fromRAW, appleTone: appleTone,
                                   people: people, appleToneOff: source.appleToneOff,
+                                  filmNeutral: source.filmNeutral,
                                   maskAssets: maskAssets, maskCacheID: shot.id.uuidString)
     }
 
@@ -128,8 +142,8 @@ enum ShotRenderer {
                                  maxSide: CGFloat = detailSide) -> UIImage? {
         let settled = (recipe.rawInitialized || !shot.isRAW) ? recipe : prepare(recipe, shot: shot, in: dir)
         guard let image = render(shot, in: dir, recipe: settled, maxSide: maxSide),
-              let cg = EditPipeline.context.createCGImage(image, from: image.extent, format: .RGBA8,
-                                                          colorSpace: EditPipeline.displayColorSpace)
+              let cg = renderContext.createCGImage(image, from: image.extent, format: .RGBA8,
+                                                   colorSpace: EditPipeline.displayColorSpace)
         else { return nil }
         return UIImage(cgImage: cg)
     }
@@ -173,8 +187,8 @@ enum ShotRenderer {
 
     static func writeJPEG(_ image: CIImage, to url: URL, quality: Double) throws {
         let q = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)
-        try EditPipeline.context.writeJPEGRepresentation(of: image, to: url, colorSpace: EditPipeline.displayColorSpace,
-                                                         options: [q: quality])
+        try renderContext.writeJPEGRepresentation(of: image, to: url, colorSpace: EditPipeline.displayColorSpace,
+                                                  options: [q: quality])
     }
 
     typealias ExportFormat = ShotExportFormat
@@ -204,7 +218,7 @@ enum ShotRenderer {
             image = image.settingProperties(RecipeBaker.uprightProperties(props))
         }
         let q = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)
-        let ctx = EditPipeline.context
+        let ctx = renderContext
         switch format {
         case .heif:
             return ctx.heifRepresentation(of: image, format: .RGBA8, colorSpace: EditPipeline.displayColorSpace,
