@@ -288,4 +288,37 @@ final class CanvasBitmapTests: XCTestCase {
         XCTAssertFalse(MetalImageView.Coordinator.shouldDeferRaster(sourceUpgrade: true, activeGestures: 0, isAnimating: false))
         XCTAssertFalse(MetalImageView.Coordinator.shouldDeferRaster(sourceUpgrade: false, activeGestures: 1, isAnimating: false))
     }
+
+    /// `bakeLinearTexture` (used by `EditSession` instead of unbounded `CIContext` intermediate
+    /// caching) must keep exact extent, upright orientation (no vertical flip), HDR values > 1,
+    /// and negative linear sRGB values (Display P3 wide gamut) intact.
+    func testBakeLinearTexturePreservesOrientationHDRAndWideGamut() throws {
+        let linear = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
+        let origin = CGPoint(x: 12, y: 20)
+        let fullRect = CGRect(x: origin.x, y: origin.y, width: 64, height: 64)
+        let topRect = CGRect(x: origin.x, y: origin.y + 32, width: 64, height: 32)
+        let botRect = CGRect(x: origin.x, y: origin.y, width: 64, height: 32)
+
+        let topHDR = CIImage(color: CIColor(red: 1.8, green: 0.2, blue: 0.1, colorSpace: linear)!).cropped(to: topRect)
+        let botP3 = CIImage(color: CIColor(red: -0.15, green: 0.7, blue: 0.9, colorSpace: linear)!).cropped(to: botRect)
+        let source = topHDR.composited(over: botP3).cropped(to: fullRect)
+
+        let baked = try XCTUnwrap(EditPipeline.bakeLinearTexture(source))
+        XCTAssertEqual(baked.extent, fullRect)
+
+        func sample(_ y: CGFloat) -> [Float] {
+            var px = [Float](repeating: 0, count: 4)
+            EditPipeline.context.render(baked, toBitmap: &px, rowBytes: 16,
+                                        bounds: CGRect(x: origin.x + 32, y: y, width: 1, height: 1),
+                                        format: .RGBAf, colorSpace: linear)
+            return px
+        }
+
+        let topPx = sample(origin.y + 48)
+        let botPx = sample(origin.y + 16)
+        XCTAssertEqual(topPx[0], 1.8, accuracy: 0.02, "Top half stays at top and preserves HDR headroom > 1.0")
+        XCTAssertEqual(topPx[1], 0.2, accuracy: 0.02)
+        XCTAssertEqual(botPx[0], -0.15, accuracy: 0.02, "Bottom half stays at bottom and preserves Display P3 negative sRGB")
+        XCTAssertEqual(botPx[2], 0.9, accuracy: 0.02)
+    }
 }

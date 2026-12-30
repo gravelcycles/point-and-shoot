@@ -136,6 +136,10 @@ final class EditSession {
     var mixerIsolate: ColorMixer.IsolateTarget? = nil {
         didSet { if mixerIsolate != oldValue { overlayRevision &+= 1 } }
     }
+    /// Editor-only Focus Map amber visualizer overlay (sharp focal plane clear, bokeh amber).
+    var showFocusMap = false {
+        didSet { if showFocusMap != oldValue { overlayRevision &+= 1 } }
+    }
     /// Cached 256 px pre-mixer sRGB buffer for 120 fps eyedropper sampling without GPU stalls.
     @ObservationIgnored private var mixerSampleCache: (key: EditRecipe, buffer: ColorMixer.SampleBuffer)?
     @ObservationIgnored private var mixerSampleTask: Task<Void, Never>?
@@ -288,6 +292,7 @@ final class EditSession {
                 guard let self else { return }
                 self.cachedRAWDevelop = nil
                 self.previewGraphCache = nil
+                LensBlur.clearCache()
                 if !self.zoomedIn {
                     self.detailRAW = nil
                     self.detailBase = nil
@@ -368,6 +373,17 @@ final class EditSession {
         }
         detailReady = true
         Diag.log(.editor, "zoom source in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
+    }
+
+    /// Frees the 4096 px zoomed-in RAW filter and baked detail texture once back at fit zoom.
+    func releaseDetailResources() {
+        guard !zoomedIn else { return }
+        if cachedRAWDevelop?.key.detail == true { cachedRAWDevelop = nil }
+        previewGraphCache = nil
+        detailRAW = nil
+        detailBase = nil
+        detailReady = false
+        EditPipeline.context.clearCaches()
     }
 
     /// The photo's native pixel size (for how far the canvas can zoom).
@@ -464,6 +480,7 @@ final class EditSession {
                                      maskAssets: maskAssets, maskCacheID: shot.id.uuidString,
                                      overlayMask: overlayMask, liveMaskStroke: includeOverlay ? liveMaskStroke : nil,
                                      liveMaskRegion: includeOverlay ? liveMaskRegion : nil,
+                                     showFocusMap: includeOverlay && showFocusMap,
                                      mixerIsolate: includeOverlay ? mixerIsolate : nil)
         if includeOverlay { previewGraphCache = (key, out) }
         return out
@@ -535,17 +552,14 @@ final class EditSession {
                 return (cached.image, cached.appleToneOff, cached.filmNeutral)
             }
             let developed = EditPipeline.develop(raw, recipe: recipe, defaults: rawDefaults)
-            guard var image = developed.image else { return nil }
-            var off = developed.appleToneOff
-            var neutral = developed.filmNeutral
-            // Cache the screen-size develop output as a GPU intermediate (~34 MB at 2400×1800)
-            // so switching Snapseed looks or dragging post-RAW sliders skips Apple's 70–200 ms
-            // CIRAWFilter Local Tone Mapping pass. Keep detail (4096 px) uncached to save RAM.
-            if !detail {
-                image = image.insertingIntermediate(cache: true)
-                off = off?.insertingIntermediate(cache: true)
-                neutral = neutral?.insertingIntermediate(cache: true)
-            }
+            guard let rawImage = developed.image else { return nil }
+            // Bake the developed RAW once per `RAWDevelopKey` into a single GPU-private
+            // `.rgba16Float` texture (~34 MB fit, ~67–96 MB zoomed). Because `EditPipeline.context`
+            // has `cacheIntermediates: false`, scrubbing Grain/Blur/Curve sliders at 60 fps never
+            // re-runs `CIRAWFilter` demosaic AND never accumulates multi-GB CI intermediates.
+            let image = EditPipeline.bakeLinearTexture(rawImage) ?? rawImage
+            let off = developed.appleToneOff.map { EditPipeline.bakeLinearTexture($0) ?? $0 }
+            let neutral = developed.filmNeutral.map { EditPipeline.bakeLinearTexture($0) ?? $0 }
             cachedRAWDevelop = (key, image, off, neutral)
             return (image, off, neutral)
         }
@@ -726,6 +740,7 @@ final class EditSession {
         isPreparingSAM = false
         MLMaskRuntime.unloadAll(reason: "editor closed")
         MaskEngine.clearMaskImages()
+        LensBlur.clearCache()
         EditPipeline.context.clearCaches()
     }
 

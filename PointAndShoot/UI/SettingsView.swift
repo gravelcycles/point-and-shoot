@@ -185,7 +185,7 @@ struct SettingsView: View {
                 showRAWPicker = true
             } label: {
                 HStack {
-                    Text("Import RAW Photos…")
+                    Text("Import RAW & Depth Photos…")
                     Spacer()
                     if importing { ProgressView() } else { Image(systemName: "square.and.arrow.down") }
                 }
@@ -197,7 +197,7 @@ struct SettingsView: View {
         } header: {
             Text("Import from Photos")
         } footer: {
-            Text("Copies RAW files from your Photo Library into Point & Shoot, with your default grade. The originals stay in Photos.")
+            Text("Copies RAW files and iPhone Portrait / Depth photos from your Photo Library into Point & Shoot with their embedded iPhone depth maps intact. The originals stay in Photos.")
         }
         Section {
             Button {
@@ -353,10 +353,22 @@ struct SettingsView: View {
                 .accessibilityIdentifier("settings.plainLiveView")
             Toggle("All lenses at once", isOn: camera.binding(\.allLenses))
                 .accessibilityIdentifier("settings.allLenses")
+            if camera.depthCaptureAvailable {
+                Toggle("Capture iPhone depth map (HEIF)", isOn: Binding(
+                    get: { camera.settings.captureDepth },
+                    set: { on in
+                        camera.update {
+                            $0.captureDepth = on
+                            if on { $0.allLenses = false }
+                        }
+                    }
+                ))
+                .accessibilityIdentifier("settings.captureDepth")
+            }
         } header: {
             Text("Experimental")
         } footer: {
-            Text("Exposure warnings: ▲ by EV when highlights blow out, ▼ when the picture is mostly dark; hold EV to flash those areas. The viewer says when a photo's RAW clipped. The eyedropper on the WB dial sets white balance from a grey or white you tap. Plain live view shows the clean viewfinder without the capture look (the look still applies to every photo you take). All lenses at once saves a photo from every back lens (0.5, 1×, 2…) with each press; they may come as HEIF rather than RAW.")
+            Text("Exposure warnings: ▲ by EV when highlights blow out, ▼ when the picture is mostly dark; hold EV to flash those areas. The viewer says when a photo's RAW clipped. The eyedropper on the WB dial sets white balance from a grey or white you tap. Plain live view shows the clean viewfinder without the capture look (the look still applies to every photo you take). All lenses at once saves a photo from every back lens (0.5, 1×, 2…) with each press; they may come as HEIF rather than RAW. Capture iPhone depth map uses LiDAR / dual cameras to embed an iPhone hardware depth map and portrait matte in each HEIF photo for tap-to-refocus and Focus Blur (shoots HEIF instead of RAW while on).")
         }
     }
 

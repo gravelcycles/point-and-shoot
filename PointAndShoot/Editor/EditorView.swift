@@ -88,6 +88,8 @@ enum EditorControl: Identifiable {
     case gradeZone
     /// Lightroom-style interactive RGB / R / G / B point curve + parametric sliders.
     case toneCurve
+    /// Focus Blur header: 1-tap Subject auto-focus + amber Focus Map toggle + tap hint.
+    case focusHeader
 
     var id: String {
         switch self {
@@ -96,6 +98,7 @@ enum EditorControl: Identifiable {
         case .colorMixer: "colorMixer"
         case .gradeZone: "gradeZone"
         case .toneCurve: "toneCurve"
+        case .focusHeader: "focusHeader"
         }
     }
 
@@ -107,6 +110,7 @@ enum EditorControl: Identifiable {
         case .colorMixer: ("colorMixer", "Colour Mixer")
         case .gradeZone: ("gradeZone", "Shadows · Midtones · Highlights")
         case .toneCurve: ("toneCurve", "Tone Curve")
+        case .focusHeader: ("focusHeader", "Tap-to-Focus & Auto Focus")
         }
     }
 }
@@ -171,6 +175,11 @@ struct EditorView: View {
     @State private var showMaskEngineSheet = false
     @State private var depthShowTools = false
     @State private var maskEngineOptions = MaskEngineOptions.load()
+    @State private var focusMapPinned = false
+    @State private var focusMapFlash = false
+    @State private var focusFlashTask: Task<Void, Never>? = nil
+    @State private var focusReticleTick = 0
+    @State private var focusTapPushedUndo = false
     @State private var actionNotice: (id: UUID, message: String)? = nil
     /// The named set of looks the Looks tool shows (`LookSet` id, "all" = every look).
     @AppStorage("editor.lookSet") private var lookSet = "all"
@@ -344,6 +353,12 @@ struct EditorView: View {
             if isFilm {
                 tabs.append(EditorSubTab(id: "halation", name: "Halation", controls: [.slider(adj("halation"))]))
             }
+            tabs.append(EditorSubTab(id: "focus", name: "Focus", controls: [
+                .focusHeader,
+                .slider(adj("focusBlur")),
+                .slider(adj("focusDepth")),
+                .slider(adj("focusRange")),
+            ]))
             tabs.append(EditorSubTab(id: "glow", name: "Glow", controls: [
                 .slider(adj("glow")),
                 .slider(adj("glowWarmth")),
@@ -368,17 +383,18 @@ struct EditorView: View {
 
     private var isCurveTab: Bool { tool == .tone && currentSubTab?.id == "toneCurve" }
     private var isMixerTab: Bool { tool == .color && currentSubTab?.id == "mixer" }
+    private var isFocusTab: Bool { tool == .texture && currentSubTab?.id == "focus" }
     private var isMaskCurveTab: Bool {
         tool == .mask && !isRefiningMask && !showingMaskCreator && !session.recipe.maskList.isEmpty && maskGroup == .curve
     }
     private var needsHistogram: Bool { (showHistogram && tool != .crop) || isCurveTab || isMaskCurveTab }
-    /// Dynamic panel height so 3–4 control tabs (Saturation, Tinting, Mixer, Curve, Mask) never clip.
+    /// Dynamic panel height so 3–5 control tabs (Grain, Focus, Glow, Mixer, Curve, Mask) never clip.
     private var panelHeight: CGFloat {
         if isCurveTab { return 266 }
         if isMixerTab { return 274 }
         if tool == .mask {
             if session.recipe.maskList.isEmpty || showingMaskCreator { return 190 }
-            if isRefiningMask || maskGroup == .light || maskGroup == .curve { return 308 }
+            if isRefiningMask || maskGroup == .light || maskGroup == .detail || maskGroup == .curve { return 308 }
             return 270
         }
         if tool == .looks {
@@ -387,8 +403,9 @@ struct EditorView: View {
         }
         guard tool != .crop else { return 190 }
         let count = currentSubTab?.controls.count ?? 0
-        if count >= 4 { return 262 }
-        if count >= 3 { return 220 }
+        if count >= 5 { return 326 }
+        if count == 4 { return 288 }
+        if count == 3 { return 240 }
         return 190
     }
 
@@ -396,6 +413,10 @@ struct EditorView: View {
 
     private var maskSyncKey: String {
         "\(tool.rawValue)|\(isRefiningMask)|\(selectedMaskID?.uuidString ?? "")|\(maskOverlayPinned)|\(maskOverlayFlash)|\(showOriginal)|\(session.recipe.maskList.count)"
+    }
+
+    private var focusSyncKey: String {
+        "\(isFocusTab)|\(focusMapPinned)|\(focusMapFlash)|\(showOriginal)|\(session.isLoading)"
     }
 
     var body: some View {
@@ -446,7 +467,7 @@ struct EditorView: View {
             }
     }
 
-    private var editorContent: some View {
+    private var editorLayout: some View {
         VStack(spacing: 0) {
             header
             infoRow
@@ -484,76 +505,98 @@ struct EditorView: View {
             if !Task.isCancelled { cropper.setHorizon(angle) }
         }
         .sensoryFeedback(.selection, trigger: selectionTick)
-        // Auto-collapse `+ More` whenever switching between panels, and sync mask mode/assets.
-        .onChange(of: tool) { _, next in
-            if showMoreInTool { showMoreInTool = false }
-            if next == .mask {
-                session.ensureMaskAssets()
-                ensureValidMaskSelection()
-                if activeMask?.kind == .select || activeMask?.kind == .foreground { session.prewarmSAMIfNeeded() }
-                if selectedMaskID != nil { flashMaskOverlay() }
-            } else {
-                isRefiningMask = false
-                showingMaskCreator = false
+    }
+
+    private var editorToolObservers: some View {
+        editorLayout
+            // Auto-collapse `+ More` whenever switching between panels, and sync mask mode/assets.
+            .onChange(of: tool) { _, next in
+                if showMoreInTool { showMoreInTool = false }
+                if next == .mask {
+                    session.ensureMaskAssets()
+                    ensureValidMaskSelection()
+                    if activeMask?.kind == .select || activeMask?.kind == .foreground { session.prewarmSAMIfNeeded() }
+                    if selectedMaskID != nil { flashMaskOverlay() }
+                } else {
+                    isRefiningMask = false
+                    showingMaskCreator = false
+                    brushCursor = nil
+                    liveMaskShape = nil
+                    session.liveMaskStroke = nil
+                    session.liveMaskRegion = nil
+                }
+                syncMaskOverlay()
+            }
+            .onChange(of: isRefiningMask) { _, refining in
                 brushCursor = nil
                 liveMaskShape = nil
                 session.liveMaskStroke = nil
                 session.liveMaskRegion = nil
+                maskOverlayPinned = refining
+                if refining && maskRefineTool != .brush { session.prewarmSAMIfNeeded() }
+                syncMaskOverlay()
             }
-            syncMaskOverlay()
-        }
-        .onChange(of: isRefiningMask) { _, refining in
-            brushCursor = nil
-            liveMaskShape = nil
-            session.liveMaskStroke = nil
-            session.liveMaskRegion = nil
-            maskOverlayPinned = refining
-            if refining && maskRefineTool != .brush { session.prewarmSAMIfNeeded() }
-            syncMaskOverlay()
-        }
-        .onChange(of: maskSyncKey) { _, _ in
-            ensureValidMaskSelection()
-            syncMaskOverlay()
-        }
-        .onChange(of: isMixerTab) { _, active in
-            if !active {
-                isMixerPicking = false
-                mixerIsolateActive = false
-                eyedropperCursor = nil
-                eyedropperSample = nil
-                session.mixerIsolate = nil
-            } else {
-                // Pre-warm the tiny 256 px pre-mixer buffer so tapping Pick is instantaneous.
-                session.prepareMixerSampleBuffer()
+            .onChange(of: maskSyncKey) { _, _ in
+                ensureValidMaskSelection()
+                syncMaskOverlay()
             }
-        }
-        .onChange(of: isMixerPicking) { _, picking in
-            if picking {
-                session.prepareMixerSampleBuffer()
-            } else {
-                eyedropperCursor = nil
-                eyedropperSample = nil
+            .onChange(of: isMixerTab) { _, active in
+                if !active {
+                    isMixerPicking = false
+                    mixerIsolateActive = false
+                    eyedropperCursor = nil
+                    eyedropperSample = nil
+                    session.mixerIsolate = nil
+                } else {
+                    // Pre-warm the tiny 256 px pre-mixer buffer so tapping Pick is instantaneous.
+                    session.prepareMixerSampleBuffer()
+                }
             }
-            syncMixerIsolate()
-        }
-        .onChange(of: mixerIsolateSyncKey) { _, _ in
-            syncMixerIsolate()
-        }
-        .onChange(of: MLModelManager.shared.revision) { _, _ in
-            session.reloadMaskAssets(clearAssets: true)
-        }
-        .task(id: MLModelManager.shared.lastRuntimeNotice?.id) {
-            guard MLModelManager.shared.lastRuntimeNotice != nil else { return }
-            try? await Task.sleep(for: .seconds(6))
-            if !Task.isCancelled { MLModelManager.shared.dismissNotice() }
-        }
-        .task(id: actionNotice?.id) {
-            guard actionNotice != nil else { return }
-            try? await Task.sleep(for: .milliseconds(1200))
-            if !Task.isCancelled {
-                withAnimation(.easeOut(duration: 0.2)) { actionNotice = nil }
+            .onChange(of: isMixerPicking) { _, picking in
+                if picking {
+                    session.prepareMixerSampleBuffer()
+                } else {
+                    eyedropperCursor = nil
+                    eyedropperSample = nil
+                }
+                syncMixerIsolate()
             }
-        }
+            .onChange(of: mixerIsolateSyncKey) { _, _ in
+                syncMixerIsolate()
+            }
+    }
+
+    private var editorContent: some View {
+        editorToolObservers
+            .onChange(of: isFocusTab) { _, active in
+                if active {
+                    session.ensureMaskAssets()
+                } else {
+                    focusMapPinned = false
+                    focusMapFlash = false
+                    focusFlashTask?.cancel()
+                    focusTapPushedUndo = false
+                }
+                syncFocusMap()
+            }
+            .onChange(of: focusSyncKey) { _, _ in
+                syncFocusMap()
+            }
+            .onChange(of: MLModelManager.shared.revision) { _, _ in
+                session.reloadMaskAssets(clearAssets: true)
+            }
+            .task(id: MLModelManager.shared.lastRuntimeNotice?.id) {
+                guard MLModelManager.shared.lastRuntimeNotice != nil else { return }
+                try? await Task.sleep(for: .seconds(6))
+                if !Task.isCancelled { MLModelManager.shared.dismissNotice() }
+            }
+            .task(id: actionNotice?.id) {
+                guard actionNotice != nil else { return }
+                try? await Task.sleep(for: .milliseconds(1200))
+                if !Task.isCancelled {
+                    withAnimation(.easeOut(duration: 0.2)) { actionNotice = nil }
+                }
+            }
     }
 
     // MARK: Header
@@ -795,6 +838,10 @@ struct EditorView: View {
         isMixerTab && isMixerPicking && !session.isLoading && !showOriginal
     }
 
+    private var isFocusTapping: Bool {
+        isFocusTab && !session.isLoading && !showOriginal
+    }
+
     private var activeColorPoint: ColorMixerPoint? {
         let list = session.recipe.colorPointList
         guard !list.isEmpty else { return nil }
@@ -817,7 +864,7 @@ struct EditorView: View {
                                contentKey: canvasKey,
                                sourceKey: session.detailSourceKey,
                                zoomable: tool != .crop && !session.isLoading,
-                               oneFingerPan: !isMaskBrushing && !isCanvasMixerPicking,
+                               oneFingerPan: !isMaskBrushing && !isCanvasMixerPicking && !isFocusTapping,
                                pixelSize: session.pixelSize,
                                onZoom: zoomChanged,
                                onZoomState: { z in canvasZoom = z },
@@ -825,12 +872,12 @@ struct EditorView: View {
                                    isCanvasPinching = pinching
                                    if !pinching && pendingZoomOutCacheClear && !session.zoomedIn {
                                        pendingZoomOutCacheClear = false
-                                       EditPipeline.context.clearCaches()
+                                       session.releaseDetailResources()
                                    }
                                },
-                               onBrush: isMaskBrushing ? handleMaskBrush : (isCanvasMixerPicking ? handleMixerPick : nil),
-                               // Press and hold the photo: the untouched original (not in Crop, Mask Refine, or Mixer Pick).
-                               onHold: (tool == .crop || isMaskBrushing || isCanvasMixerPicking) ? nil : { held in
+                               onBrush: isMaskBrushing ? handleMaskBrush : (isCanvasMixerPicking ? handleMixerPick : (isFocusTapping ? handleFocusTap : nil)),
+                               // Press and hold the photo: the untouched original (not in Crop, Mask Refine, Mixer Pick, or Focus Tap).
+                               onHold: (tool == .crop || isMaskBrushing || isCanvasMixerPicking || isFocusTapping) ? nil : { held in
                                    if held { Haptics.selectionChanged() }
                                    showOriginal = held
                                },
@@ -838,6 +885,27 @@ struct EditorView: View {
 
                 if tool == .crop, !session.isLoading {
                     CropInteraction(controller: cropper)
+                }
+
+                if isFocusTab, !session.isLoading, !showOriginal {
+                    let src = LensBlur.activeSourceLabel(recipe: session.recipe, assets: session.maskAssets)
+                    FocusReticleOverlay(
+                        focusPoint: session.recipe.focusPoint,
+                        recipe: session.recipe,
+                        baseAspect: session.baseAspect,
+                        framedAspect: session.framedAspect,
+                        zoom: canvasZoom,
+                        sourceLabel: src.label,
+                        isML: src.isML,
+                        isLoadingAssets: session.isLoadingMaskAssets,
+                        showHistogram: showHistogram,
+                        pulseTick: focusReticleTick,
+                        onTapEngine: {
+                            Haptics.selectionChanged()
+                            maskEngineOptions = MaskEngineOptions.load()
+                            showMaskEngineSheet = true
+                        }
+                    )
                 }
 
                 if isMixerTab, !session.isLoading, !showOriginal {
@@ -1044,7 +1112,7 @@ struct EditorView: View {
                 if isCanvasPinching {
                     pendingZoomOutCacheClear = true
                 } else {
-                    EditPipeline.context.clearCaches()
+                    session.releaseDetailResources()
                 }
             } else if zoomed {
                 pendingZoomOutCacheClear = false
@@ -1084,7 +1152,8 @@ struct EditorView: View {
     private var gradePanel: some View {
         let tabs = subTabs(tool)
         let current = currentSubTab
-        return VStack(alignment: .leading, spacing: 12) {
+        let compact = (current?.controls.count ?? 0) >= 4
+        return VStack(alignment: .leading, spacing: compact ? 8 : 12) {
             HStack(spacing: 0) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
@@ -1167,7 +1236,7 @@ struct EditorView: View {
             }
             }
             if let current {
-                VStack(spacing: 10) {
+                VStack(spacing: compact ? 6 : 10) {
                     ForEach(current.controls) { control in
                         controlView(control)
                     }
@@ -1193,6 +1262,7 @@ struct EditorView: View {
                                                ? FilmMigration.migrate(session.recipe, developsFromRAW: session.developsFromRAW).recipe
                                                : session.recipe
                                            r[keyPath: a.keyPath] = v
+                                           if a.id == "focusDepth" { r.focusPoint = nil }
                                            session.recipe = r
                                        }),
                         defaultValue: defaultValue(a),
@@ -1248,6 +1318,130 @@ struct EditorView: View {
                     }),
                 histogram: session.histogram,
                 onBegin: pushUndo)
+        case .focusHeader:
+            focusHeaderView
+        }
+    }
+
+    private var focusHeaderView: some View {
+        let isAutoSubject = session.recipe.focusPoint == nil && session.recipe.focusDepth == nil
+        let blurActive = session.recipe.focusBlurValue > 0
+        return HStack(spacing: 8) {
+            Button {
+                Haptics.selectionChanged()
+                pushUndo()
+                var r = session.recipe
+                r.focusPoint = nil
+                r.focusDepth = nil
+                if r.focusBlurValue <= 0 { r.focusBlurValue = 45 }
+                session.recipe = r
+                flashFocusMap(duration: 0.7)
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "viewfinder")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text("Subject")
+                        .font(.system(size: 12, weight: .semibold))
+                }
+                .padding(.horizontal, 11).padding(.vertical, 6)
+                .foregroundStyle((isAutoSubject && blurActive) ? Color.black : Color.white.opacity(0.9))
+                .background((isAutoSubject && blurActive) ? Color.tan : Color.white.opacity(0.12), in: Capsule())
+                .frame(minHeight: 36)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressScaleStyle(scale: 0.94))
+            .accessibilityIdentifier("editor.focus.subject")
+
+            Button {
+                Haptics.selectionChanged()
+                focusMapPinned.toggle()
+                if !focusMapPinned {
+                    focusMapFlash = false
+                    focusFlashTask?.cancel()
+                }
+                syncFocusMap()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: focusMapPinned ? "eye.fill" : "eye")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text("Map")
+                        .font(.system(size: 12, weight: .semibold))
+                }
+                .padding(.horizontal, 11).padding(.vertical, 6)
+                .foregroundStyle(focusMapPinned ? Color.black : Color.white.opacity(0.85))
+                .background(focusMapPinned ? Color.tan : Color.white.opacity(0.12), in: Capsule())
+                .frame(minHeight: 36)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressScaleStyle(scale: 0.94))
+            .accessibilityIdentifier("editor.focus.map")
+
+            Spacer(minLength: 4)
+
+            Text(session.recipe.focusPoint != nil ? "Drag photo to rack focus" : "Tap photo to focus")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.white.opacity(0.5))
+                .lineLimit(1)
+        }
+        .frame(height: 34)
+    }
+
+    private func syncFocusMap() {
+        let shouldShow = isFocusTab && !showOriginal && !session.isLoading && (focusMapPinned || focusMapFlash)
+        if session.showFocusMap != shouldShow { session.showFocusMap = shouldShow }
+    }
+
+    private func flashFocusMap(duration: TimeInterval = 0.7) {
+        focusFlashTask?.cancel()
+        focusMapFlash = true
+        syncFocusMap()
+        focusFlashTask = Task {
+            try? await Task.sleep(for: .milliseconds(Int(duration * 1000)))
+            guard !Task.isCancelled else { return }
+            focusMapFlash = false
+            syncFocusMap()
+        }
+    }
+
+    private func handleFocusTap(_ phase: MaskBrushPhase, _ point: CGPoint, _ viewSize: CGSize) {
+        func basePoint(_ pt: CGPoint) -> MaskPoint? {
+            guard let framed = MaskCoordinates.viewToFramed(pt, viewSize: viewSize,
+                                                            framedAspect: session.framedAspect,
+                                                            zoom: canvasZoom) else { return nil }
+            return MaskCoordinates.framedToBase(framed, recipe: session.recipe, baseAspect: session.baseAspect)
+        }
+        switch phase {
+        case .began:
+            guard let bp = basePoint(point) else { return }
+            if !focusTapPushedUndo {
+                pushUndo()
+                focusTapPushedUndo = true
+            }
+            var r = session.recipe
+            r.focusPoint = bp
+            if let assets = session.maskAssets, let d = LensBlur.sampleDepth(at: bp, in: assets) {
+                r.focusDepth = d.rounded()
+            } else {
+                r.focusDepth = nil
+            }
+            if r.focusBlurValue <= 0 { r.focusBlurValue = 45 }
+            session.recipe = r
+            focusReticleTick += 1
+            Haptics.impact(.light)
+            focusFlashTask?.cancel()
+            focusMapFlash = true
+            syncFocusMap()
+        case .changed:
+            guard let bp = basePoint(point) else { return }
+            var r = session.recipe
+            r.focusPoint = bp
+            if let assets = session.maskAssets, let d = LensBlur.sampleDepth(at: bp, in: assets) {
+                r.focusDepth = d.rounded()
+            }
+            session.recipe = r
+        case .ended, .cancelled:
+            focusTapPushedUndo = false
+            flashFocusMap(duration: 0.55)
         }
     }
 
@@ -1991,6 +2185,8 @@ struct EditorView: View {
             return r.hasActiveMixer
         case "tinting":
             return r.gradeShadowAmountValue != 0 || r.gradeMidAmountValue != 0 || r.gradeHighlightAmountValue != 0
+        case "focus":
+            return r.focusBlurValue > 0
         default:
             for control in tab.controls {
                 switch control {
@@ -2032,6 +2228,11 @@ struct EditorView: View {
                 r.gradeMidAmount = base.gradeMidAmount
                 r.gradeHighlightHue = base.gradeHighlightHue
                 r.gradeHighlightAmount = base.gradeHighlightAmount
+            case "focus":
+                r.focusBlur = nil
+                r.focusDepth = nil
+                r.focusRange = nil
+                r.focusPoint = nil
             default:
                 for control in tab.controls {
                     switch control {

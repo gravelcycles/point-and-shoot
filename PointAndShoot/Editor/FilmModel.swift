@@ -1357,11 +1357,17 @@ enum SnapseedGrain {
         (25 + 2.75 * min(max(snapseedSize, 0), 100)).rounded()
     }
 
-    /// 2D Simplex cell period (px) for frame scale `unit = longSide / 1000`.
-    /// Matched visually and spectrally (2D FFT peak frequency) against Snapseed 4.2.6's
+    /// Dual-lattice organic grain cell period (px) for frame scale `unit = longSide / 1000`.
+    /// Calibrated visually and spectrally (`ac[1..4]` + `r50`) against Snapseed 4.2.6's
     /// `grain_sweep` 100% crops across Size 0, 25, 50, 75, 100.
     static func cellPixels(sizeNorm s: Double, unit: Double) -> Double {
-        max(1.8, (0.48 + 3.77 * min(max(s, 0), 1)) * unit)
+        max(1.0, (0.24 + 1.55 * min(max(s, 0), 1)) * unit)
+    }
+
+    /// Subtle dye chroma scatter ratio matching Snapseed's measured `chroma_ratio`
+    /// (~0.04 at fine Size 0 rising to ~0.20 at coarse Size 100). Zeroed on B&W/Noir.
+    static func chromaRatio(sizeNorm s: Double) -> Double {
+        0.04 + 0.16 * min(max(s, 0), 1)
     }
 
     /// Fine grain Gaussian sigma (px) for frame scale `unit = longSide / 1000`.

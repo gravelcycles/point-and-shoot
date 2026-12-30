@@ -449,13 +449,15 @@ struct MaskPanel: View {
                 }
                 .padding(.horizontal, 20)
             case .detail:
-                VStack(spacing: 8) {
+                VStack(spacing: 4) {
                     maskSlider(id: "maskContrast", name: "Contrast", range: -100...100,
                                format: Adjustment.contrastScale, index: idx, keyPath: \.contrast)
                     maskSlider(id: "maskStructure", name: "Structure", range: -100...100,
                                index: idx, keyPath: \.structure)
                     maskSlider(id: "maskDehaze", name: "Dehaze", range: -100...100,
                                index: idx, keyPath: \.dehaze)
+                    maskSlider(id: "maskBlur", name: "Blur", range: 0...100,
+                               format: LensBlur.apertureLabel, index: idx, keyPath: \.blurValue)
                 }
                 .padding(.horizontal, 20)
             }
@@ -492,6 +494,7 @@ struct MaskPanel: View {
             masks[idx].adjustments.contrast = 0
             masks[idx].adjustments.structure = 0
             masks[idx].adjustments.dehaze = 0
+            masks[idx].adjustments.blur = nil
         }
         selectionTick += 1
     }
@@ -505,7 +508,7 @@ struct MaskPanel: View {
         case .color:
             a.warmth != 0 || a.tint != 0 || a.saturation != 0
         case .detail:
-            a.contrast != 0 || a.structure != 0 || a.dehaze != 0
+            a.contrast != 0 || a.structure != 0 || a.dehaze != 0 || a.blurValue > 0
         }
     }
 
@@ -1089,6 +1092,30 @@ struct MaskEngineSheet: View {
                 }
 
                 Section {
+                    Picker("Depth Source", selection: Binding(
+                        get: { options.depthPreference },
+                        set: { next in
+                            Haptics.selectionChanged()
+                            options.depthPreference = next
+                            options.save()
+                            onChanged(true)
+                        }
+                    )) {
+                        ForEach(DepthSourcePreference.allCases) { p in
+                            Text(p.label).tag(p)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("editor.mask.engine.depthPreference")
+
+                    Text(options.depthPreference.detail)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                } header: {
+                    Text("Focus Blur & Depth Maps")
+                }
+
+                Section {
                     pipelineRow(task: "Tap & Box Select", engine: activeTapBoxEngineDescription)
                     pipelineRow(task: "All Similar Match", engine: "OKLab Color + Texture")
                     pipelineRow(task: "Depth & Edge Barrier", engine: activeDepthEngineDescription)
@@ -1222,10 +1249,15 @@ struct MaskEngineSheet: View {
     }
 
     private var activeDepthEngineDescription: String {
-        if options.depthMLEnabled && MLModelStorage.isInstalled(.depthAnythingV2) {
-            return "Depth Anything V2 (CPU/AMX)"
+        let mlReady = options.depthMLEnabled && MLModelStorage.isInstalled(.depthAnythingV2)
+        switch options.depthPreference {
+        case .auto:
+            return mlReady ? "iPhone Depth → Depth Anything V2" : "iPhone Depth (Portrait / LiDAR)"
+        case .iphone:
+            return "iPhone Depth only (Portrait / LiDAR)"
+        case .ml:
+            return mlReady ? "Depth Anything V2 (forced)" : "iPhone Depth (AI not installed)"
         }
-        return "ProRAW / Portrait Depth only"
     }
 
     private func pipelineRow(task: String, engine: String) -> some View {

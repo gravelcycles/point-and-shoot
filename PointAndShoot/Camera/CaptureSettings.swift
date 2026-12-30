@@ -209,6 +209,9 @@ struct CameraSettings: Codable, Equatable {
     /// All lenses at once: the back camera runs as the virtual multi-camera device and each
     /// press saves one photo per lens (`AllLensesCaptureProcessor`). No zoom, no lens picker.
     var allLenses: Bool = false
+    /// Capture an embedded iPhone LiDAR / multi-camera hardware depth map and portrait matte
+    /// alongside each HEIF photo for refocusing and Focus Blur (mutually exclusive with RAW).
+    var captureDepth: Bool = false
     var frameLines: FrameLines = .none
     var volumeShutter: Bool = true
     /// Geotag photos (GPS works offline / in airplane mode).

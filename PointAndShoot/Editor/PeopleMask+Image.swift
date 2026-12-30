@@ -1,6 +1,8 @@
+import AVFoundation
 import CoreImage
 import CoreVideo
 import Foundation
+import ImageIO
 import Vision
 
 /// The People and Foreground masks in Core Image: reading Apple's mattes from a ProRAW or
@@ -225,8 +227,28 @@ extension PeopleMask {
         return (upright(m, orientation), "DNG SubIFD")
     }
 
-    /// Reads an embedded Apple disparity or depth map from a ProRAW DNG or Portrait HEIF/JPEG,
-    /// oriented upright. `isDisparity == true` means larger values are closer (1 = near);
+    /// Fast header check: returns true if `data` (HEIC/JPEG/DNG) carries an embedded Apple
+    /// disparity or depth auxiliary map without decoding the main image.
+    static func hasEmbeddedDepth(in data: Data) -> Bool {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return false }
+        if CGImageSourceCopyAuxiliaryDataInfoAtIndex(src, 0, kCGImageAuxiliaryDataTypeDisparity) != nil {
+            return true
+        }
+        if CGImageSourceCopyAuxiliaryDataInfoAtIndex(src, 0, kCGImageAuxiliaryDataTypeDepth) != nil {
+            return true
+        }
+        return false
+    }
+
+    /// Reads an embedded Apple disparity or depth map from an iPhone Portrait / Next-Gen
+    /// Portrait HEIC, LiDAR depth capture, or ProRAW DNG, oriented upright.
+    ///
+    /// Prefers ImageIO + `AVDepthData` converted to `kCVPixelFormatType_DisparityFloat32`
+    /// (`1/distance`, near = larger, physically linear in optical Circle of Confusion) with
+    /// occlusion-hole inpainting, then falls back to Core Image's `.auxiliaryDisparity` /
+    /// `.auxiliaryDepth` options.
+    ///
+    /// `isDisparity == true` means larger values are closer (`1 = near`);
     /// `isDisparity == false` means distance depth (smaller values are closer, inverted on normalize).
     static func embeddedDepth(in data: Data) -> (image: CIImage, isDisparity: Bool, source: String)? {
         let orientation: CGImagePropertyOrientation = {
@@ -241,15 +263,133 @@ extension PeopleMask {
             }
             return .up
         }()
+
+        // 1. Native AVDepthData path: preserves exact 32-bit calibrated float disparity and
+        // fills stereo/LiDAR occlusion holes before orientation and normalization.
+        if let src = CGImageSourceCreateWithData(data as CFData, nil) {
+            let candidates: [(CFString, String)] = [
+                (kCGImageAuxiliaryDataTypeDisparity, "iPhone Disparity"),
+                (kCGImageAuxiliaryDataTypeDepth, "iPhone Depth"),
+            ]
+            for (auxType, label) in candidates {
+                if let auxDict = CGImageSourceCopyAuxiliaryDataInfoAtIndex(src, 0, auxType) as? [AnyHashable: Any],
+                   let avDepth = try? AVDepthData(fromDictionaryRepresentation: auxDict) {
+                    let disparity = avDepth.depthDataType == kCVPixelFormatType_DisparityFloat32
+                        ? avDepth
+                        : avDepth.converting(toDepthDataType: kCVPixelFormatType_DisparityFloat32)
+                    if let ci = floatDisparityImage(from: disparity.depthDataMap) {
+                        return (upright(ci, orientation), true, label)
+                    }
+                }
+            }
+        }
+
+        // 2. Fallback: Core Image auxiliary disparity / depth decoding.
         if let m = CIImage(data: data, options: [.auxiliaryDisparity: true, .colorSpace: NSNull()]),
            m.extent.width > 1, m.extent.height > 1, !m.extent.isInfinite {
-            return (upright(m, orientation), true, "Apple disparity")
+            return (upright(m, orientation), true, "iPhone Disparity")
         }
         if let m = CIImage(data: data, options: [.auxiliaryDepth: true, .colorSpace: NSNull()]),
            m.extent.width > 1, m.extent.height > 1, !m.extent.isInfinite {
-            return (upright(m, orientation), false, "Apple depth")
+            return (upright(m, orientation), false, "iPhone Depth")
         }
         return nil
+    }
+
+    /// Reads a `kCVPixelFormatType_DisparityFloat32` `CVPixelBuffer`, fills NaN/Inf/≤0
+    /// occlusion holes from valid neighbors, and returns an unmanaged `.RGBAf` `CIImage`.
+    private static func floatDisparityImage(from pb: CVPixelBuffer) -> CIImage? {
+        CVPixelBufferLockBaseAddress(pb, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(pb) else { return nil }
+        let w = CVPixelBufferGetWidth(pb)
+        let h = CVPixelBufferGetHeight(pb)
+        let bpr = CVPixelBufferGetBytesPerRow(pb)
+        guard w > 1, h > 1 else { return nil }
+        let fmt = CVPixelBufferGetPixelFormatType(pb)
+
+        var raw = [Float](repeating: .nan, count: w * h)
+        switch fmt {
+        case kCVPixelFormatType_DisparityFloat32, kCVPixelFormatType_DepthFloat32, kCVPixelFormatType_OneComponent32Float:
+            for y in 0..<h {
+                let row = base.advanced(by: y * bpr).assumingMemoryBound(to: Float.self)
+                let dst = y * w
+                for x in 0..<w { raw[dst + x] = row[x] }
+            }
+        case kCVPixelFormatType_DisparityFloat16, kCVPixelFormatType_DepthFloat16, kCVPixelFormatType_OneComponent16Half:
+            for y in 0..<h {
+                let row = base.advanced(by: y * bpr).assumingMemoryBound(to: Float16.self)
+                let dst = y * w
+                for x in 0..<w { raw[dst + x] = Float(row[x]) }
+            }
+        default:
+            return nil
+        }
+
+        let filled = fillDepthHoles(raw, width: w, height: h)
+        var rgba = [Float](repeating: 1, count: w * h * 4)
+        for i in filled.indices {
+            let v = filled[i]
+            rgba[4 * i] = v; rgba[4 * i + 1] = v; rgba[4 * i + 2] = v
+        }
+        let data = rgba.withUnsafeBufferPointer { Data(buffer: $0) }
+        return CIImage(bitmapData: data, bytesPerRow: w * 16,
+                       size: CGSize(width: w, height: h), format: .RGBAf, colorSpace: nil)
+            .samplingLinear()
+    }
+
+    /// Fills non-finite or non-positive (`<= 0`) occlusion holes in an iPhone disparity/depth
+    /// map by propagating nearest valid neighbors horizontally and vertically.
+    static func fillDepthHoles(_ raw: [Float], width w: Int, height h: Int) -> [Float] {
+        guard w > 0, h > 0, raw.count == w * h else { return raw }
+        var out = raw
+        var hasHole = false
+        var validSum: Double = 0
+        var validCount = 0
+        for i in out.indices {
+            let v = out[i]
+            if v.isFinite && v > 0 {
+                validSum += Double(v)
+                validCount += 1
+            } else {
+                out[i] = .nan
+                hasHole = true
+            }
+        }
+        guard hasHole else { return out }
+        let fallback = validCount > 0 ? Float(validSum / Double(validCount)) : 0.0
+
+        // Forward + backward horizontal propagation.
+        for y in 0..<h {
+            let row = y * w
+            var last: Float = .nan
+            for x in 0..<w {
+                let v = out[row + x]
+                if v.isFinite { last = v } else if last.isFinite { out[row + x] = last }
+            }
+            last = .nan
+            for x in stride(from: w - 1, through: 0, by: -1) {
+                let v = out[row + x]
+                if v.isFinite { last = v } else if last.isFinite { out[row + x] = last }
+            }
+        }
+        // Forward + backward vertical propagation for any all-hole rows.
+        for x in 0..<w {
+            var last: Float = .nan
+            for y in 0..<h {
+                let v = out[y * w + x]
+                if v.isFinite { last = v } else if last.isFinite { out[y * w + x] = last }
+            }
+            last = .nan
+            for y in stride(from: h - 1, through: 0, by: -1) {
+                let v = out[y * w + x]
+                if v.isFinite { last = v } else if last.isFinite { out[y * w + x] = last }
+            }
+        }
+        for i in out.indices where !out[i].isFinite {
+            out[i] = fallback
+        }
+        return out
     }
 
     private static func upright(_ m: CIImage, _ orientation: CGImagePropertyOrientation) -> CIImage {

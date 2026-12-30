@@ -247,10 +247,36 @@ enum MaskSelectBackend: String, Codable, CaseIterable, Identifiable {
 
 /// User-configurable toggles for testing Apple Vision, GPU Edge-Preserve Upsampling, and
 /// on-device CoreML models (SAM 2.1 Tiny + Depth Anything V2 Small).
+/// Which depth map source powers Focus Blur, Depth masks, and Depth edge barriers.
+enum DepthSourcePreference: String, Codable, CaseIterable, Identifiable {
+    case auto
+    case iphone
+    case ml
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .auto: "Auto"
+        case .iphone: "iPhone Depth"
+        case .ml: "Depth AI"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .auto: "Uses the photo's embedded iPhone LiDAR / Portrait depth map when present, otherwise Depth Anything V2."
+        case .iphone: "Uses only embedded iPhone LiDAR / Portrait depth maps (skips AI depth estimation)."
+        case .ml: "Forces Depth Anything V2 CoreML even on photos that carry an embedded iPhone depth map."
+        }
+    }
+}
+
 struct MaskEngineOptions: Equatable {
     static let backendKey = "mask.selectBackend"
     static let samEnabledKey = "mask.ml.samEnabled"
     static let depthMLEnabledKey = "mask.ml.depthEnabled"
+    static let depthPreferenceKey = "mask.depthPreference"
     static let gpuUpsampleKey = "mask.gpuEdgeUpsample"
     static let visionInstanceKey = "mask.visionPersonInstances"
 
@@ -259,6 +285,8 @@ struct MaskEngineOptions: Equatable {
     var samEnabled: Bool = true
     /// Allow Depth Anything V2 Small (CoreML) for Depth masks & depth-edge barriers when downloaded.
     var depthMLEnabled: Bool = true
+    /// Depth map priority: `.auto` prefers embedded iPhone hardware depth maps over ML.
+    var depthPreference: DepthSourcePreference = .auto
     /// Use GPU `CIEdgePreserveUpsampleFilter` to snap 512 px masks to full-res edges.
     var gpuEdgeUpsample: Bool = true
     /// Use iOS 17 `VNGeneratePersonInstanceMaskRequest` + individual object instances.
@@ -271,6 +299,9 @@ struct MaskEngineOptions: Equatable {
         }
         if defaults.object(forKey: samEnabledKey) != nil { o.samEnabled = defaults.bool(forKey: samEnabledKey) }
         if defaults.object(forKey: depthMLEnabledKey) != nil { o.depthMLEnabled = defaults.bool(forKey: depthMLEnabledKey) }
+        if let raw = defaults.string(forKey: depthPreferenceKey), let p = DepthSourcePreference(rawValue: raw) {
+            o.depthPreference = p
+        }
         if defaults.object(forKey: gpuUpsampleKey) != nil { o.gpuEdgeUpsample = defaults.bool(forKey: gpuUpsampleKey) }
         if defaults.object(forKey: visionInstanceKey) != nil { o.visionInstances = defaults.bool(forKey: visionInstanceKey) }
         return o
@@ -280,6 +311,7 @@ struct MaskEngineOptions: Equatable {
         defaults.set(selectBackend.rawValue, forKey: Self.backendKey)
         defaults.set(samEnabled, forKey: Self.samEnabledKey)
         defaults.set(depthMLEnabled, forKey: Self.depthMLEnabledKey)
+        defaults.set(depthPreference.rawValue, forKey: Self.depthPreferenceKey)
         defaults.set(gpuEdgeUpsample, forKey: Self.gpuUpsampleKey)
         defaults.set(visionInstances, forKey: Self.visionInstanceKey)
     }
@@ -356,6 +388,8 @@ struct MaskAdjustments: Codable, Equatable, Hashable {
     var structure: Double = 0
     /// -100…100
     var dehaze: Double = 0
+    /// Optical lens blur (0…100; 0/nil = sharp) applied inside this mask.
+    var blur: Double? = nil
 
     // Per-mask Lightroom-style Tone Curve (parametric + RGB / R / G / B point curves).
     // Optional so untouched masks stay compact and existing saved recipes decode seamlessly.
@@ -371,6 +405,10 @@ struct MaskAdjustments: Codable, Equatable, Hashable {
     var blackPointValue: Double {
         get { blackPoint ?? 0 }
         set { blackPoint = newValue == 0 ? nil : newValue }
+    }
+    var blurValue: Double {
+        get { blur ?? 0 }
+        set { blur = newValue <= 0 ? nil : min(newValue, 100) }
     }
     var curveHighlightsValue: Double {
         get { curveHighlights ?? 0 }
@@ -443,7 +481,7 @@ struct MaskAdjustments: Codable, Equatable, Hashable {
     var isIdentity: Bool {
         exposure == 0 && highlights == 0 && shadows == 0 && blackPointValue == 0 && contrast == 0
             && warmth == 0 && tint == 0 && saturation == 0 && structure == 0 && dehaze == 0
-            && !hasAnyCurve
+            && blurValue == 0 && !hasAnyCurve
     }
 
     /// Adjustments that act on linear scene light before the film stock renders.
@@ -453,7 +491,7 @@ struct MaskAdjustments: Codable, Equatable, Hashable {
 
     /// Adjustments applied after the film stock (or all adjustments on Original).
     var hasPostFilmChanges: Bool {
-        contrast != 0 || saturation != 0 || structure != 0 || dehaze != 0 || hasAnyCurve
+        contrast != 0 || saturation != 0 || structure != 0 || dehaze != 0 || blurValue > 0 || hasAnyCurve
     }
 
     /// True if this mask darkens bright areas, so film RAWs keep highlight recovery headroom.
