@@ -467,7 +467,7 @@ struct EditorView: View {
             }
     }
 
-    private var editorContent: some View {
+    private var editorLayout: some View {
         VStack(spacing: 0) {
             header
             infoRow
@@ -505,90 +505,98 @@ struct EditorView: View {
             if !Task.isCancelled { cropper.setHorizon(angle) }
         }
         .sensoryFeedback(.selection, trigger: selectionTick)
-        // Auto-collapse `+ More` whenever switching between panels, and sync mask mode/assets.
-        .onChange(of: tool) { _, next in
-            if showMoreInTool { showMoreInTool = false }
-            if next == .mask {
-                session.ensureMaskAssets()
-                ensureValidMaskSelection()
-                if activeMask?.kind == .select || activeMask?.kind == .foreground { session.prewarmSAMIfNeeded() }
-                if selectedMaskID != nil { flashMaskOverlay() }
-            } else {
-                isRefiningMask = false
-                showingMaskCreator = false
+    }
+
+    private var editorToolObservers: some View {
+        editorLayout
+            // Auto-collapse `+ More` whenever switching between panels, and sync mask mode/assets.
+            .onChange(of: tool) { _, next in
+                if showMoreInTool { showMoreInTool = false }
+                if next == .mask {
+                    session.ensureMaskAssets()
+                    ensureValidMaskSelection()
+                    if activeMask?.kind == .select || activeMask?.kind == .foreground { session.prewarmSAMIfNeeded() }
+                    if selectedMaskID != nil { flashMaskOverlay() }
+                } else {
+                    isRefiningMask = false
+                    showingMaskCreator = false
+                    brushCursor = nil
+                    liveMaskShape = nil
+                    session.liveMaskStroke = nil
+                    session.liveMaskRegion = nil
+                }
+                syncMaskOverlay()
+            }
+            .onChange(of: isRefiningMask) { _, refining in
                 brushCursor = nil
                 liveMaskShape = nil
                 session.liveMaskStroke = nil
                 session.liveMaskRegion = nil
+                maskOverlayPinned = refining
+                if refining && maskRefineTool != .brush { session.prewarmSAMIfNeeded() }
+                syncMaskOverlay()
             }
-            syncMaskOverlay()
-        }
-        .onChange(of: isRefiningMask) { _, refining in
-            brushCursor = nil
-            liveMaskShape = nil
-            session.liveMaskStroke = nil
-            session.liveMaskRegion = nil
-            maskOverlayPinned = refining
-            if refining && maskRefineTool != .brush { session.prewarmSAMIfNeeded() }
-            syncMaskOverlay()
-        }
-        .onChange(of: maskSyncKey) { _, _ in
-            ensureValidMaskSelection()
-            syncMaskOverlay()
-        }
-        .onChange(of: isMixerTab) { _, active in
-            if !active {
-                isMixerPicking = false
-                mixerIsolateActive = false
-                eyedropperCursor = nil
-                eyedropperSample = nil
-                session.mixerIsolate = nil
-            } else {
-                // Pre-warm the tiny 256 px pre-mixer buffer so tapping Pick is instantaneous.
-                session.prepareMixerSampleBuffer()
+            .onChange(of: maskSyncKey) { _, _ in
+                ensureValidMaskSelection()
+                syncMaskOverlay()
             }
-        }
-        .onChange(of: isMixerPicking) { _, picking in
-            if picking {
-                session.prepareMixerSampleBuffer()
-            } else {
-                eyedropperCursor = nil
-                eyedropperSample = nil
+            .onChange(of: isMixerTab) { _, active in
+                if !active {
+                    isMixerPicking = false
+                    mixerIsolateActive = false
+                    eyedropperCursor = nil
+                    eyedropperSample = nil
+                    session.mixerIsolate = nil
+                } else {
+                    // Pre-warm the tiny 256 px pre-mixer buffer so tapping Pick is instantaneous.
+                    session.prepareMixerSampleBuffer()
+                }
             }
-            syncMixerIsolate()
-        }
-        .onChange(of: mixerIsolateSyncKey) { _, _ in
-            syncMixerIsolate()
-        }
-        .onChange(of: isFocusTab) { _, active in
-            if active {
-                session.ensureMaskAssets()
-            } else {
-                focusMapPinned = false
-                focusMapFlash = false
-                focusFlashTask?.cancel()
-                focusTapPushedUndo = false
+            .onChange(of: isMixerPicking) { _, picking in
+                if picking {
+                    session.prepareMixerSampleBuffer()
+                } else {
+                    eyedropperCursor = nil
+                    eyedropperSample = nil
+                }
+                syncMixerIsolate()
             }
-            syncFocusMap()
-        }
-        .onChange(of: focusSyncKey) { _, _ in
-            syncFocusMap()
-        }
-        .onChange(of: MLModelManager.shared.revision) { _, _ in
-            session.reloadMaskAssets(clearAssets: true)
-        }
-        .task(id: MLModelManager.shared.lastRuntimeNotice?.id) {
-            guard MLModelManager.shared.lastRuntimeNotice != nil else { return }
-            try? await Task.sleep(for: .seconds(6))
-            if !Task.isCancelled { MLModelManager.shared.dismissNotice() }
-        }
-        .task(id: actionNotice?.id) {
-            guard actionNotice != nil else { return }
-            try? await Task.sleep(for: .milliseconds(1200))
-            if !Task.isCancelled {
-                withAnimation(.easeOut(duration: 0.2)) { actionNotice = nil }
+            .onChange(of: mixerIsolateSyncKey) { _, _ in
+                syncMixerIsolate()
             }
-        }
+    }
+
+    private var editorContent: some View {
+        editorToolObservers
+            .onChange(of: isFocusTab) { _, active in
+                if active {
+                    session.ensureMaskAssets()
+                } else {
+                    focusMapPinned = false
+                    focusMapFlash = false
+                    focusFlashTask?.cancel()
+                    focusTapPushedUndo = false
+                }
+                syncFocusMap()
+            }
+            .onChange(of: focusSyncKey) { _, _ in
+                syncFocusMap()
+            }
+            .onChange(of: MLModelManager.shared.revision) { _, _ in
+                session.reloadMaskAssets(clearAssets: true)
+            }
+            .task(id: MLModelManager.shared.lastRuntimeNotice?.id) {
+                guard MLModelManager.shared.lastRuntimeNotice != nil else { return }
+                try? await Task.sleep(for: .seconds(6))
+                if !Task.isCancelled { MLModelManager.shared.dismissNotice() }
+            }
+            .task(id: actionNotice?.id) {
+                guard actionNotice != nil else { return }
+                try? await Task.sleep(for: .milliseconds(1200))
+                if !Task.isCancelled {
+                    withAnimation(.easeOut(duration: 0.2)) { actionNotice = nil }
+                }
+            }
     }
 
     // MARK: Header
