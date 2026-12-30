@@ -65,11 +65,13 @@ enum MaskEngine {
         let personInstances: [InstanceMatte]
         /// Individual foreground object instances (`VNGenerateForegroundInstanceMaskRequest`).
         let subjectInstances: [InstanceMatte]
-        /// Normalized depth map (`0 = far / sky`, `1 = near / foreground`), from Depth Anything V2
-        /// or Apple embedded ProRAW/Portrait disparity/depth.
+        /// Normalized depth map (`0 = far / sky`, `1 = near / foreground`), from embedded
+        /// iPhone hardware disparity/depth or on-device CoreML Depth Anything V2 Small.
         let depth: [Float]?
         /// Human-readable source of `depth` for diagnostics/UI.
         let depthSource: String?
+        /// True when the original photo file contains an embedded iPhone depth/disparity map.
+        let hasEmbeddedDepth: Bool
         /// Lazy per-shot CoreML SAM 2.1 Tiny session (encodes only on first SAM Tap/Box).
         let sam2: SAM2Session?
         /// True when semantic Vision/Apple extraction has completed (vs lightweight guide-only).
@@ -135,8 +137,8 @@ enum MaskEngine {
         init(width: Int, height: Int, guideLuma: [Float], guideRGB: [Float],
              appleSky: [Float]?, skyFallback: [Float], people: [Float]?, subject: [Float]?,
              personInstances: [InstanceMatte] = [], subjectInstances: [InstanceMatte] = [],
-             depth: [Float]? = nil, depthSource: String? = nil, sam2: SAM2Session? = nil,
-             hasSemantic: Bool) {
+             depth: [Float]? = nil, depthSource: String? = nil, hasEmbeddedDepth: Bool = false,
+             sam2: SAM2Session? = nil, hasSemantic: Bool) {
             self.width = width
             self.height = height
             self.guideLuma = guideLuma
@@ -149,6 +151,7 @@ enum MaskEngine {
             self.subjectInstances = subjectInstances
             self.depth = depth
             self.depthSource = depthSource
+            self.hasEmbeddedDepth = hasEmbeddedDepth
             self.sam2 = sam2
             self.hasSemantic = hasSemantic
         }
@@ -216,7 +219,7 @@ enum MaskEngine {
             return (hasDepth ? "Classic + Depth Barrier\(gpuTag)" : "Classic OKLab Edge\(gpuTag)", hasDepth)
         case .depth:
             if let src = assets?.depthSource {
-                return ("\(src)\(gpuTag)", src.contains("Depth Anything"))
+                return ("\(src)\(gpuTag)", src.contains("Depth Anything") || src.contains("iPhone"))
             }
             return ("No Depth Map", false)
         case .sky:
@@ -2681,11 +2684,22 @@ enum MaskEngine {
             peopleArr = renderGrey(cachedPeople.people, width: w, height: h)
         }
 
-        // 3. Depth map: prefer on-device CoreML Depth Anything V2 Small when enabled & downloaded,
-        // else fall back to embedded Apple ProRAW/Portrait disparity/depth.
+        // 3. Depth map resolution:
+        //    - `.auto` (default): prefer real embedded iPhone LiDAR/Portrait disparity/depth
+        //      when present (instant, calibrated hardware depth, zero ML latency); otherwise
+        //      fall back to on-device CoreML Depth Anything V2 Small.
+        //    - `.iphone`: use embedded iPhone depth map only.
+        //    - `.ml`: force Depth Anything V2 even when an iPhone depth map is embedded.
         var depthArr = embeddedDepthArr
-        if options.depthMLEnabled && MLModelStorage.isInstalled(.depthAnythingV2),
-           let mlDepth = DepthAnythingRunner.predict(from: source, width: w, height: h) {
+        let wantsMLDepth: Bool = {
+            guard options.depthMLEnabled && MLModelStorage.isInstalled(.depthAnythingV2) else { return false }
+            switch options.depthPreference {
+            case .auto: return embeddedDepthArr == nil
+            case .iphone: return false
+            case .ml: return true
+            }
+        }()
+        if wantsMLDepth, let mlDepth = DepthAnythingRunner.predict(from: source, width: w, height: h) {
             depthArr = mlDepth
             depthSource = "Depth Anything V2"
         }
@@ -2699,8 +2713,9 @@ enum MaskEngine {
                            appleSky: appleSkyArr, skyFallback: skyFallback,
                            people: peopleArr, subject: subjectArr,
                            personInstances: personInstances, subjectInstances: subjectInstances,
-                           depth: depthArr, depthSource: depthSource, sam2: samSession,
-                           hasSemantic: true)
+                           depth: depthArr, depthSource: depthSource,
+                           hasEmbeddedDepth: embeddedDepthArr != nil,
+                           sam2: samSession, hasSemantic: true)
         if !logName.isEmpty {
             let totalMs = Int(Date().timeIntervalSince(start) * 1000)
             Diag.log(.editor, String(format: "mask assets %@: built in %ld ms (%ld×%ld, sky=%d, people=%d[%d], subject=%d[%d], depth=%@)",
@@ -2730,7 +2745,7 @@ enum MaskEngine {
     static func assets(for shot: Shot, in dir: URL, options: MaskEngineOptions = .load()) -> Assets? {
         let original = ShotRenderer.originalURL(for: shot, in: dir)
         let stamp = AppleToneMap.fileStamp(original)
-        let mlKey = "\(options.depthMLEnabled && MLModelStorage.isInstalled(.depthAnythingV2) ? 1 : 0)|\(options.visionInstances ? 1 : 0)"
+        let mlKey = "\(options.depthMLEnabled && MLModelStorage.isInstalled(.depthAnythingV2) ? 1 : 0)|\(options.depthPreference.rawValue)|\(options.visionInstances ? 1 : 0)"
         let key = "\(shot.id.uuidString)|\(stamp.size)|\(stamp.date)|\(mlKey)" as NSString
         if let hit = assetCache.object(forKey: key) { return hit }
 

@@ -180,7 +180,7 @@ enum LensBlur {
     /// Human-readable description of what's driving Focus Blur for the canvas chip.
     static func activeSourceLabel(recipe: EditRecipe, assets: MaskEngine.Assets?) -> (label: String, isML: Bool) {
         if let src = assets?.depthSource {
-            return (src, src.contains("Depth Anything"))
+            return (src, src.contains("Depth Anything") || src.contains("iPhone"))
         }
         if recipe.focusPoint == nil, (assets?.subject != nil || assets?.people != nil) {
             return ("Vision Subject", false)

@@ -156,4 +156,34 @@ final class PhotoPlannerTests: XCTestCase {
         s.resolution = .standard
         XCTAssertTrue(PhotoPlanner.decide(s, burst: false, caps: .init()).standardDimensions)
     }
+
+    func testCaptureDepthShootsHEIFWithDepthNeverWithRAW() {
+        var s = CameraSettings()
+        s.captureDepth = true
+
+        // Back LiDAR / Dual camera with depth enabled: shoots 12 MP HEIF + embedded depth, no fallback toast.
+        let depthCaps = PhotoPlanner.Capabilities(bayerRAW: false, proRAW: false, hevc: true, flash: true, zoomed: false, depth: true)
+        let d = PhotoPlanner.decide(s, burst: false, caps: depthCaps)
+        XCTAssertEqual(d.raw, .none)
+        XCTAssertTrue(d.depth)
+        XCTAssertTrue(d.standardDimensions)
+        XCTAssertEqual(d.prioritization, .quality)
+        XCTAssertNil(d.fallbackNote)
+
+        // Burst never requests depth or RAW.
+        let burst = PhotoPlanner.decide(s, burst: true, caps: depthCaps)
+        XCTAssertEqual(burst.raw, .none)
+        XCTAssertFalse(burst.depth)
+
+        // Front TrueDepth camera (no RAW, depth supported) captures depth automatically even when captureDepth is off.
+        let front = PhotoPlanner.decide(CameraSettings(), burst: false, caps: depthCaps)
+        XCTAssertEqual(front.raw, .none)
+        XCTAssertTrue(front.depth)
+
+        // Regular RAW camera: RAW wins when captureDepth is off, and depth is strictly false.
+        let rawCaps = PhotoPlanner.Capabilities(bayerRAW: true, proRAW: true, hevc: true, flash: true, zoomed: false, depth: true)
+        let proRAW = PhotoPlanner.decide(CameraSettings(), burst: false, caps: rawCaps)
+        XCTAssertEqual(proRAW.raw, .proRAW)
+        XCTAssertFalse(proRAW.depth, "AVFoundation forbids depth delivery on RAW photo settings")
+    }
 }

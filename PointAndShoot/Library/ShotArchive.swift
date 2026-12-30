@@ -239,30 +239,49 @@ enum ShotArchive {
             let pickerRAW = provider.registeredTypeIdentifiers.first { id in
                 UTType(id)?.conforms(to: .rawImage) == true
             }
-            var raw: (data: Data, fileExtension: String, fallbackDate: Date?)?
+            var picked: (data: Data, fileExtension: String, kind: Shot.Kind, fallbackDate: Date?)?
             if let type = pickerRAW, let data = await loadData(provider, type: type) {
-                raw = (data, UTType(type)?.preferredFilenameExtension ?? "dng", nil)
+                picked = (data, UTType(type)?.preferredFilenameExtension ?? "dng", .imported, nil)
             }
-            if raw == nil, let id = item.assetIdentifier {
+            if picked == nil, let id = item.assetIdentifier {
                 switch await libraryRAW(assetID: id) {
-                case .found(let data, let ext, let created): raw = (data, ext, created)
-                case .noAccess: result.needAccess += 1; continue
-                case .failed: result.failed += 1; continue
-                case .missing: break
+                case .found(let data, let ext, let created):
+                    picked = (data, ext, .imported, created)
+                case .noAccess:
+                    result.needAccess += 1; continue
+                case .failed:
+                    result.failed += 1; continue
+                case .missing:
+                    // Not a RAW — check if it's an iPhone Portrait / Next-Gen Portrait HEIC/JPEG
+                    // with an embedded Apple hardware depth/disparity map.
+                    if let depthPhoto = await libraryDepthPhoto(assetID: id) {
+                        picked = (depthPhoto.data, depthPhoto.ext, .processed, depthPhoto.created)
+                    }
                 }
             }
-            guard let raw else {
+            if picked == nil {
+                // Fallback for picker items without assetIdentifier (e.g. limited picker):
+                // check if the provided HEIC/JPEG carries an embedded iPhone depth map.
+                let photoTypes = [UTType.heic.identifier, UTType.jpeg.identifier]
+                if let type = photoTypes.first(where: { provider.hasItemConformingToTypeIdentifier($0) }),
+                   let data = await loadData(provider, type: type),
+                   PeopleMask.hasEmbeddedDepth(in: data) {
+                    let ext = UTType(type)?.preferredFilenameExtension ?? "heic"
+                    picked = (data, ext, .processed, nil)
+                }
+            }
+            guard let picked else {
                 if pickerRAW != nil {
                     result.failed += 1
                 } else {
-                    Diag.log(.importer, "pick has no RAW: \(provider.registeredTypeIdentifiers.joined(separator: ", "))")
+                    Diag.log(.importer, "pick has no RAW or iPhone depth map: \(provider.registeredTypeIdentifiers.joined(separator: ", "))")
                     result.notRAW += 1
                 }
                 continue
             }
-            let captured = captureDate(of: raw.data) ?? raw.fallbackDate ?? Date()
-            if store.duplicate(of: raw.data, captured: captured) != nil {
-                if let held = ImportDuplicates.hold(data: raw.data, fileExtension: raw.fileExtension, captured: captured) {
+            let captured = captureDate(of: picked.data) ?? picked.fallbackDate ?? Date()
+            if store.duplicate(of: picked.data, captured: captured) != nil {
+                if let held = ImportDuplicates.hold(data: picked.data, fileExtension: picked.fileExtension, captured: captured) {
                     result.duplicates.append(held)
                 } else {
                     result.failed += 1
@@ -270,11 +289,11 @@ enum ShotArchive {
                 continue
             }
             do {
-                try await store.add(original: raw.data, fileExtension: raw.fileExtension, kind: .imported,
+                try await store.add(original: picked.data, fileExtension: picked.fileExtension, kind: picked.kind,
                                     capturePreview: nil, recipe: grade, captured: captured)
                 result.imported += 1
             } catch {
-                Diag.error(.importer, "couldn't import a RAW from Photos", error)
+                Diag.error(.importer, "couldn't import photo from Photos", error)
                 result.failed += 1
             }
         }
@@ -318,6 +337,25 @@ enum ShotArchive {
         Diag.log(.importer, "RAW from the photo library (\(resource.type == .alternatePhoto ? "RAW+JPEG pair" : "RAW"), "
                  + "\(resource.uniformTypeIdentifier), \(data.count / 1024) KB)")
         return .found(data, ext, created: asset.creationDate)
+    }
+
+    /// Reads the untouched original HEIC/JPEG for an iPhone Portrait / Next-Gen Portrait asset
+    /// when it contains an embedded Apple depth/disparity auxiliary map.
+    static func libraryDepthPhoto(assetID: String) async -> (data: Data, ext: String, created: Date?)? {
+        let options = PHFetchOptions()
+        options.includeHiddenAssets = true
+        options.includeAssetSourceTypes = [.typeUserLibrary, .typeCloudShared, .typeiTunesSynced]
+        guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [assetID], options: options).firstObject,
+              let resource = PhotoLibrary.primaryPhotoResource(for: asset),
+              let data = await PhotoLibrary.data(for: resource),
+              PeopleMask.hasEmbeddedDepth(in: data) else {
+            return nil
+        }
+        let rawExt = (resource.originalFilename as NSString).pathExtension.lowercased()
+        let utiExt = UTType(resource.uniformTypeIdentifier)?.preferredFilenameExtension
+        let ext = !rawExt.isEmpty ? rawExt : (utiExt ?? "heic")
+        Diag.log(.importer, "iPhone depth photo from library (\(resource.uniformTypeIdentifier), \(data.count / 1024) KB)")
+        return (data, ext, asset.creationDate)
     }
 
     private static func loadData(_ provider: NSItemProvider, type: String) async -> Data? {

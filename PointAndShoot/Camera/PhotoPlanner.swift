@@ -20,6 +20,9 @@ struct PhotoDecision: Equatable {
     var flash = false
     /// 12 MP-class dimensions instead of the sensor's maximum.
     var standardDimensions = true
+    /// Embed Apple's calibrated hardware depth map (`AVDepthData`) in the HEIF photo.
+    /// Strictly false whenever `raw != .none` or `burst == true` (AVFoundation rejects RAW + depth).
+    var depth = false
     var fallbackNote: String?
 }
 
@@ -32,6 +35,8 @@ enum PhotoPlanner {
         var flash = true
         /// The device's videoZoomFactor is above 1 (pinch zoom or a cropped lens).
         var zoomed = false
+        /// True when `photoOutput.isDepthDataDeliveryEnabled` is active on the current camera.
+        var depth = false
     }
 
     static func decide(_ s: CameraSettings, burst: Bool, caps: Capabilities) -> PhotoDecision {
@@ -39,6 +44,10 @@ enum PhotoPlanner {
         d.heif = caps.hevc
         if burst {
             d.raw = .none
+        } else if s.captureDepth && caps.depth {
+            // Explicit iPhone hardware depth mode (LiDAR / Dual / Triple camera): HEIF + embedded depth map.
+            d.raw = .none
+            d.depth = true
         } else if s.shootsProRAW && caps.proRAW {
             d.raw = .proRAW
         } else if caps.bayerRAW && !caps.zoomed {
@@ -50,6 +59,10 @@ enum PhotoPlanner {
                                          : "No Bayer RAW on this lens, so this shot is ProRAW"
         } else {
             d.raw = .none
+            if caps.depth {
+                // Processed-only camera with hardware depth (e.g. Front TrueDepth): capture depth automatically.
+                d.depth = true
+            }
             d.fallbackNote = caps.bayerRAW
                 ? "Zoomed in: this lens's RAW needs 1×, so this shot is \(caps.hevc ? "HEIF" : "JPEG")"
                 : "No RAW on this lens, so this shot is \(caps.hevc ? "HEIF" : "JPEG")"
@@ -64,8 +77,8 @@ enum PhotoPlanner {
             d.prioritization = .quality
             d.standardDimensions = s.resolution == .standard
         case .none:
-            d.prioritization = burst ? .speed : .balanced
-            d.standardDimensions = burst || s.resolution == .standard
+            d.prioritization = burst ? .speed : (d.depth ? .quality : .balanced)
+            d.standardDimensions = burst || d.depth || s.resolution == .standard
         }
         d.flash = !burst && caps.flash && s.flash != .off
         return d

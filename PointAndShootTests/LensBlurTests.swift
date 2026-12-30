@@ -189,4 +189,54 @@ final class LensBlurTests: XCTestCase {
         XCTAssertLessThan(focusStd, sharpStd * 0.55, "Texture -> Focus visibly blurs outer corners")
         XCTAssertLessThan(maskBlurStd, sharpStd * 0.55, "Mask -> Detail -> Blur visibly blurs masked corners")
     }
+
+    func testFillDepthHolesRepairsNaNAndZeroOcclusionGaps() {
+        // 4x3 disparity map with NaN, Inf, 0, and negative occlusion holes.
+        let raw: [Float] = [
+            0.20, .nan, 0.0, 0.80,
+            .nan, .nan, .nan, .nan,
+            -0.5, 0.40, .infinity, 0.90,
+        ]
+        let filled = PeopleMask.fillDepthHoles(raw, width: 4, height: 3)
+        XCTAssertEqual(filled.count, raw.count)
+        XCTAssertTrue(filled.allSatisfy { $0.isFinite && $0 > 0 }, "Every hole must be repaired to a positive finite disparity")
+        // Valid samples stay exact.
+        XCTAssertEqual(filled[0], 0.20, accuracy: 1e-6)
+        XCTAssertEqual(filled[3], 0.80, accuracy: 1e-6)
+        XCTAssertEqual(filled[9], 0.40, accuracy: 1e-6)
+        XCTAssertEqual(filled[11], 0.90, accuracy: 1e-6)
+        // Middle all-hole row gets filled vertically from neighboring rows.
+        XCTAssertGreaterThan(filled[4], 0.15)
+        XCTAssertGreaterThan(filled[7], 0.70)
+    }
+
+    func testDepthSourcePreferenceAndIPhoneSourceLabel() {
+        let suite = UserDefaults(suiteName: "LensBlurTests.\(UUID().uuidString)")!
+        defer { suite.removePersistentDomain(forName: suite.description) }
+
+        var opts = MaskEngineOptions.load(suite)
+        XCTAssertEqual(opts.depthPreference, .auto, "Auto prefers embedded iPhone depth maps by default")
+
+        for pref in DepthSourcePreference.allCases {
+            opts.depthPreference = pref
+            opts.save(suite)
+            XCTAssertEqual(MaskEngineOptions.load(suite).depthPreference, pref)
+        }
+
+        let assets = MaskEngine.Assets(
+            width: 4, height: 4,
+            guideLuma: [Float](repeating: 0.5, count: 16),
+            guideRGB: [Float](repeating: 0.5, count: 48),
+            appleSky: nil,
+            skyFallback: [Float](repeating: 0, count: 16),
+            people: nil, subject: nil,
+            depth: [Float](repeating: 0.5, count: 16),
+            depthSource: "iPhone Disparity",
+            hasEmbeddedDepth: true,
+            hasSemantic: true
+        )
+        let label = LensBlur.activeSourceLabel(recipe: EditRecipe(), assets: assets)
+        XCTAssertEqual(label.label, "iPhone Disparity")
+        XCTAssertTrue(label.isML, "iPhone Disparity chip should be highlighted as a real depth source")
+    }
 }

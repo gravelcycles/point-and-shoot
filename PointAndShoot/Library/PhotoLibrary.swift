@@ -437,6 +437,13 @@ enum PhotoLibrary {
         return resources.first { $0.type == .alternatePhoto } ?? resources.first(where: isRAWResource)
     }
 
+    /// The untouched original processed photo resource (`.photo`: HEIC/JPEG) behind an asset,
+    /// preserving embedded iPhone Portrait / Next-Gen Portrait disparity maps and mattes.
+    static func primaryPhotoResource(for asset: PHAsset) -> PHAssetResource? {
+        let resources = PHAssetResource.assetResources(for: asset)
+        return resources.first { $0.type == .photo }
+    }
+
     /// Fetches the bytes of a Photos resource (downloading from iCloud if needed).
     static func data(for resource: PHAssetResource) async -> Data? {
         await withCheckedContinuation { cont in

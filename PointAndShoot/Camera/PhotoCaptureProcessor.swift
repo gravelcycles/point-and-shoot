@@ -90,6 +90,9 @@ final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
             }
         } else {
             processedData = data
+            if photo.depthData != nil || photo.portraitEffectsMatte != nil {
+                Diag.log(.capture, "hardware depth captured: depth \(photo.depthData != nil ? "yes" : "no"), portrait matte \(photo.portraitEffectsMatte != nil ? "yes" : "no")")
+            }
         }
         if !sentThumbnail, let cg = photo.previewCGImageRepresentation() {
             sentThumbnail = true

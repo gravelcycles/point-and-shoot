@@ -1092,6 +1092,30 @@ struct MaskEngineSheet: View {
                 }
 
                 Section {
+                    Picker("Depth Source", selection: Binding(
+                        get: { options.depthPreference },
+                        set: { next in
+                            Haptics.selectionChanged()
+                            options.depthPreference = next
+                            options.save()
+                            onChanged(true)
+                        }
+                    )) {
+                        ForEach(DepthSourcePreference.allCases) { p in
+                            Text(p.label).tag(p)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("editor.mask.engine.depthPreference")
+
+                    Text(options.depthPreference.detail)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                } header: {
+                    Text("Focus Blur & Depth Maps")
+                }
+
+                Section {
                     pipelineRow(task: "Tap & Box Select", engine: activeTapBoxEngineDescription)
                     pipelineRow(task: "All Similar Match", engine: "OKLab Color + Texture")
                     pipelineRow(task: "Depth & Edge Barrier", engine: activeDepthEngineDescription)
@@ -1225,10 +1249,15 @@ struct MaskEngineSheet: View {
     }
 
     private var activeDepthEngineDescription: String {
-        if options.depthMLEnabled && MLModelStorage.isInstalled(.depthAnythingV2) {
-            return "Depth Anything V2 (CPU/AMX)"
+        let mlReady = options.depthMLEnabled && MLModelStorage.isInstalled(.depthAnythingV2)
+        switch options.depthPreference {
+        case .auto:
+            return mlReady ? "iPhone Depth → Depth Anything V2" : "iPhone Depth (Portrait / LiDAR)"
+        case .iphone:
+            return "iPhone Depth only (Portrait / LiDAR)"
+        case .ml:
+            return mlReady ? "Depth Anything V2 (forced)" : "iPhone Depth (AI not installed)"
         }
-        return "ProRAW / Portrait Depth only"
     }
 
     private func pipelineRow(task: String, engine: String) -> some View {

@@ -130,6 +130,8 @@ final class CameraController: NSObject {
     private(set) var lenses: [Lens] = []
     /// The back cameras can run together (a virtual multi-camera device exists).
     private(set) var allLensesAvailable = false
+    /// A back depth camera (LiDAR or dual/triple camera) can embed hardware depth maps.
+    private(set) var depthCaptureAvailable = false
     private(set) var currentLens: Lens?
     private(set) var zoomFactor: CGFloat = 1
     private(set) var isSwitchingLens = false
@@ -202,6 +204,8 @@ final class CameraController: NSObject {
     @ObservationIgnored private var inFlightAllLenses: [Int64: AllLensesCaptureProcessor] = [:]
     /// All lenses at once: the back camera as the virtual multi-camera device (session queue).
     @ObservationIgnored private var virtualLens: Lens?
+    /// Back depth camera (LiDAR or multi-camera) for hardware depth-map capture (session queue).
+    @ObservationIgnored private var depthLens: Lens?
     /// Formats that came back empty with constituent delivery since the last reconfigure.
     @ObservationIgnored private var allLensesFailed: Set<AllLenses.Format> = []
     /// Tracks whether the UI currently wants the capture session running (guards `startSession`
@@ -433,7 +437,7 @@ final class CameraController: NSObject {
         // ProRAW on or off in the photo output needs a reconfigure; looks don't. So does
         // switching between the single lenses and all of them.
         if old.shootsProRAW != s.shootsProRAW || Self.proRAWActive(old) != Self.proRAWActive(s)
-            || old.allLenses != s.allLenses {
+            || old.allLenses != s.allLenses || old.captureDepth != s.captureDepth {
             reconfigure(s, lens: currentLens)
         }
     }
@@ -512,12 +516,34 @@ final class CameraController: NSObject {
                 result.append(Lens(device: device, zoom: 2, focalLength: f * 2))
             }
         }
-        if let front = discovery.devices.first(where: { $0.position == .front }) {
+        // Prefer TrueDepth on the front camera (supports calibrated hardware depth maps;
+        // front camera never shoots RAW anyway), falling back to front wide-angle.
+        let frontTrueDepth = AVCaptureDevice.DiscoverySession(
+            deviceTypes: [.builtInTrueDepthCamera],
+            mediaType: .video, position: .front).devices.first
+        if let front = frontTrueDepth ?? discovery.devices.first(where: { $0.position == .front }) {
             result.append(Lens(device: front, zoom: 1, focalLength: Self.focalLength(for: front)))
         }
         result = Self.withRelativeZoom(result)
         DispatchQueue.main.async { self.lenses = result }
         lensesCache = result
+
+        // Back hardware depth camera (prefers LiDAR 1× on iPhone Pro, else dual/triple camera).
+        let depthDevices = AVCaptureDevice.DiscoverySession(
+            deviceTypes: [.builtInLiDARDepthCamera, .builtInDualWideCamera, .builtInDualCamera, .builtInTripleCamera],
+            mediaType: .video, position: .back).devices
+        if let depthDev = depthDevices.first {
+            let main = result.first { $0.position == .back && $0.zoom == 1 && $0.device.deviceType == .builtInWideAngleCamera }
+            let switchOvers = depthDev.virtualDeviceSwitchOverVideoZoomFactors.map { CGFloat(truncating: $0) }
+            let hasUltraWide = depthDev.constituentDevices.contains { $0.deviceType == .builtInUltraWideCamera }
+            let z: CGFloat = depthDev.deviceType == .builtInLiDARDepthCamera ? 1 : AllLenses.mainZoom(hasUltraWide: hasUltraWide, switchOvers: switchOvers)
+            depthLens = Lens(device: depthDev, zoom: z, focalLength: main?.focalLength ?? 26, relativeZoom: 1)
+            Diag.log(.session, "depth camera: \(depthDev.localizedName) (zoom \(z))")
+        } else {
+            depthLens = nil
+        }
+        let depthAvailable = depthLens != nil
+        DispatchQueue.main.async { self.depthCaptureAvailable = depthAvailable }
 
         // The back cameras as one device, for All lenses at once: the one with most lenses.
         let virtual = AVCaptureDevice.DiscoverySession(
@@ -542,12 +568,15 @@ final class CameraController: NSObject {
         DispatchQueue.main.async { self.allLensesAvailable = available }
     }
 
-    /// The lens a reconfigure should open: the virtual device for the back camera while All
-    /// lenses at once is on, never the virtual device once it's off.
+    /// The lens a reconfigure should open: the virtual device for All lenses, or the hardware
+    /// depth camera while `captureDepth` is on, never lingering on either once turned off.
     private func resolvedLens(_ lens: Lens?, for s: CameraSettings) -> Lens? {
         var target = lens ?? initialLens(for: s)
-        if target?.device.isVirtualDevice == true && !s.allLenses { target = initialLens(for: s) }
-        if s.allLenses, target?.position == .back, let virtualLens { target = virtualLens }
+        if target?.position == .back && target?.device.isVirtualDevice == true && !s.allLenses && !s.captureDepth {
+            target = initialLens(for: s)
+        }
+        if s.allLenses, target?.position == .back, let virtualLens { return virtualLens }
+        if s.captureDepth, target?.position == .back, let depthLens { return depthLens }
         return target
     }
 
@@ -748,17 +777,17 @@ final class CameraController: NSObject {
             photoOutput.isAppleProRAWEnabled = Self.proRAWActive(s)
         }
         // All lenses at once: one photo per constituent camera from a single request.
-        if device.isVirtualDevice {
+        if s.allLenses && device.isVirtualDevice {
             // ProRAW can rule constituent delivery out (on the owner's 12 Pro the first try
             // shot one 1× ProRAW: "i only see 1 photo and it's 1x proraw"). All lenses wins:
             // ProRAW goes off for this mode, and each lens comes back as HEIF/JPEG instead.
-            if s.allLenses, !photoOutput.isVirtualDeviceConstituentPhotoDeliverySupported, photoOutput.isAppleProRAWEnabled {
+            if !photoOutput.isVirtualDeviceConstituentPhotoDeliverySupported, photoOutput.isAppleProRAWEnabled {
                 photoOutput.isAppleProRAWEnabled = false
                 Diag.log(.session, "all lenses: constituent delivery needs ProRAW off: "
                          + (photoOutput.isVirtualDeviceConstituentPhotoDeliverySupported ? "now supported" : "still not supported"))
             }
             if photoOutput.isVirtualDeviceConstituentPhotoDeliverySupported {
-                photoOutput.isVirtualDeviceConstituentPhotoDeliveryEnabled = s.allLenses
+                photoOutput.isVirtualDeviceConstituentPhotoDeliveryEnabled = true
             }
             let raws = photoOutput.availableRawPhotoPixelFormatTypes
             Diag.log(.session, "all lenses: constituent delivery \(photoOutput.isVirtualDeviceConstituentPhotoDeliverySupported ? "supported" : "NOT supported"), "
@@ -767,6 +796,19 @@ final class CameraController: NSObject {
                      + "max \(photoOutput.maxPhotoDimensions.width)×\(photoOutput.maxPhotoDimensions.height)")
         } else if photoOutput.isVirtualDeviceConstituentPhotoDeliverySupported {
             photoOutput.isVirtualDeviceConstituentPhotoDeliveryEnabled = false
+        }
+        // Enable hardware depth + portrait matte delivery on depth-capable cameras (LiDAR / Dual /
+        // Triple in Capture Depth mode, or Front TrueDepth) whenever ProRAW and constituent
+        // delivery are off (mutually exclusive in AVFoundation).
+        let canDeliverDepth = photoOutput.isDepthDataDeliverySupported
+            && !photoOutput.isAppleProRAWEnabled
+            && !photoOutput.isVirtualDeviceConstituentPhotoDeliveryEnabled
+            && (s.captureDepth || device.position == .front)
+        if photoOutput.isDepthDataDeliverySupported {
+            photoOutput.isDepthDataDeliveryEnabled = canDeliverDepth
+        }
+        if photoOutput.isPortraitEffectsMatteDeliverySupported {
+            photoOutput.isPortraitEffectsMatteDeliveryEnabled = canDeliverDepth
         }
         if photoOutput.isZeroShutterLagSupported { photoOutput.isZeroShutterLagEnabled = true }
         if photoOutput.isResponsiveCaptureSupported { photoOutput.isResponsiveCaptureEnabled = true }
@@ -918,7 +960,7 @@ final class CameraController: NSObject {
     /// ProRAW is switched on in the photo output exactly while it's what we'll capture
     /// (with it off, every "ProRAW" shot silently came out Bayer).
     static func proRAWActive(_ s: CameraSettings) -> Bool {
-        s.shootsProRAW
+        s.shootsProRAW && !(s.captureDepth && !s.allLenses)
     }
 
     /// The look new shots start with. Every shot keeps its RAW, so the look stays editable.
@@ -1038,7 +1080,7 @@ final class CameraController: NSObject {
     }
 
     /// The back camera is running as all lenses at once.
-    var allLensesActive: Bool { currentLens?.device.isVirtualDevice == true }
+    var allLensesActive: Bool { settings.allLenses && currentLens?.position == .back && currentLens?.device.isVirtualDevice == true }
 
     /// Back to 1× when Bayer RAW turns on.
     private func enforceZoomLock() {
@@ -1692,10 +1734,11 @@ final class CameraController: NSObject {
             proRAW: proRAWType != nil,
             hevc: photoOutput.availablePhotoCodecTypes.contains(.hevc),
             flash: device.hasFlash && photoOutput.supportedFlashModes.contains(s.flash.avMode),
-            zoomed: device.videoZoomFactor > 1.001)
+            zoomed: device.videoZoomFactor > 1.001,
+            depth: photoOutput.isDepthDataDeliveryEnabled)
         let d = PhotoPlanner.decide(s, burst: burst, caps: caps)
         Diag.log(.capture, Self.exposureReport(device))
-        Diag.log(.capture, "shot: look \(s.activeLook ?? "-") raw \(d.raw) burst \(burst) zoomed \(caps.zoomed) lens \(device.localizedName)\(d.fallbackNote.map { " · " + $0 } ?? "")")
+        Diag.log(.capture, "shot: look \(s.activeLook ?? "-") raw \(d.raw) depth \(d.depth) burst \(burst) zoomed \(caps.zoomed) lens \(device.localizedName)\(d.fallbackNote.map { " · " + $0 } ?? "")")
 
         let processedFormat: [String: Any] = [AVVideoCodecKey: d.heif ? AVVideoCodecType.hevc : .jpeg]
         let rawType: OSType? = switch d.raw {
@@ -1735,6 +1778,15 @@ final class CameraController: NSObject {
 
         if d.flash {
             photoSettings.flashMode = s.flash.avMode
+        }
+
+        if d.depth && photoOutput.isDepthDataDeliveryEnabled {
+            photoSettings.isDepthDataDeliveryEnabled = true
+            photoSettings.embedsDepthDataInPhoto = true
+            if photoOutput.isPortraitEffectsMatteDeliveryEnabled {
+                photoSettings.isPortraitEffectsMatteDeliveryEnabled = true
+                photoSettings.embedsPortraitEffectsMatteInPhoto = true
+            }
         }
 
         let all = device.activeFormat.supportedMaxPhotoDimensions.sorted { Int($0.width) * Int($0.height) < Int($1.width) * Int($1.height) }
