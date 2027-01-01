@@ -521,6 +521,8 @@ struct AlbumView: View {
     @State private var dragY: CGFloat = 0
     @GestureState private var dismissDragActive = false
     @State private var pagerTracker = AlbumPagerTracker()
+    /// Isolated live-scrub state for the album/try camera reel (never read by `AlbumView.body`).
+    @State private var scrubState = FilmstripScrubState()
     /// UI tests: latest reported zoom scale in full-screen album/try view.
     @State private var zoomProbe = "1.00"
     @State private var holdingMain = false
@@ -588,6 +590,11 @@ struct AlbumView: View {
                     if inPager && !hideBars {
                         editStrip
                             .transition(.opacity)
+                        if !sideways, let currentShot = pageID.flatMap({ id in shots.first(where: { $0.id == id }) }) {
+                            LiveInfoLine(store: store, scrubState: scrubState, fallbackShot: currentShot)
+                                .padding(.horizontal, 14)
+                                .transition(.opacity)
+                        }
                     }
                     if let progress {
                         ProgressPill(progress: progress).padding(.top, inPager ? 2 : 8)
@@ -648,7 +655,10 @@ struct AlbumView: View {
                 holdingMain = false
                 pagerTracker.pinchedDuringDrag = false
                 if TestHooks.isUITest { zoomProbe = "1.00" }
-                if id == nil { chromeHidden = false }
+                if id == nil {
+                    chromeHidden = false
+                    scrubState.shotID = nil
+                }
             }
             .onChange(of: edit) { _, _ in
                 holdingMain = false
@@ -681,7 +691,15 @@ struct AlbumView: View {
                                                      ? "Tap ♡ on a photo to add it here."
                                                      : "In the Library, select photos, then tap Album."))
         } else if let pageID, shots.contains(where: { $0.id == pageID }) {
-            pager(shots)
+            ZStack {
+                pager(shots)
+                AlbumScrubPreviewOverlay(
+                    store: store,
+                    scrubState: scrubState,
+                    attempt: holdingMain ? nil : attempt,
+                    tick: tick
+                )
+            }
         } else {
             grid(shots)
         }
@@ -945,9 +963,48 @@ struct AlbumView: View {
     private func dock(_ shots: [Shot]) -> some View {
         let count = targets(shots).count
         let disabled = count == 0 || working
-        return VStack(spacing: 2) {
-            if let pageID, !selecting, let shot = shots.first(where: { $0.id == pageID }) {
-                pageControls(shot)
+        let inPager = pageID != nil && !selecting
+        let fallbackShot = pageID.flatMap { id in shots.first(where: { $0.id == id }) }
+        let reelBinding = Binding<String?>(
+            get: { pageID?.uuidString },
+            set: { newValue in
+                if let newValue, let uuid = UUID(uuidString: newValue) {
+                    pageID = uuid
+                }
+            }
+        )
+        return VStack(spacing: sideways ? 4 : 6) {
+            if inPager, fallbackShot != nil {
+                AlbumLivePageControls(
+                    store: store,
+                    scrubState: scrubState,
+                    fallbackShot: fallbackShot,
+                    attempt: attempt,
+                    working: working,
+                    editPending: editPending,
+                    holdingMain: $holdingMain,
+                    onAdjust: { openEditor($0) },
+                    onReset: { target in
+                        guard let attempt else { return }
+                        store.resetTryVersion(attempt, for: target.id)
+                        tick += 1
+                        Haptics.impact(.light)
+                        flash("Back to “\(attempt.name)”")
+                    }
+                )
+            }
+            if inPager && !shots.isEmpty {
+                Filmstrip(
+                    store: store,
+                    shots: shots,
+                    selectedID: reelBinding,
+                    scrubState: scrubState,
+                    attempt: holdingMain ? nil : attempt,
+                    tick: tick,
+                    showFavoriteBadge: album?.isFavorites != true,
+                    cellAccessibilityID: "album.filmstrip.cell"
+                )
+                .frame(height: sideways ? 46 : 54)
             }
             HStack(spacing: 0) {
                 Button { showCompare = true } label: {
@@ -1015,61 +1072,6 @@ struct AlbumView: View {
         }
         .padding(.vertical, 6)
         .background(.bar)
-    }
-
-    /// Full screen: tweak this photo, put it back to the try's grade, or hold to see Main.
-    private func pageControls(_ shot: Shot) -> some View {
-        HStack(spacing: 10) {
-            Button { openEditor(shot) } label: {
-                Label("Adjust", systemImage: "slider.horizontal.3")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 13).frame(height: 36)
-                    .background(Color.white.opacity(0.14), in: Capsule())
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(PressScaleStyle())
-            .disabled(working || editPending)
-            .accessibilityIdentifier("album.pageAdjust")
-
-            if let attempt {
-                Button {
-                    store.resetTryVersion(attempt, for: shot.id)
-                    tick += 1
-                    Haptics.impact(.light)
-                    flash("Back to “\(attempt.name)”")
-                } label: {
-                    Label("Reset", systemImage: "arrow.counterclockwise")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(working || editPending)
-                .accessibilityIdentifier("album.resetOne")
-
-                Spacer()
-
-                // Hold to see this photo's Main edit instead of the try.
-                Label("Main", systemImage: holdingMain ? "square.split.2x1.fill" : "square.split.2x1")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(holdingMain ? .black : .white)
-                    .padding(.horizontal, 11).frame(height: 34)
-                    .background(holdingMain ? Color.tan : Color.white.opacity(0.14), in: Capsule())
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
-                    .onLongPressGesture(minimumDuration: 0, maximumDistance: 60, pressing: { pressing in
-                        if pressing && !holdingMain { Haptics.selectionChanged() }
-                        holdingMain = pressing
-                    }, perform: {})
-                    .accessibilityLabel("Hold to see Main")
-            } else {
-                Spacer()
-            }
-        }
-        .padding(.horizontal, 14)
     }
 
     // MARK: Presentations (one per anchor view)
@@ -1265,6 +1267,7 @@ struct AlbumCompareView: View {
     @State private var second: AlbumEdit
     @State private var pageID: UUID?
     @State private var pagerTracker = AlbumPagerTracker()
+    @State private var scrubState = FilmstripScrubState()
     @State private var share: ShareItem?
     @State private var showPhotosAlbumPicker = false
     @State private var working = false
@@ -1360,6 +1363,16 @@ struct AlbumCompareView: View {
                         }
                     }
                 }
+                .overlay {
+                    AlbumCompareScrubOverlay(
+                        album: album,
+                        store: store,
+                        scrubState: scrubState,
+                        first: first,
+                        second: second,
+                        sideways: verticalSizeClass == .compact
+                    )
+                }
             }
             .background(Color.black)
             .overlay(alignment: .bottom) {
@@ -1435,37 +1448,64 @@ struct AlbumCompareView: View {
 
     private func dock(_ shots: [Shot]) -> some View {
         let disabled = working || shots.isEmpty
-        return HStack(spacing: 0) {
-            Button { shareBoth(shots) } label: {
-                albumDockLabel("Share Both", icon: "square.and.arrow.up")
+        let reelBinding = Binding<String?>(
+            get: { (pageID ?? shots.first?.id)?.uuidString },
+            set: { newValue in
+                if let newValue, let uuid = UUID(uuidString: newValue) {
+                    pageID = uuid
+                }
             }
-            .buttonStyle(.plain)
-            .disabled(disabled)
-            .opacity(disabled ? 0.35 : 1)
-            .accessibilityIdentifier("compare.shareBoth")
-            Menu {
-                Button { showPhotosAlbumPicker = true } label: {
-                    Label("Save Both to Photos Album…", systemImage: "photo.on.rectangle.angled")
-                }
-                .accessibilityIdentifier("compare.saveBoth.album")
-                Button { saveBoth(shots) } label: {
-                    Label("Save Both to Photos", systemImage: "square.and.arrow.down")
-                }
-                .accessibilityIdentifier("compare.saveBoth.photos")
-                Button { saveBoth(shots, format: .jpeg) } label: {
-                    Label("Save Both as JPEG", systemImage: "doc.richtext")
-                }
-                .accessibilityIdentifier("compare.saveBoth.jpeg")
-            } label: {
-                albumDockLabel("Save Both", icon: "square.and.arrow.down", tint: .tan)
+        )
+        let firstAttempt: AlbumTry? = {
+            if case .attempt(let id) = first { return album?.tryNamed(id) }
+            return nil
+        }()
+        return VStack(spacing: 6) {
+            if shots.count > 1 {
+                Filmstrip(
+                    store: store,
+                    shots: shots,
+                    selectedID: reelBinding,
+                    scrubState: scrubState,
+                    attempt: firstAttempt,
+                    showFavoriteBadge: album?.isFavorites != true,
+                    cellAccessibilityID: "compare.filmstrip.cell"
+                )
+                .frame(height: verticalSizeClass == .compact ? 44 : 52)
             }
-            .disabled(disabled)
-            .opacity(disabled ? 0.35 : 1)
-            .accessibilityIdentifier("compare.saveBoth")
+            HStack(spacing: 0) {
+                Button { shareBoth(shots) } label: {
+                    albumDockLabel("Share Both", icon: "square.and.arrow.up")
+                }
+                .buttonStyle(.plain)
+                .disabled(disabled)
+                .opacity(disabled ? 0.35 : 1)
+                .accessibilityIdentifier("compare.shareBoth")
+                Menu {
+                    Button { showPhotosAlbumPicker = true } label: {
+                        Label("Save Both to Photos Album…", systemImage: "photo.on.rectangle.angled")
+                    }
+                    .accessibilityIdentifier("compare.saveBoth.album")
+                    Button { saveBoth(shots) } label: {
+                        Label("Save Both to Photos", systemImage: "square.and.arrow.down")
+                    }
+                    .accessibilityIdentifier("compare.saveBoth.photos")
+                    Button { saveBoth(shots, format: .jpeg) } label: {
+                        Label("Save Both as JPEG", systemImage: "doc.richtext")
+                    }
+                    .accessibilityIdentifier("compare.saveBoth.jpeg")
+                } label: {
+                    albumDockLabel("Save Both", icon: "square.and.arrow.down", tint: .tan)
+                }
+                .disabled(disabled)
+                .opacity(disabled ? 0.35 : 1)
+                .accessibilityIdentifier("compare.saveBoth")
+            }
+            .disabled(working || shots.isEmpty)
+            .opacity(working ? 0.35 : 1)
+            .padding(.horizontal, 6)
         }
-        .disabled(working || shots.isEmpty)
-        .opacity(working ? 0.35 : 1)
-        .padding(.horizontal, 6).padding(.vertical, 6)
+        .padding(.vertical, 6)
         .background(.bar)
     }
 
@@ -1575,5 +1615,224 @@ private struct ComparePairPage: View {
             }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("compare.side")
+    }
+}
+
+// MARK: - Album & Try Live Reel Helpers
+
+/// Lightweight full-screen scrub preview for `AlbumView`'s camera reel. Renders the active
+/// Try (or Main) at 120 fps while dragging the reel without re-evaluating `ZoomableAlbumPage`.
+private struct AlbumScrubPreviewOverlay: View {
+    let store: ShotStore
+    let scrubState: FilmstripScrubState
+    let attempt: AlbumTry?
+    let tick: Int
+
+    @State private var upgradedKey: String?
+    @State private var upgradedImage: UIImage?
+
+    private func cached(for shot: Shot) -> UIImage? {
+        if let attempt, let v = store.existingTryVersion(attempt.id, for: shot.id) {
+            return store.cachedVersionPreview(shotID: shot.id, versionID: v.id,
+                                              revision: v.revision, maxSide: 1280)
+                ?? store.cachedVersionPreview(shotID: shot.id, versionID: v.id,
+                                              revision: v.revision, maxSide: 360)
+                ?? store.cachedImage(shot, .preview)
+                ?? store.cachedImage(shot, .thumb)
+        }
+        return store.cachedImage(shot, .preview) ?? store.cachedImage(shot, .thumb)
+    }
+
+    var body: some View {
+        if let id = scrubState.shotID, let shot = store.shot(id) {
+            let key = "\(id.uuidString)-\(attempt?.id.uuidString ?? "main")-\(tick)"
+            let shown = (upgradedKey == key ? upgradedImage : nil) ?? cached(for: shot)
+            GeometryReader { geo in
+                ZStack {
+                    Color.black
+                    if let shown {
+                        Image(uiImage: shown)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: geo.size.width, height: geo.size.height)
+                    }
+                }
+            }
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+            .task(id: key) {
+                upgradedKey = nil
+                upgradedImage = nil
+                if let attempt {
+                    if let v = store.existingTryVersion(attempt.id, for: shot.id),
+                       store.cachedVersionPreview(shotID: shot.id, versionID: v.id,
+                                                  revision: v.revision, maxSide: 1280) != nil {
+                        return
+                    }
+                    try? await Task.sleep(for: .milliseconds(80))
+                    guard !Task.isCancelled, scrubState.shotID == id,
+                          let v = store.tryVersion(attempt, for: shot.id) else { return }
+                    if let loaded = await store.versionPreview(shot: shot, version: v, maxSide: 1280),
+                       !Task.isCancelled, scrubState.shotID == id {
+                        upgradedKey = key
+                        upgradedImage = loaded
+                    }
+                } else {
+                    if store.cachedImage(shot, .preview) != nil { return }
+                    if store.cachedImage(shot, .thumb) == nil,
+                       let thumb = await store.image(shot, .thumb),
+                       !Task.isCancelled, scrubState.shotID == id {
+                        upgradedKey = key
+                        upgradedImage = thumb
+                    }
+                    try? await Task.sleep(for: .milliseconds(80))
+                    guard !Task.isCancelled, scrubState.shotID == id else { return }
+                    if let loaded = await store.image(shot, .preview),
+                       !Task.isCancelled, scrubState.shotID == id {
+                        upgradedKey = key
+                        upgradedImage = loaded
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Isolated page controls for `AlbumView` so Adjust, Reset, Favorite, and Hold-Main stay
+/// synchronized with the live photo while scrubbing the album/try camera reel.
+private struct AlbumLivePageControls: View {
+    let store: ShotStore
+    let scrubState: FilmstripScrubState
+    let fallbackShot: Shot?
+    let attempt: AlbumTry?
+    let working: Bool
+    let editPending: Bool
+    @Binding var holdingMain: Bool
+    let onAdjust: (Shot) -> Void
+    let onReset: (Shot) -> Void
+
+    var body: some View {
+        if let shot = scrubState.shotID.flatMap({ store.shot($0) }) ?? fallbackShot {
+            HStack(spacing: 10) {
+                Button { onAdjust(shot) } label: {
+                    Label("Adjust", systemImage: "slider.horizontal.3")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 13).frame(height: 36)
+                        .background(Color.white.opacity(0.14), in: Capsule())
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressScaleStyle())
+                .disabled(working || editPending)
+                .accessibilityIdentifier("album.pageAdjust")
+
+                if attempt != nil {
+                    Button { onReset(shot) } label: {
+                        Label("Reset", systemImage: "arrow.counterclockwise")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(working || editPending)
+                    .accessibilityIdentifier("album.resetOne")
+                }
+
+                Spacer()
+
+                Button {
+                    Haptics.impact(.light)
+                    store.setFavorite(!shot.favorite, for: [shot.id])
+                } label: {
+                    Image(systemName: shot.favorite ? "heart.fill" : "heart")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(shot.favorite ? Color.tan : .white)
+                        .frame(width: 36, height: 36)
+                        .background(Color.white.opacity(0.14), in: Circle())
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressScaleStyle())
+                .accessibilityIdentifier("album.favorite")
+                .accessibilityLabel(shot.favorite ? "Unfavorite" : "Favorite")
+
+                if attempt != nil {
+                    // Hold to see this photo's Main edit instead of the try.
+                    Label("Main", systemImage: holdingMain ? "square.split.2x1.fill" : "square.split.2x1")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(holdingMain ? .black : .white)
+                        .padding(.horizontal, 11).frame(height: 34)
+                        .background(holdingMain ? Color.tan : Color.white.opacity(0.14), in: Capsule())
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                        .onLongPressGesture(minimumDuration: 0, maximumDistance: 60, pressing: { pressing in
+                            if pressing && !holdingMain { Haptics.selectionChanged() }
+                            holdingMain = pressing
+                        }, perform: {})
+                        .accessibilityLabel("Hold to see Main")
+                }
+            }
+            .padding(.horizontal, 14)
+        }
+    }
+}
+
+/// Lightweight 2-pane scrub preview for `AlbumCompareView`'s camera reel.
+private struct AlbumCompareScrubOverlay: View {
+    let album: Album?
+    let store: ShotStore
+    let scrubState: FilmstripScrubState
+    let first: AlbumEdit
+    let second: AlbumEdit
+    let sideways: Bool
+
+    private func cached(for shot: Shot, edit: AlbumEdit) -> UIImage? {
+        if case .attempt(let tryID) = edit,
+           let attempt = album?.tryNamed(tryID),
+           let v = store.existingTryVersion(attempt.id, for: shot.id) {
+            return store.cachedVersionPreview(shotID: shot.id, versionID: v.id,
+                                              revision: v.revision, maxSide: 1280)
+                ?? store.cachedVersionPreview(shotID: shot.id, versionID: v.id,
+                                              revision: v.revision, maxSide: 360)
+                ?? store.cachedImage(shot, .preview)
+                ?? store.cachedImage(shot, .thumb)
+        }
+        return store.cachedImage(shot, .preview) ?? store.cachedImage(shot, .thumb)
+    }
+
+    var body: some View {
+        if let id = scrubState.shotID, let shot = store.shot(id) {
+            let layout = sideways
+                ? AnyLayout(HStackLayout(spacing: 4)) : AnyLayout(VStackLayout(spacing: 4))
+            layout {
+                pane(shot: shot, edit: first)
+                pane(shot: shot, edit: second)
+            }
+            .padding(.horizontal, 4)
+            .background(Color.black)
+            .allowsHitTesting(false)
+        }
+    }
+
+    private func pane(shot: Shot, edit: AlbumEdit) -> some View {
+        ZStack {
+            Color.black
+            if let img = cached(for: shot, edit: edit) {
+                Image(uiImage: img)
+                    .resizable()
+                    .scaledToFit()
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
+        .overlay(alignment: .topLeading) {
+            Text(editName(edit, in: album))
+                .font(.system(size: 11, weight: .bold))
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                .background(.ultraThinMaterial, in: Capsule())
+                .padding(8)
+        }
     }
 }

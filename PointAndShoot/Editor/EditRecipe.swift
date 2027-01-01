@@ -1,6 +1,21 @@
 import CoreGraphics
 import Foundation
 
+/// Which grain engine renders film grain (`Texture → Grain`):
+/// - `.snapseed`: Snapseed 4.2.6 band-pass Laplacian-of-Gaussian emulsion grain (`SnapseedGrainProcessor`).
+/// - `.chromagraph`: Chromagraph's organic Gaussian-convolved white noise grain (`FilmGrain`).
+enum GrainStyle: String, Codable, Equatable, Hashable, CaseIterable {
+    case snapseed
+    case chromagraph
+
+    var name: String {
+        switch self {
+        case .snapseed: "Snapseed"
+        case .chromagraph: "Chromagraph"
+        }
+    }
+}
+
 /// A non-destructive edit. Stored in Photos as PHAdjustmentData so it can be re-opened,
 /// tweaked, or reverted in Photos at any time.
 struct EditRecipe: Codable, Equatable {
@@ -39,6 +54,12 @@ struct EditRecipe: Codable, Equatable {
     /// Pre-grain optical film softening (0…100, Snapseed Grain Blur). nil = 0, so older
     /// edits decode and render unchanged.
     var grainBlur: Double?
+    /// Explicit grain engine override (`Snapseed` vs `Chromagraph`). nil = automatic default
+    /// for the active look (`Snapseed` on 3D LUT looks, `Chromagraph` on Film/Original).
+    var grainStyle: GrainStyle?
+    /// One-pixel grain at any size across all looks (Chromagraph's "Force Pixel Size Grain").
+    /// nil = off (also falls back to legacy `film?.pixelGrain` for older saved film edits).
+    var pixelGrain: Bool?
     /// Optical Glow / Bloom (0…100, Snapseed Glamour Glow / Bloom), plus glow warmth
     /// (−100…+100) and saturation (−100…+100). nil = off/0, so older edits decode unchanged.
     var glow: Double?
@@ -342,8 +363,50 @@ struct EditRecipe: Codable, Equatable {
     }
 
     var filmPixelGrain: Bool {
-        get { film?.pixelGrain ?? false }
-        set { film?.pixelGrain = newValue ? true : nil }
+        get { pixelGrainValue }
+        set { pixelGrainValue = newValue }
+    }
+
+    /// Default grain engine for the active look (`Snapseed` for 3D LUT looks, `Chromagraph`
+    /// for physical FilmModel stocks and Original).
+    var defaultGrainStyle: GrainStyle { lut != nil ? .snapseed : .chromagraph }
+
+    /// Active grain engine (`Snapseed` vs `Chromagraph`). Stores `nil` when matching the
+    /// look's default so untouched edits remain compact and backward-compatible.
+    var effectiveGrainStyle: GrainStyle {
+        get { grainStyle ?? defaultGrainStyle }
+        set { grainStyle = newValue == defaultGrainStyle ? nil : newValue }
+    }
+
+    /// One-pixel grain across every look (Original, Snapseed, Film). Reads and syncs legacy
+    /// `film?.pixelGrain` so older saved film edits keep working identically.
+    var pixelGrainValue: Bool {
+        get { pixelGrain ?? film?.pixelGrain ?? false }
+        set {
+            pixelGrain = newValue ? true : nil
+            if film != nil { film?.pixelGrain = newValue ? true : nil }
+        }
+    }
+
+    /// Restores or turns on grain for the active look: uses `remembered` (when re-enabling
+    /// after turning off on the same look), otherwise the active look's own default grain,
+    /// falling back to Snapseed's default (`25`, Size `94` ≈ Snapseed 25) for Snapseed grain
+    /// and Point & Shoot's default (`FilmRecipe.defaultGrain` = 50) for Chromagraph grain.
+    mutating func enableDefaultGrain(remembered: Double = 0) {
+        if remembered > 0 {
+            grain = remembered
+            return
+        }
+        if let baseline = Look.named(look)?.recipe, baseline.grain > 0 {
+            grain = baseline.grain
+            return
+        }
+        if effectiveGrainStyle == .snapseed {
+            grain = 25
+            if grainSize == nil { grainSize = 94 }
+        } else {
+            grain = FilmRecipe.defaultGrain
+        }
     }
 
     /// Slider views of the optional fields: the default is stored as nil.

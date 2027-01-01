@@ -603,16 +603,43 @@ struct DefaultGradeSection: View {
                 }))
                 if g.film != nil { slider("crossover") }
             }
-            // Grain is the film's: a photo without a look starts clean, and grain is added
+            // Grain is the look's: a photo without a look starts clean, and grain is added
             // in the editor (Texture → Grain).
-            group("texture", "Texture", summary: g.film != nil
-                  ? "Grain \(fmt("grain", g.grain)) · Halation \(fmt("halation", g.filmHalation))" : "Vignette \(fmt("vignette", g.vignette))") {
+            let hasLook = g.film != nil || g.lut != nil
+            let textureSummary: String = {
                 if g.film != nil {
+                    return "Grain \(fmt("grain", g.grain)) · Halation \(fmt("halation", g.filmHalation))"
+                }
+                if g.lut != nil {
+                    return "Grain \(fmt("grain", g.grain)) · \(g.effectiveGrainStyle.name)"
+                }
+                return "Vignette \(fmt("vignette", g.vignette))"
+            }()
+            group("texture", "Texture", summary: textureSummary) {
+                if hasLook {
+                    Picker("Grain Style", selection: Binding(get: { g.effectiveGrainStyle }, set: { style in
+                        var next = g
+                        next.effectiveGrainStyle = style
+                        camera.update { $0.defaultGrade = next }
+                    })) {
+                        ForEach(GrainStyle.allCases, id: \.self) { Text($0.name).tag($0) }
+                    }
+                    Toggle("Pixel Size Grain", isOn: Binding(get: { g.pixelGrainValue }, set: { on in
+                        var next = g
+                        next.pixelGrainValue = on
+                        camera.update { $0.defaultGrade = next }
+                    }))
                     slider("grain")
                     slider("grainSize")
+                        .disabled(g.pixelGrainValue)
+                        .opacity(g.pixelGrainValue ? 0.4 : 1)
                     slider("grainTexture")
+                        .disabled(g.pixelGrainValue)
+                        .opacity(g.pixelGrainValue ? 0.4 : 1)
                     slider("grainBlur")
-                    slider("halation")
+                        .disabled(g.pixelGrainValue)
+                        .opacity(g.pixelGrainValue ? 0.4 : 1)
+                    if g.film != nil { slider("halation") }
                 }
                 slider("vignette")
             }
