@@ -127,12 +127,16 @@ final class SettingsTests: XCTestCase {
         var g = Look.all[0].recipe          // Original
         g.grain = 80
         g.grainSize = 150
+        g.grainStyle = .snapseed
+        g.pixelGrainValue = true
         s.defaultGrade = g
         XCTAssertNil(s.startingGrade, "grain alone on an Original grade: the original")
         g.exposure = 50
         s.defaultGrade = g
         XCTAssertEqual(s.startingGrade?.grain, 0)
         XCTAssertNil(s.startingGrade?.grainSize)
+        XCTAssertNil(s.startingGrade?.grainStyle)
+        XCTAssertFalse(s.startingGrade?.pixelGrainValue ?? true)
         XCTAssertEqual(s.startingGrade?.exposure, 50, "the rest of the grade still applies")
 
         var film = Look.named("phromagraph")!.recipe

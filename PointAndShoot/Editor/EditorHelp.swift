@@ -104,7 +104,9 @@ enum EditorHelp {
             text: "Multi-scale organic clumping (0–100, inspired by Snapseed's Grain Texture). At 0, grain is uniform single-scale; turning it up blends coarser silver-halide clumps for a rougher analog feel."),
         "grainBlur": Entry(
             text: "Pre-grain optical film softening (0–100, inspired by Snapseed's Grain Blur). Gently softens crisp digital edges right before grain is added, leaving the grain itself sharp."),
-        "pixelGrain": Entry(text: "One-pixel grain at any size, like Chromagraph's Force Pixel Size Grain: crisp and digital-looking, the same at every export size. Grain Size then does nothing."),
+        "grainHeader": Entry(
+            text: "Switch between Snapseed (crisp band-pass Laplacian-of-Gaussian emulsion grain) and Chromagraph (classic Gaussian-convolved organic grain), or turn on Pixel Size for 1-pixel grain at any export size."),
+        "pixelGrain": Entry(text: "One-pixel grain at any size, like Chromagraph's Force Pixel Size Grain: crisp and digital-looking, the same at every export size. Grain Size, Texture, and Blur then do nothing."),
         "halation": Entry(text: "The red glow film gets around bright lights and bright edges, from light bouncing off the back of the film. 50 is the look as designed, 0 none, 100 twice as strong."),
         "glow": Entry(text: "Soft optical diffusion (Snapseed Glamour Glow / Pro-Mist filter): adds a dreamy highlight halo and velvety micro-contrast without washing out blacks."),
         "glowWarmth": Entry(text: "Shifts the optical glow tint from cool moonlight (−) to warm golden hour (+)."),
@@ -197,8 +199,8 @@ enum EditorHelp {
             return "Each zone adds a colour tint without shifting brightness. Classic pairs: teal shadows (≈190°) with warm highlights (≈40°). They apply after the look, so keep them subtle on looks that already have a cast."
         case "grain":
             return isFilm
-                ? "Grain sets the strength and Grain Size the size; bigger grain also reads stronger. Tap + More for Pixel Size Grain, or Film → Silver for Grain Colour."
-                : "Grain sets the strength, Grain Size the size."
+                ? "Switch between Snapseed and Chromagraph grain styles, or enable Pixel Size for crisp 1-pixel grain. Grain sets strength, Grain Size the size, Texture adds clumping, and Blur softens edges. Film → Silver adds Grain Colour."
+                : "Switch between Snapseed and Chromagraph grain styles, or enable Pixel Size for crisp 1-pixel grain. Grain sets strength, Grain Size the size, Texture adds clumping, and Blur softens edges."
         case "focus":
             return "Tap or drag on the photo to lock focus onto any object, then dial Focus Blur toward f/1.4 for creamy bokeh. Use Focus Range to widen or tighten what stays sharp, and toggle Map to inspect the focal plane."
         case "halation":

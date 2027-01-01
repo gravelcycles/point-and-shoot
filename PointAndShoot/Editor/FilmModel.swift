@@ -1357,67 +1357,147 @@ enum SnapseedGrain {
         (25 + 2.75 * min(max(snapseedSize, 0), 100)).rounded()
     }
 
-    /// Dual-lattice organic grain cell period (px) for frame scale `unit = longSide / 1000`.
-    /// Calibrated visually and spectrally (`ac[1..4]` + `r50`) against Snapseed 4.2.6's
-    /// `grain_sweep` 100% crops across Size 0, 25, 50, 75, 100.
-    static func cellPixels(sizeNorm s: Double, unit: Double) -> Double {
-        max(1.0, (0.24 + 1.55 * min(max(s, 0), 1)) * unit)
+    /// Reference working grid step (output pixels per grain-grid texel) for frame scale
+    /// `unit = longSide / 1000`. Matches Snapseed's fixed-grid + bilinear-upsample pipeline:
+    /// 1:1 on ≤2880 px frames and proportionally upsampled on 12 MP / 48 MP exports (calibrated
+    /// against Snapseed 4.2.6 Android 1000–6016 px and iOS 7002 px exports).
+    static func gridStep(unit: Double) -> Double {
+        max(1.0, unit / 2.88)
     }
 
-    /// Subtle dye chroma scatter ratio matching Snapseed's measured `chroma_ratio`
-    /// (~0.04 at fine Size 0 rising to ~0.20 at coarse Size 100). Zeroed on B&W/Noir.
-    static func chromaRatio(sizeNorm s: Double) -> Double {
-        0.04 + 0.16 * min(max(s, 0), 1)
+    /// Pre-Laplacian Gaussian blur sigma (in working-grid texels) for normalized `Size` (0…1).
+    /// Calibrated against Snapseed 4.2.6 solid-grey probes across Size 0, 25, 50, 75, 100
+    /// (autocorrelation RMSE 0.0014–0.0056 across lags 1…7 and diagonal lag (1,1)).
+    static func gridSigma(sizeNorm s: Double) -> Double {
+        let sn = min(max(s, 0), 1)
+        return 4.78 * sn / (1.0 + 0.70 * sn)
     }
 
-    /// Fine grain Gaussian sigma (px) for frame scale `unit = longSide / 1000`.
-    /// Matches Snapseed's measured `r50 / unit = 0.20 + 1.10·s` (`r50 = 1.6651·σ`) within ~3%.
-    static func fineSigma(sizeNorm s: Double, unit: Double) -> Double {
-        max(0.55, (0.12 + 0.67 * min(max(s, 0), 1)) * unit)
+    /// Low-frequency Gaussian restoration weight for `Grain Texture` (0…1):
+    /// `0` = pure zero-DC 3×3 Binomial Laplacian of Gaussian (crisp, non-blotchy band-pass grain);
+    /// `0.5` = 42% Gaussian mix (flagship emulsions KP1…TC1); `1.0` = pure low-pass Gaussian clumping.
+    static func textureMix(texture t: Double) -> Double {
+        let tn = min(max(t, 0), 1)
+        return tn > 0 ? pow(tn, 1.25) : 0
     }
 
-    /// Coarse clumping Gaussian sigma (px) for `Grain Texture` (0…1). 0 when texture is off.
-    static func coarseSigma(fineSigma: Double, texture: Double) -> Double {
-        guard texture > 0 else { return 0 }
-        let t = min(max(texture, 0), 1)
-        return max(1.0, fineSigma * (1.75 + 0.95 * t))
+    /// Precomputed 1D Gaussian kernel taps and exact analytical normalization weights for
+    /// `SnapseedGrainProcessor` so the rendered grain hits exact unit std at every `(Size, Texture, unit)`.
+    struct KernelSpec {
+        let gridStep: Float
+        let radius: Int
+        let taps: [Float]      // length 2*radius + 1, symmetric, sum = 1
+        let weightLap: Float   // weight on 3×3 Binomial Laplacian of G(σ)*W
+        let weightGauss: Float // weight on G(σ)*W
     }
 
-    /// Exact 2-D blend weights `(fine, coarse)` and 2-D std shrink factor for combining
-    /// fine Gaussian grain `G(σ_fine)` with a coarsely clumped copy `G(σ_coarse)(G(σ_fine))`.
-    static func blendWeights(fineSigma: Double, coarseSigma: Double,
-                             texture: Double) -> (fine: Double, coarse: Double, stdFactor: Double) {
-        let gF = FilmGrain.gaussianKernel(sigma: fineSigma)
-        let baseStd = FilmGrain.stdFactor(gF)
-        guard texture > 0, coarseSigma > 0 else { return (1, 0, baseStd) }
-        let gC = FilmGrain.gaussianKernel(sigma: coarseSigma)
-        let rC = gC.count / 2
-        let n = gF.count + gC.count - 1
-        var h = [Double](repeating: 0, count: n)
-        for i in 0..<gF.count {
-            for j in 0..<gC.count { h[i + j] += gF[i] * gC[j] }
+    static func kernelSpec(sizeNorm s: Double, texture t: Double, unit: Double) -> KernelSpec {
+        let step = gridStep(unit: unit)
+        let sigma = gridSigma(sizeNorm: s)
+        let radius = sigma > 0.05 ? min(10, max(1, Int(ceil(3.2 * sigma)))) : 0
+        var g1 = [Double](repeating: 0, count: 2 * radius + 1)
+        if radius == 0 {
+            g1[0] = 1.0
+        } else {
+            var sum = 0.0
+            for i in -radius...radius {
+                let v = exp(-0.5 * Double(i * i) / (sigma * sigma))
+                g1[i + radius] = v
+                sum += v
+            }
+            for i in 0..<g1.count { g1[i] /= sum }
         }
-        let coarseStd = FilmGrain.stdFactor(h)
-        let matchGain = coarseStd > 1e-12 ? baseStd / coarseStd : 1
-        let a = 0.72 * min(max(texture, 0), 1)
-        let wF = 1 - a
-        let wC = a * matchGain
-        var cross = 0.0
-        for i in 0..<gF.count { cross += gF[i] * h[i + rC] }
-        let var2D = wF * wF * baseStd * baseStd
-            + 2 * wF * wC * cross * cross
-            + wC * wC * coarseStd * coarseStd
-        return (wF, wC, var2D.squareRoot())
+
+        // Exact 2D impulse responses of B = G⊗G and L = B * K_binomial on U(-1, 1) (var = 1/3).
+        let nG = g1.count
+        let nL = nG + 2
+        var b2 = [Double](repeating: 0, count: nL * nL)
+        for y in 0..<nG {
+            for x in 0..<nG {
+                b2[(y + 1) * nL + (x + 1)] = g1[y] * g1[x]
+            }
+        }
+        // 3×3 Binomial Laplacian K = (I - G_3x3): [-1,-2,-1; -2,12,-2; -1,-2,-1] / 16
+        let k3: [(Int, Int, Double)] = [
+            (-1, -1, -1.0 / 16), (0, -1, -2.0 / 16), (1, -1, -1.0 / 16),
+            (-1,  0, -2.0 / 16), (0,  0, 12.0 / 16), (1,  0, -2.0 / 16),
+            (-1,  1, -1.0 / 16), (0,  1, -2.0 / 16), (1,  1, -1.0 / 16),
+        ]
+        var l2 = [Double](repeating: 0, count: nL * nL)
+        for y in 0..<nL {
+            for x in 0..<nL {
+                var acc = 0.0
+                for (dx, dy, kv) in k3 {
+                    let sx = x - dx, sy = y - dy
+                    if sx >= 0, sx < nL, sy >= 0, sy < nL {
+                        acc += b2[sy * nL + sx] * kv
+                    }
+                }
+                l2[y * nL + x] = acc
+            }
+        }
+
+        let invSqrt3 = 1.0 / 3.0.squareRoot()
+        let stdB = b2.reduce(0.0) { $0 + $1 * $1 }.squareRoot() * invSqrt3
+        let stdL = l2.reduce(0.0) { $0 + $1 * $1 }.squareRoot() * invSqrt3
+        let tm = textureMix(texture: t)
+        let aL = stdL > 1e-12 ? (1.0 - tm) / stdL : 0.0
+        let aB = stdB > 1e-12 ? tm / stdB : 0.0
+
+        var h2 = [Double](repeating: 0, count: nL * nL)
+        var sumH2 = 0.0
+        for i in 0..<h2.count {
+            let v = aL * l2[i] + aB * b2[i]
+            h2[i] = v
+            sumH2 += v * v
+        }
+        let stdH = max(sumH2.squareRoot() * invSqrt3, 1e-12)
+
+        // Compensate exact variance attenuation from bilinear upsampling when gridStep > 1.
+        var bilinGain = 1.0
+        if step > 1.001, sumH2 > 1e-18 {
+            var covH = 0.0, covD = 0.0
+            for y in 0..<nL {
+                for x in 0..<(nL - 1) { covH += h2[y * nL + x] * h2[y * nL + x + 1] }
+            }
+            for y in 0..<(nL - 1) {
+                for x in 0..<(nL - 1) { covD += h2[y * nL + x] * h2[(y + 1) * nL + x + 1] }
+            }
+            let rH = covH / sumH2
+            let rD = covD / sumH2
+            let varContinuous = max(0.15, (4.0 + 4.0 * rH + rD) / 9.0)
+            // Smoothly bridge gridStep = 1 (exact texel centers, var = 1) to gridStep >= 2
+            let frac = min(1.0, max(0.0, 1.0 - 1.0 / (step * step)))
+            let varEff = 1.0 - frac * (1.0 - varContinuous)
+            bilinGain = 1.0 / varEff.squareRoot()
+        }
+
+        let norm = bilinGain / stdH
+        return KernelSpec(
+            gridStep: Float(step),
+            radius: radius,
+            taps: g1.map { Float($0) },
+            weightLap: Float(aL * norm),
+            weightGauss: Float(aB * norm)
+        )
+    }
+
+    /// Snapseed 4.2.6 grain is strictly monochrome (`corr(R,G) = 1.0000`, `chroma = 0` on both
+    /// neutral grey and saturated color patches).
+    static func chromaRatio(sizeNorm s: Double) -> Double {
+        0.0
     }
 
     /// Target encoded sRGB luminance std on flat midtones (0…1 scale) for Snapseed's
     /// Grain (0…100), normalized Size (0…1) and Texture (0…1).
+    /// Calibrated directly against Snapseed 4.2.6 solid-grey probes and real iPhone exports:
+    /// at Grain 50, Texture 0 → 0.133 (Size 0), 0.046 (Size 25), 0.033 (Size 50), 0.024 (Size 100).
     static func targetStd(grain: Double, sizeNorm s: Double, texture: Double) -> Double {
         let g = min(max(grain, 0), 100) / 100
         guard g > 0 else { return 0 }
         let sn = min(max(s, 0), 1)
         let t = min(max(texture, 0), 1)
-        return g * (0.035 + 0.022 / (0.105 + sn)) * (1 + 0.22 * t)
+        return g * (0.0290 + 0.0216 / (0.091 + sn)) * (1.0 + 0.25 * t * t)
     }
 
     /// Pre-grain optical MTF blur sigma (px) for `Grain Blur` (0…100: 0 = razor-sharp/off,

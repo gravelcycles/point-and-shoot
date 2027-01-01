@@ -532,6 +532,8 @@ extension CameraSettings {
             g.grainSize = nil
             g.grainTexture = nil
             g.grainBlur = nil
+            g.grainStyle = nil
+            g.pixelGrain = nil
             if g == EditRecipe() { return nil }
         }
         return g

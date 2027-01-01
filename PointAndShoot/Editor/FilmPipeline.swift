@@ -260,7 +260,7 @@ enum FilmPipeline {
                 let eqGrain = targetStd / EditPipeline.plainGrainStd * 50
                 blended = EditPipeline.addPlainGrain(blended, grain: eqGrain, size: s.grainSize,
                                                      texture: s.grainTexture, blur: s.grainBlur,
-                                                     unit: unit, animate: s.animateGrain)
+                                                     pixel: s.pixelGrain, unit: unit, animate: s.animateGrain)
             }
             return EditPipeline.clipToBounds(blended, bounds)
         }
