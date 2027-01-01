@@ -284,6 +284,9 @@ struct CameraSettings: Codable, Equatable {
             UserDefaults.standard.set(data, forKey: Self.storageKey)
             UserDefaults.standard.set(updatedAt.timeIntervalSince1970, forKey: Self.updatedAtKey)
         }
+        #if !APP_EXTENSION
+        PersistedSettingsStore.saveCurrent(updatedAt: updatedAt)
+        #endif
         guard syncContext else { return }
         #if !APP_EXTENSION
         if TestHooks.isUITest || TestHooks.isUnitTestHost { return }

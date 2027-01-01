@@ -38,6 +38,7 @@ enum TestHooks {
         let fm = FileManager.default
         let existing = (try? fm.contentsOfDirectory(at: store.root, includingPropertiesForKeys: nil)) ?? []
         for url in existing { try? fm.removeItem(at: url) }
+        try? fm.removeItem(at: store.metadataRoot)
         for bucket in Shot.StorageBucket.allCases {
             let dir = store.bucketDir(bucket)
             let files = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []

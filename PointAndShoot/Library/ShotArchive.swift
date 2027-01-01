@@ -76,16 +76,46 @@ enum ShotArchive {
         var shotOfFile: [Int] = []      // how many shots are complete once each file is written
         for (i, item) in present.enumerated() {
             let current = item.shot
-            let dir = store.dir(current.id)
+            let metaDir = store.metadataDir(current.id)
+            let cacheDir = store.dir(current.id)
             files.append(("\(current.id.uuidString)/\(current.original)", item.original))
             shotOfFile.append(i)
-            for name in archivedFiles
-            where FileManager.default.fileExists(atPath: dir.appendingPathComponent(name).path) {
-                files.append(("\(current.id.uuidString)/\(name)", dir.appendingPathComponent(name)))
-                shotOfFile.append(i)
+            for name in archivedFiles {
+                let sourceDir = (name == "capture.jpg") ? cacheDir : metaDir
+                let candidate = sourceDir.appendingPathComponent(name)
+                if FileManager.default.fileExists(atPath: candidate.path) {
+                    files.append(("\(current.id.uuidString)/\(name)", candidate))
+                    shotOfFile.append(i)
+                }
             }
             if !shotOfFile.isEmpty, shotOfFile.last == i { shotOfFile[shotOfFile.count - 1] = i + 1 }
         }
+        // Include relevant albums & tries (`albums.json` at zip root) so restoring the archive
+        // brings back custom albums, Favorites tries, and album try definitions too.
+        let archivedIDs = Set(present.map { $0.shot.id })
+        let relevantAlbums: [Album] = store.albums.compactMap { album in
+            if album.isFavorites {
+                let hasFavShot = present.contains { $0.shot.favorite }
+                return (hasFavShot || !album.tries.isEmpty) ? album : nil
+            }
+            let matching = album.shotIDs.filter { archivedIDs.contains($0) }
+            guard !matching.isEmpty else { return nil }
+            var trimmed = album
+            trimmed.shotIDs = matching
+            return trimmed
+        }
+        var tempAlbumsURL: URL?
+        if !relevantAlbums.isEmpty, let data = try? AlbumCodec.encode(relevantAlbums) {
+            let tmpAlbums = FileManager.default.temporaryDirectory
+                .appendingPathComponent("ps-archive-albums-\(UUID().uuidString).json")
+            if (try? data.write(to: tmpAlbums)) != nil {
+                tempAlbumsURL = tmpAlbums
+                files.append((ShotStore.albumsFile, tmpAlbums))
+                shotOfFile.append(present.count)
+            }
+        }
+        defer { if let tempAlbumsURL { try? FileManager.default.removeItem(at: tempAlbumsURL) } }
+
         progress(0, present.count)
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -147,11 +177,18 @@ enum ShotArchive {
         defer { if access { url.stopAccessingSecurityScopedResource() } }
         // Parsing, inflating and checking DNGs is heavy: all of it off the main thread. The
         // archive is read (mapped) once.
-        let (archive, groups) = try await Task.detached(priority: .userInitiated) { () -> (ArchiveData, [ArchivedFolder]) in
+        let (archive, groups, archivedAlbums) = try await Task.detached(priority: .userInitiated) { () -> (ArchiveData, [ArchivedFolder], [Album]) in
             let data = try Data(contentsOf: url, options: .mappedIfSafe)
+            let allEntries = try ZipArchive.entries(of: data)
             let groups = try Self.folders(in: data).map { ArchivedFolder(name: $0.key, files: $0.value) }
                 .sorted { $0.name < $1.name }
-            return (ArchiveData(data: data), groups)
+            var albums: [Album] = []
+            if let entry = allEntries.first(where: { $0.path == ShotStore.albumsFile || $0.path.hasSuffix("/\(ShotStore.albumsFile)") }),
+               !entry.path.hasPrefix("__MACOSX/"),
+               let albumsData = try? ZipArchive.extract(entry, from: data) {
+                albums = AlbumCodec.decode(albumsData)
+            }
+            return (ArchiveData(data: data), groups, albums)
         }.value
         var result = ImportResult()
         for (index, group) in groups.enumerated() {
@@ -198,6 +235,9 @@ enum ShotArchive {
                                         group: record.groupID.map { (id: $0, zoom: record.groupZoom ?? 1) },
                                         stackUnderexposure: record.stackUnderexposure,
                                         shadowBiasStops: record.shadowBiasStops)
+                if record.favorite {
+                    store.setFavorite(true, for: [record.id])
+                }
                 for version in parsed.versions {
                     store.restoreVersion(version, for: record.id)
                 }
@@ -206,6 +246,9 @@ enum ShotArchive {
                 Diag.error(.importer, "couldn't import archive folder \(group.name.prefix(8))", error)
                 result.failed += 1
             }
+        }
+        if !archivedAlbums.isEmpty {
+            store.mergeAlbums(archivedAlbums)
         }
         Diag.log(.importer, "archive import: \(result.summary)")
         return result

@@ -176,10 +176,14 @@ exposure.
 ## Library & editor
 
 Photos stay in the app's own library (RAW + your edit) until you export them, like
-Chromagraph. RAW originals live in **Files → On My iPhone → Point & Shoot** under
-**Temporary**, **Permanent** (tagged Keep), and **Recently Deleted** (and are browsable in
-Mac Finder too), while edits and previews stay in app support so the folders contain only
-clean `.dng` files. Nothing reaches your camera roll until you tap Export, or turn on Auto Export.
+Chromagraph. By default, RAW originals live in **Files → On My iPhone → Point & Shoot** under
+**Temporary**, **Permanent** (tagged Keep), and **Recently Deleted** (browsable in Mac Finder too),
+and durable metadata (`Library/settings.json`, `Library/albums.json`, and per-shot `shot.json` /
+`recipe.json` / `versions.json`) lives in the `Library/` subfolder right beside them while
+regenerable previews and masks stay private in Application Support. In **Preferences → General →
+Library Folder**, you can pick any folder you created in Files (on **On My iPhone**, **iCloud Drive**,
+or an external drive) so your RAWs, edits, albums, tries, favorites, and settings survive deleting
+and reinstalling the app. Nothing reaches your camera roll until you tap Export, or turn on Auto Export.
 
 **Shoot → tap the thumbnail → you're looking at that shot.** A shot still developing shows
 "Developing…" over the camera's preview straight away, then the finished look.
@@ -227,8 +231,10 @@ clean `.dng` files. Nothing reaches your camera roll until you tap Export, or tu
     the whole album between **Main** and each try; the slider on a photo tweaks just its edit
     in that try (full screen: **Reset** goes back to the try's grade, hold **Main** to see
     the Main edit). **Compare** shows two edits (Main or any try) side by side, a photo at
-    a time, and shares or saves both, named by edit. **Export** and **Share** send the album
-    as the edit showing; **Make Main** makes the try every photo's Main edit (the try stays).
+    a time, and shares or saves both (to Photos, as JPEG, or to a Photos album), named by edit.
+    **Export** opens the export menu (**Save to Photos Album…**, **Save to Photos**, **Save as JPEG**)
+    for the edit showing, and **Share** sends it via the share sheet; **Make Main** makes the try
+    every photo's Main edit (the try stays).
     Tries are kept, so you can come back, add photos (they get the try too), or start
     another. Hold a try to rename or delete it. Each photo's edit in a try is also one of
     its Versions.

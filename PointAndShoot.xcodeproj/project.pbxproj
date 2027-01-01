@@ -99,8 +99,10 @@
 				Library/EditVersion.swift,
 				Library/GridSelectGestures.swift,
 				Library/ImportDuplicates.swift,
+				Library/LibraryLocation.swift,
 				Library/LibraryView.swift,
 				Library/LockedCaptureImporter.swift,
+				Library/PersistedSettings.swift,
 				Library/PhotoLibrary.swift,
 				Library/PhotoViewer.swift,
 				Library/RollLogic.swift,
@@ -113,6 +115,7 @@
 				Library/ZipArchive.swift,
 				UI/DiagnosticsView.swift,
 				UI/IntroView.swift,
+				UI/LibraryFolderView.swift,
 				UI/SettingsView.swift,
 			);
 			target = A10000000000000000000030 /* PointAndShootLockedCapture */;

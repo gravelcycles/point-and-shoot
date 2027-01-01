@@ -119,6 +119,20 @@ final class AlbumTryTests: XCTestCase {
         XCTAssertTrue(element("compare.first").exists && element("compare.second").exists)
         element("compare.done").tap()
 
+        // Tapping Export in an album must open the export menu (with Photos Album choice)
+        // instead of silently auto-exporting straight to Photos.
+        let exportButton = element("album.export")
+        XCTAssertTrue(exportButton.waitForExistence(timeout: 3), "album has no Export button")
+        exportButton.tap()
+        let toAlbum = app.buttons["Save to Photos Album…"]
+        XCTAssertTrue(toAlbum.waitForExistence(timeout: 4), "tapping album Export didn't offer Save to Photos Album…")
+        XCTAssertTrue(app.buttons["Save to Photos"].exists, "tapping album Export didn't offer Save to Photos")
+        XCTAssertTrue(app.buttons["Save as JPEG"].exists, "tapping album Export didn't offer Save as JPEG")
+        toAlbum.tap()
+        let pickerCancel = element("albumPicker.cancel")
+        XCTAssertTrue(pickerCancel.waitForExistence(timeout: 4), "Save to Photos Album… didn't open AlbumPickerSheet")
+        pickerCancel.tap()
+
         // Main again, then the try is still there to come back to.
         element("album.edit.main").tap()
         XCTAssertTrue(element("album.edit.main").isSelected)

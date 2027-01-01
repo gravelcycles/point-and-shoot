@@ -36,22 +36,42 @@ enum ShotRenderer {
         var filmNeutral: CIImage?
     }
 
-    /// Visible Files-app root (`Documents/` on device, or overridden by `ShotStore` for tests).
+    /// Visible Files-app root (`Documents/` on device, or an active external library folder).
     /// Resolves `shot.storedPath` (`Permanent/…`, `Temporary/…`, `Recently Deleted/…`).
     nonisolated(unsafe) static var documentsRoot: URL = {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
     }()
 
+    private static let rootMapLock = NSLock()
+    nonisolated(unsafe) private static var documentsRootByCacheRoot: [String: URL] = [:]
+
+    /// Maps a `ShotStore` cache root to its active `documentsRoot` so `ShotRenderer` always
+    /// resolves RAWs from the right folder (including external folders and isolated test stores).
+    static func registerDocumentsRoot(_ filesRoot: URL, forCacheRoot cacheRoot: URL) {
+        rootMapLock.lock()
+        documentsRootByCacheRoot[cacheRoot.standardizedFileURL.path] = filesRoot
+        rootMapLock.unlock()
+    }
+
+    private static func resolvedDocumentsRoot(forCacheDir dir: URL, override: URL?) -> URL {
+        if let override { return override }
+        let cacheRootPath = dir.deletingLastPathComponent().standardizedFileURL.path
+        rootMapLock.lock()
+        let mapped = documentsRootByCacheRoot[cacheRootPath]
+        rootMapLock.unlock()
+        if let mapped { return mapped }
+        let testFilesRoot = dir.deletingLastPathComponent().appendingPathComponent("Files", isDirectory: true)
+        if FileManager.default.fileExists(atPath: testFilesRoot.path) { return testFilesRoot }
+        return documentsRoot
+    }
+
     /// Resolves the on-disk URL of `shot`'s original RAW/HEIF file:
-    /// 1. Visible Files-app folder (`Documents/{Permanent,Temporary,Recently Deleted}/<name>`)
-    /// 2. Legacy path inside the shot's sidecar folder (`dir/<shot.original>`)
-    static func originalURL(for shot: Shot, in dir: URL) -> URL {
+    /// 1. Visible library folder (`<documentsRoot>/{Permanent,Temporary,Recently Deleted}/<name>`)
+    /// 2. Legacy path inside the shot's cache/sidecar folder (`dir/<shot.original>`)
+    static func originalURL(for shot: Shot, in dir: URL, documentsRoot overrideRoot: URL? = nil) -> URL {
         let fm = FileManager.default
         if let rel = shot.storedPath, !rel.isEmpty {
-            // Isolated test stores keep their visible buckets under `<root>/Files/`.
-            // When that directory exists, search it exclusively so tests never touch host `Documents/`.
-            let testFilesRoot = dir.deletingLastPathComponent().appendingPathComponent("Files", isDirectory: true)
-            let filesRoot = fm.fileExists(atPath: testFilesRoot.path) ? testFilesRoot : documentsRoot
+            let filesRoot = resolvedDocumentsRoot(forCacheDir: dir, override: overrideRoot)
 
             let direct = filesRoot.appendingPathComponent(rel)
             if fm.fileExists(atPath: direct.path) { return direct }
