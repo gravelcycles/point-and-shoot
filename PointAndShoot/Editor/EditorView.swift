@@ -491,6 +491,9 @@ struct EditorView: View {
         }
         .onChange(of: needsHistogram) { _, needed in session.wantsHistogram = needed }
         .onChange(of: hiddenExtras, initial: true) { _, stored in hiddenSet = EditorExtra.hidden(stored) }
+        .onChange(of: hiddenExtras) { _, _ in PersistedSettingsStore.saveCurrent() }
+        .onChange(of: lookSet) { _, _ in PersistedSettingsStore.saveCurrent() }
+        .onChange(of: showHistogram) { _, _ in PersistedSettingsStore.saveCurrent() }
         .onAppear(perform: connectCropper)
         .onDisappear { session.releaseMLMemory() }
         // The grade's crop changed from outside the crop tool (undo, a reset, a paste).

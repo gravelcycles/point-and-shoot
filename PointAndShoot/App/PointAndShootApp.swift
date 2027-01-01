@@ -4,8 +4,8 @@ import SwiftUI
 struct PointAndShootApp: App {
     /// Answers iOS with which way the screen may turn (`ScreenOrientation`).
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @State private var camera = CameraController()
-    @State private var store = ShotStore.shared
+    @State private var camera: CameraController
+    @State private var store: ShotStore
     /// UI tests: the library is ready (`roll.seeded` appears).
     @State private var seeded = false
     @AppStorage(IntroView.seenKey) private var introSeen = false
@@ -17,6 +17,12 @@ struct PointAndShootApp: App {
 
     init() {
         Diag.start()
+        LibraryLocation.shared.bootstrap()
+        if !TestHooks.isUnitTestHost && !TestHooks.isUITest {
+            PersistedSettingsStore.bootstrap(libraryRoot: LibraryLocation.shared.activeRoot)
+        }
+        _camera = State(initialValue: CameraController())
+        _store = State(initialValue: ShotStore.shared)
     }
 
     var body: some Scene {
@@ -31,7 +37,7 @@ struct PointAndShootApp: App {
                         CameraView(camera: camera, store: store)
                     }
                     if showIntro {
-                        IntroView(onFinish: finishIntro)
+                        IntroView(camera: camera, onFinish: finishIntro)
                             .transition(.opacity)
                             .zIndex(1)
                     }

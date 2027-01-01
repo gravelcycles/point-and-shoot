@@ -599,6 +599,7 @@ extension PeopleMask {
                                built.sources, map.coverage * 100,
                                read.isEmpty ? " (no Apple mattes in the file)" : " (read " + read.joined(separator: ", ") + ")"))
         do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             try encode(map, stamp: stamp).write(to: file, options: .atomic)
         } catch {
             Diag.error(.bake, "couldn't save the people mask of \(name)", error)

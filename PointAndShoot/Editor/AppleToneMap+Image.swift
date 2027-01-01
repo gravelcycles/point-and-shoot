@@ -111,6 +111,7 @@ extension AppleToneMap {
                                String(shot.id.uuidString.prefix(8)), Int(Date().timeIntervalSince(start) * 1000),
                                map.width, map.height, map.percentile(0.05), map.percentile(0.95)))
         do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             try encode(map, stamp: stamp).write(to: file, options: .atomic)
         } catch {
             Diag.error(.bake, "couldn't save the Apple Tone map of \(shot.id.uuidString.prefix(8))", error)

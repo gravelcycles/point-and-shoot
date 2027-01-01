@@ -19,9 +19,9 @@ final class ShotStore {
     }
 
     let root: URL
-    /// Visible Files-app root (`Documents/` in the app, or `<root>/Files/` in unit tests),
-    /// containing `Permanent/`, `Temporary/`, and `Recently Deleted/` (Chromagraph's layout).
-    let documentsRoot: URL
+    /// Visible library root (`Documents/` or a user-picked external folder in Files),
+    /// containing `Permanent/`, `Temporary/`, `Recently Deleted/`, and `Library/` (durable JSONs).
+    private(set) var documentsRoot: URL
     /// Live shots, newest first.
     private(set) var shots: [Shot] = []
     /// Live shots in display order, oldest first (newest at the right / bottom).
@@ -83,17 +83,25 @@ final class ShotStore {
     /// and subsequent Undos never race on disk and never block the main thread.
     @ObservationIgnored private let ioQueue = DispatchQueue(label: "shotstore.io", qos: .utility)
 
-    init(root: URL? = nil) {
+    init(root: URL? = nil, documentsRoot: URL? = nil) {
         if let root {
             self.root = root
-            self.documentsRoot = root.appendingPathComponent("Files", isDirectory: true)
+            self.documentsRoot = documentsRoot ?? root.appendingPathComponent("Files", isDirectory: true)
         } else {
             let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            self.root = support.appendingPathComponent("Shots", isDirectory: true)
-            self.documentsRoot = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            var cacheDir = support.appendingPathComponent("Shots", isDirectory: true)
+            try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+            // Regenerable caches (preview/thumb/mask) don't need to bloat iPhone iCloud Backup;
+            // durable JSON metadata lives in `<documentsRoot>/Library/`.
+            var rv = URLResourceValues()
+            rv.isExcludedFromBackup = true
+            try? cacheDir.setResourceValues(rv)
+            self.root = cacheDir
+            self.documentsRoot = documentsRoot ?? LibraryLocation.shared.activeRoot
         }
         try? FileManager.default.createDirectory(at: self.root, withIntermediateDirectories: true)
         Self.ensureBuckets(in: self.documentsRoot)
+        ShotRenderer.registerDocumentsRoot(self.documentsRoot, forCacheRoot: self.root)
         thumbCache.countLimit = 400
         thumbCache.totalCostLimit = 96 * 1024 * 1024
         previewCache.countLimit = 12
@@ -121,16 +129,94 @@ final class ShotStore {
         }
     }
 
+    nonisolated static let libraryFolderName = "Library"
+    nonisolated static let metadataShotsFolderName = "Shots"
+
+    nonisolated static func metadataRoot(in documentsRoot: URL) -> URL {
+        documentsRoot.appendingPathComponent(libraryFolderName, isDirectory: true)
+    }
+
+    nonisolated static func metadataShotsRoot(in documentsRoot: URL) -> URL {
+        metadataRoot(in: documentsRoot).appendingPathComponent(metadataShotsFolderName, isDirectory: true)
+    }
+
+    /// Private cache directory for one shot (`preview.jpg`, `thumb.jpg`, `capture.jpg`, `people.mask`,
+    /// version previews). Regenerable; excluded from backup.
     func dir(_ id: UUID) -> URL { root.appendingPathComponent(id.uuidString, isDirectory: true) }
+    /// Durable metadata root inside the visible library folder (`<documentsRoot>/Library/`).
+    var metadataRoot: URL { Self.metadataRoot(in: documentsRoot) }
+    /// Durable per-shot JSON directory (`<documentsRoot>/Library/Shots/<uuid>/`).
+    var metadataShotsRoot: URL { Self.metadataShotsRoot(in: documentsRoot) }
+    func metadataDir(_ id: UUID) -> URL { metadataShotsRoot.appendingPathComponent(id.uuidString, isDirectory: true) }
+
     func bucketDir(_ bucket: Shot.StorageBucket) -> URL {
         documentsRoot.appendingPathComponent(bucket.rawValue, isDirectory: true)
     }
     func originalURL(for shot: Shot) -> URL {
-        ShotRenderer.originalURL(for: shot, in: dir(shot.id))
+        ShotRenderer.originalURL(for: shot, in: dir(shot.id), documentsRoot: documentsRoot)
     }
 
-    /// Creates `Permanent/`, `Temporary/`, and `Recently Deleted/` in `documentsRoot` so the
-    /// folders are always visible in the iOS Files app (`On My iPhone → Point & Shoot`).
+    /// Waits for any in-flight RAW develops and metadata I/O to finish before a library
+    /// folder move/merge/switch so background renders can't race with moving files.
+    func waitUntilIdle(timeoutSeconds: Double = 15) async {
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
+        while !developing.isEmpty && Date() < deadline {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        await flushIO()
+        PersistedSettingsStore.flush()
+    }
+
+    /// Switches the active library folder (e.g. after choosing or reconnecting a persistent
+    /// folder in Files) and reloads the library from it cleanly.
+    func switchDocumentsRoot(to newRoot: URL) async {
+        await flushIO()
+        PersistedSettingsStore.flush()
+        cancelPrefetch()
+        cancelTryPrefetch()
+        for id in developing {
+            developEpoch[id] = (developEpoch[id] ?? 0) &+ 1
+        }
+        for (_, task) in developWatchdogs { task.cancel() }
+        developWatchdogs.removeAll()
+        for (_, task) in inFlightImages { task.cancel() }
+        inFlightImages.removeAll()
+        for (_, item) in inFlightVersionPreviews { item.task.cancel() }
+        inFlightVersionPreviews.removeAll()
+        thumbCache.removeAllObjects()
+        previewCache.removeAllObjects()
+        versionThumbCache.removeAllObjects()
+        versionPreviewCache.removeAllObjects()
+        shots = []
+        trash = []
+        orderedShots = []
+        dayGroups = []
+        orderedIDs = []
+        shotIndexByID = [:]
+        trashIndexByID = [:]
+        orderedIndexByID = [:]
+        dayGroupIndexByID = [:]
+        recipes = [:]
+        versionsCache = [:]
+        versionCounts = [:]
+        albums = [Album.favorites()]
+        developing = []
+        stuckDeveloping = []
+        pendingRenders = [:]
+        isLoaded = false
+        membershipVersion &+= 1
+
+        documentsRoot = newRoot
+        Self.ensureBuckets(in: newRoot)
+        ShotRenderer.registerDocumentsRoot(newRoot, forCacheRoot: root)
+        if self === ShotStore.shared {
+            ShotRenderer.documentsRoot = newRoot
+        }
+        await load()
+    }
+
+    /// Creates `Permanent/`, `Temporary/`, `Recently Deleted/`, and `Library/Shots/` inside
+    /// `documentsRoot` so the folders are always ready in the Files app or external folder.
     /// `Recently Deleted/` is excluded from iCloud Backup so 30 days of trashed ProRAWs don't
     /// bloat backup storage (moving a file back out automatically restores backup eligibility).
     nonisolated static func ensureBuckets(in documentsRoot: URL, fm: FileManager = .default) {
@@ -143,6 +229,74 @@ final class ShotStore {
                 try? url.setResourceValues(rv)
             }
         }
+        try? fm.createDirectory(at: metadataShotsRoot(in: documentsRoot), withIntermediateDirectories: true)
+    }
+
+    /// One-time safe migration of durable JSON metadata (`albums.json`, `shot.json`, `recipe.json`,
+    /// `versions.json`, `recipe.pre-migration.json`) out of private `Application Support/Shots/`
+    /// into `<documentsRoot>/Library/`. Never removes a legacy file until the destination copy is
+    /// written and verified.
+    nonisolated static func migrateLegacyMetadata(from cacheRoot: URL, to documentsRoot: URL,
+                                                  fm: FileManager = .default) -> (shotsMigrated: Int, albumsMigrated: Bool) {
+        let metaRoot = metadataRoot(in: documentsRoot)
+        let metaShots = metadataShotsRoot(in: documentsRoot)
+        try? fm.createDirectory(at: metaShots, withIntermediateDirectories: true)
+
+        var albumsMigrated = false
+        let legacyAlbums = cacheRoot.appendingPathComponent(albumsFile)
+        let newAlbums = metaRoot.appendingPathComponent(albumsFile)
+        if !fm.fileExists(atPath: newAlbums.path), fm.fileExists(atPath: legacyAlbums.path),
+           let data = try? Data(contentsOf: legacyAlbums), !data.isEmpty {
+            if (try? data.write(to: newAlbums, options: .atomic)) != nil,
+               fm.fileExists(atPath: newAlbums.path) {
+                try? fm.removeItem(at: legacyAlbums)
+                albumsMigrated = true
+            }
+        }
+
+        let durableFiles = ["shot.json", "recipe.json", "versions.json", FilmMigration.backupName]
+        let decoder = JSONDecoder()
+        let cacheEntries = (try? fm.contentsOfDirectory(at: cacheRoot, includingPropertiesForKeys: nil)) ?? []
+        var shotsMigrated = 0
+        for legacyDir in cacheEntries {
+            guard UUID(uuidString: legacyDir.lastPathComponent) != nil else { continue }
+            let legacyRecord = legacyDir.appendingPathComponent("shot.json")
+            guard fm.fileExists(atPath: legacyRecord.path) else { continue }
+            let dstDir = metaShots.appendingPathComponent(legacyDir.lastPathComponent, isDirectory: true)
+            let dstRecord = dstDir.appendingPathComponent("shot.json")
+            if fm.fileExists(atPath: dstRecord.path) {
+                // Already migrated previously; clean up duplicate legacy JSONs only if destination decodes.
+                if let d = try? Data(contentsOf: dstRecord), (try? decoder.decode(Shot.self, from: d)) != nil {
+                    for name in durableFiles {
+                        try? fm.removeItem(at: legacyDir.appendingPathComponent(name))
+                    }
+                }
+                continue
+            }
+            guard (try? fm.createDirectory(at: dstDir, withIntermediateDirectories: true)) != nil else { continue }
+            var copiedAll = true
+            for name in durableFiles {
+                let src = legacyDir.appendingPathComponent(name)
+                guard fm.fileExists(atPath: src.path) else { continue }
+                let dst = dstDir.appendingPathComponent(name)
+                do {
+                    let data = try Data(contentsOf: src)
+                    try data.write(to: dst, options: .atomic)
+                } catch {
+                    copiedAll = false
+                    break
+                }
+            }
+            if copiedAll,
+               let verifyData = try? Data(contentsOf: dstRecord),
+               (try? decoder.decode(Shot.self, from: verifyData)) != nil {
+                for name in durableFiles {
+                    try? fm.removeItem(at: legacyDir.appendingPathComponent(name))
+                }
+                shotsMigrated += 1
+            }
+        }
+        return (shotsMigrated, albumsMigrated)
     }
 
     private nonisolated static let filenameLock = NSLock()
@@ -435,13 +589,16 @@ final class ShotStore {
     /// Shots whose preview never finished (the app quit mid-render) are developed again.
     func load() async {
         let totalStart = CACurrentMediaTime()
-        let root = self.root
+        let cacheRoot = self.root
         let documentsRoot = self.documentsRoot
+        let metaRoot = Self.metadataRoot(in: documentsRoot)
+        let metaShotsRoot = Self.metadataShotsRoot(in: documentsRoot)
         let result = await Task.detached(priority: .userInitiated) { () -> DiskLoadResult in
             let fm = FileManager.default
             Self.ensureBuckets(in: documentsRoot, fm: fm)
+            let migratedLegacy = Self.migrateLegacyMetadata(from: cacheRoot, to: documentsRoot, fm: fm)
             let scanStart = CACurrentMediaTime()
-            let dirs = (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
+            let dirs = (try? fm.contentsOfDirectory(at: metaShotsRoot, includingPropertiesForKeys: nil)) ?? []
 
             // Parallelize per-shot disk I/O + JSON decoding across CPU cores so cold launch
             // scales with hardware instead of stalling 1+ s serially on 300+ shots.
@@ -475,10 +632,11 @@ final class ShotStore {
 
                 let tScan = CACurrentMediaTime()
                 for idx in lo..<hi {
-                    let dir = dirs[idx]
-                    let recordURL = dir.appendingPathComponent("shot.json")
+                    let metaDir = dirs[idx]
+                    let recordURL = metaDir.appendingPathComponent("shot.json")
                     guard let data = try? Data(contentsOf: recordURL),
                           var shot = try? decoder.decode(Shot.self, from: data) else { continue }
+                    let cacheDir = cacheRoot.appendingPathComponent(shot.id.uuidString, isDirectory: true)
                     // 1) One-time migration: move legacy originals out of Application Support/Shots/<id>/
                     //    into the visible Files-app folders (Permanent / Temporary / Recently Deleted).
                     // 2) Reconcile if the user manually dragged a file between those folders in Files.
@@ -487,10 +645,10 @@ final class ShotStore {
                     if let bucket = Self.reconcileBucketMove(&shot, documentsRoot: documentsRoot, fm: localFM) {
                         recordChanged = true
                         out.logs.append((.roll, "reconciled \(shot.id.uuidString.prefix(8)) moved to \(bucket.rawValue) in Files"))
-                    } else if shot.storedPath == nil, localFM.fileExists(atPath: dir.appendingPathComponent(shot.original).path) {
+                    } else if shot.storedPath == nil, localFM.fileExists(atPath: cacheDir.appendingPathComponent(shot.original).path) {
                         let priorShot = shot
-                        let legacyURL = dir.appendingPathComponent(shot.original)
-                        if Self.moveOriginalToTargetBucket(&shot, sidecarDir: dir, documentsRoot: documentsRoot, fm: localFM) {
+                        let legacyURL = cacheDir.appendingPathComponent(shot.original)
+                        if Self.moveOriginalToTargetBucket(&shot, sidecarDir: cacheDir, documentsRoot: documentsRoot, fm: localFM) {
                             recordChanged = true
                             migratedLegacyFrom = (legacyURL, priorShot)
                             out.logs.append((.roll, "migrated \(shot.id.uuidString.prefix(8)) to \(shot.storedPath ?? shot.targetBucket.rawValue)"))
@@ -507,7 +665,7 @@ final class ShotStore {
                         }
                     }
                     out.shots.append(shot)
-                    if shot.trashedAt == nil, !localFM.fileExists(atPath: dir.appendingPathComponent("preview.jpg").path) {
+                    if shot.trashedAt == nil, !localFM.fileExists(atPath: cacheDir.appendingPathComponent("preview.jpg").path) {
                         out.missingPreview.append(shot.id)
                     }
                 }
@@ -516,8 +674,8 @@ final class ShotStore {
                 let tRecipe = CACurrentMediaTime()
                 out.recipes.reserveCapacity(out.shots.count)
                 for shot in out.shots {
-                    let shotDir = root.appendingPathComponent(shot.id.uuidString, isDirectory: true)
-                    let recipeURL = shotDir.appendingPathComponent("recipe.json")
+                    let metaDir = metaShotsRoot.appendingPathComponent(shot.id.uuidString, isDirectory: true)
+                    let recipeURL = metaDir.appendingPathComponent("recipe.json")
                     var r = (try? Data(contentsOf: recipeURL)).flatMap(EditRecipe.decodeSaved) ?? EditRecipe()
 
                     // Film shots still on an earlier build's automatic develop exposure (#42's +1.86,
@@ -542,7 +700,7 @@ final class ShotStore {
                     // Film grades made with older film math move to the current engine once.
                     let migrated = FilmMigration.migrate(r, developsFromRAW: shot.isRAW && r.useRAW)
                     if migrated.changed {
-                        let backup = shotDir.appendingPathComponent(FilmMigration.backupName)
+                        let backup = metaDir.appendingPathComponent(FilmMigration.backupName)
                         do {
                             if !localFM.fileExists(atPath: backup.path) {
                                 try encoder.encode(r).write(to: backup, options: .atomic)
@@ -561,7 +719,7 @@ final class ShotStore {
                     }
 
                     out.recipes.append((shot.id, r))
-                    let versionsURL = shotDir.appendingPathComponent("versions.json")
+                    let versionsURL = metaDir.appendingPathComponent("versions.json")
                     if localFM.fileExists(atPath: versionsURL.path),
                        let vData = try? Data(contentsOf: versionsURL) {
                         let list = EditVersion.decodeList(vData)
@@ -579,6 +737,9 @@ final class ShotStore {
             var redevelop: Set<UUID> = []
             var logs: [(Diag.Area, String)] = []
             var errors: [(Diag.Area, String, Error)] = []
+            if migratedLegacy.shotsMigrated > 0 || migratedLegacy.albumsMigrated {
+                logs.append((.roll, "migrated metadata to Library/: \(migratedLegacy.shotsMigrated) shot(s)\(migratedLegacy.albumsMigrated ? ", albums.json" : "")"))
+            }
             var settledCount = 0
             var migratedCount = 0
             var maxScanMs: Double = 0
@@ -604,7 +765,7 @@ final class ShotStore {
                 shots: loaded,
                 recipes: loadedRecipes,
                 versions: loadedVersions,
-                albums: Self.readAlbums(at: root.appendingPathComponent(Self.albumsFile)),
+                albums: Self.readAlbums(at: metaRoot.appendingPathComponent(Self.albumsFile)),
                 missingPreviewIDs: missingPreview,
                 redevelopIDs: redevelop,
                 logs: logs,
@@ -645,10 +806,15 @@ final class ShotStore {
         for (area, msg, err) in result.errors { Diag.error(area, msg, err) }
         Diag.log(.roll, "library: \(shots.count) photos, \(trash.count) in trash")
         let known = Set(all.map(\.id))
-        Task.detached(priority: .utility) { Self.sweepOrphans(in: root, keeping: known) }
+        Task.detached(priority: .utility) {
+            Self.sweepOrphans(in: metaShotsRoot, keeping: known)
+            Self.sweepOrphans(in: cacheRoot, keeping: known)
+        }
+        // Develop missing/migrated previews newest-first so the photos shown first in the
+        // viewer and grid render immediately after a reinstall or folder reconnect.
         let toDevelop = result.missingPreviewIDs.union(result.redevelopIDs)
-        for id in toDevelop where shotIndexByID[id] != nil && !developing.contains(id) {
-            develop(id)
+        for shot in shots where toDevelop.contains(shot.id) && !developing.contains(shot.id) {
+            develop(shot.id)
         }
         prewarmNewestPreview()
         let mainMs = (CACurrentMediaTime() - mainStart) * 1000
@@ -667,9 +833,10 @@ final class ShotStore {
         UserDefaults.standard.set(false, forKey: FilmMigration.enabledKey)
         var restored = 0
         for shot in shots + trash {
-            let backup = dir(shot.id).appendingPathComponent(FilmMigration.backupName)
+            let metaDir = metadataDir(shot.id)
+            let backup = metaDir.appendingPathComponent(FilmMigration.backupName)
             guard let data = try? Data(contentsOf: backup), let r = EditRecipe.decodeSaved(data) else { continue }
-            let url = dir(shot.id).appendingPathComponent("recipe.json")
+            let url = metaDir.appendingPathComponent("recipe.json")
             do {
                 try data.write(to: url, options: .atomic)
                 try FileManager.default.removeItem(at: backup)
@@ -688,7 +855,7 @@ final class ShotStore {
     /// How many shots have a grade backed up from before the film-engine update.
     func preMigrationBackupCount() -> Int {
         (shots + trash).filter {
-            FileManager.default.fileExists(atPath: dir($0.id).appendingPathComponent(FilmMigration.backupName).path)
+            FileManager.default.fileExists(atPath: metadataDir($0.id).appendingPathComponent(FilmMigration.backupName).path)
         }.count
     }
 
@@ -740,7 +907,7 @@ final class ShotStore {
     /// overridden by a stale 30-day sweep.
     func reconcileFilesAppChanges(now: Date = Date()) async {
         guard isLoaded else { return }
-        let snapshot = (shots + trash).map { (shot: $0, sidecarDir: dir($0.id)) }
+        let snapshot = (shots + trash).map { (shot: $0, metadataDir: metadataDir($0.id)) }
         guard !snapshot.isEmpty else { return }
         let documentsRoot = self.documentsRoot
         let reconciled: [(before: Shot, after: Shot)] = await withCheckedContinuation { cont in
@@ -749,12 +916,12 @@ final class ShotStore {
                 let encoder = JSONEncoder()
                 var changed: [(Shot, Shot)] = []
                 for item in snapshot {
-                    let latest = Self.latestDiskPath(for: item.shot, sidecarDir: item.sidecarDir)
+                    let latest = Self.latestDiskPath(for: item.shot, sidecarDir: item.metadataDir)
                     var s = item.shot
                     s.storedPath = latest.storedPath
                     s.original = latest.original
                     if let bucket = Self.reconcileBucketMove(&s, documentsRoot: documentsRoot, now: now, fm: fm) {
-                        let url = item.sidecarDir.appendingPathComponent("shot.json")
+                        let url = item.metadataDir.appendingPathComponent("shot.json")
                         if let data = try? encoder.encode(s) {
                             try? data.write(to: url, options: .atomic)
                         }
@@ -812,7 +979,8 @@ final class ShotStore {
         // A grade made with older film math (an imported archive, a Default Grade) moves to
         // today's, looking the same (`FilmMigration`).
         let recipe = FilmMigration.migrate(recipe, developsFromRAW: kind != .processed && recipe.useRAW).recipe
-        let dir = self.dir(id)
+        let cacheDir = self.dir(id)
+        let metaDir = self.metadataDir(id)
         let documentsRoot = self.documentsRoot
         let initialRecord = shot
         let record = try await Task.detached(priority: .userInitiated) { () -> Shot in
@@ -835,20 +1003,22 @@ final class ShotStore {
                 wroteVisible = true
                 try? fm.setAttributes([.creationDate: record.captured, .modificationDate: record.captured],
                                       ofItemAtPath: visibleURL.path)
-                try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+                try fm.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+                try fm.createDirectory(at: metaDir, withIntermediateDirectories: true)
                 // The camera's quick preview; for a RAW without one (Lock Screen, imports) the
                 // DNG's own embedded preview, so there's always an image and a brightness
                 // reference for film looks.
                 if let preview = capturePreview ?? (record.isRAW ? ShotRenderer.embeddedPreview(of: original) : nil) {
-                    try preview.write(to: dir.appendingPathComponent("capture.jpg"))
+                    try preview.write(to: cacheDir.appendingPathComponent("capture.jpg"))
                 }
-                try JSONEncoder().encode(recipe).write(to: dir.appendingPathComponent("recipe.json"))
+                try JSONEncoder().encode(recipe).write(to: metaDir.appendingPathComponent("recipe.json"))
                 // Last and atomic: a folder is only a shot once its record is complete.
-                try JSONEncoder().encode(record).write(to: dir.appendingPathComponent("shot.json"), options: .atomic)
+                try JSONEncoder().encode(record).write(to: metaDir.appendingPathComponent("shot.json"), options: .atomic)
             } catch {
                 // Only delete `visibleURL` if THIS call created it — never delete a pre-existing file!
                 if wroteVisible { try? fm.removeItem(at: visibleURL) }
-                try? fm.removeItem(at: dir)
+                try? fm.removeItem(at: cacheDir)
+                try? fm.removeItem(at: metaDir)
                 throw error
             }
             return record
@@ -868,7 +1038,7 @@ final class ShotStore {
 
     func recipe(for id: UUID) -> EditRecipe {
         if let r = recipes[id] { return r }
-        let url = dir(id).appendingPathComponent("recipe.json")
+        let url = metadataDir(id).appendingPathComponent("recipe.json")
         let r = (try? Data(contentsOf: url)).flatMap(EditRecipe.decodeSaved) ?? EditRecipe()
         recipes[id] = r
         return r
@@ -887,8 +1057,12 @@ final class ShotStore {
             // A pasted grade from older film math moves to today's, looking the same.
             r = FilmMigration.migrate(r, developsFromRAW: shot.isRAW && r.useRAW).recipe
         }
-        let url = dir(id).appendingPathComponent("recipe.json")
-        do { try JSONEncoder().encode(r).write(to: url, options: .atomic) } catch {
+        let metaDir = metadataDir(id)
+        let url = metaDir.appendingPathComponent("recipe.json")
+        do {
+            try FileManager.default.createDirectory(at: metaDir, withIntermediateDirectories: true)
+            try JSONEncoder().encode(r).write(to: url, options: .atomic)
+        } catch {
             Diag.error(.editor, "couldn't save the grade of \(id.uuidString.prefix(8))", error)
             return false
         }
@@ -903,7 +1077,7 @@ final class ShotStore {
     // MARK: Edit Versions
 
     private func versionsURL(for id: UUID) -> URL {
-        dir(id).appendingPathComponent("versions.json")
+        metadataDir(id).appendingPathComponent("versions.json")
     }
 
     private func normalizedRecipe(_ recipe: EditRecipe, for id: UUID) -> EditRecipe {
@@ -944,6 +1118,7 @@ final class ShotStore {
             return true
         }
         do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try EditVersion.encodeList(list).write(to: url, options: .atomic)
         } catch {
             Diag.error(.editor, "couldn't save versions of \(id.uuidString.prefix(8))", error)
@@ -1049,12 +1224,12 @@ final class ShotStore {
                 updatedShots[i].favorite = on
                 if on { updatedShots[i].keep = true }
                 liveChanged.append(updatedShots[i])
-                mutations.append(BucketMutation(shot: updatedShots[i], sidecarDir: dir(id)))
+                mutations.append(BucketMutation(shot: updatedShots[i], metadataDir: metadataDir(id), cacheDir: dir(id)))
             } else if let i = trashIndexByID[id], i < updatedTrash.count, updatedTrash[i].id == id {
                 updatedTrash[i].favorite = on
                 if on { updatedTrash[i].keep = true }
                 trashChanged = true
-                mutations.append(BucketMutation(shot: updatedTrash[i], sidecarDir: dir(id)))
+                mutations.append(BucketMutation(shot: updatedTrash[i], metadataDir: metadataDir(id), cacheDir: dir(id)))
             }
         }
         if !liveChanged.isEmpty {
@@ -1090,17 +1265,31 @@ final class ShotStore {
     }
 
     private func saveAlbums() {
-        let url = root.appendingPathComponent(Self.albumsFile)
+        let metaRoot = self.metadataRoot
+        let url = metaRoot.appendingPathComponent(Self.albumsFile)
         let data: Data
         do { data = try AlbumCodec.encode(albums) } catch {
             Diag.error(.roll, "couldn't encode albums", error)
             return
         }
         ioQueue.async {
-            do { try data.write(to: url, options: .atomic) } catch {
+            do {
+                try FileManager.default.createDirectory(at: metaRoot, withIntermediateDirectories: true)
+                try data.write(to: url, options: .atomic)
+            } catch {
                 Diag.error(.roll, "couldn't save albums", error)
             }
         }
+    }
+
+    /// Merges imported albums & tries (e.g. from a `ShotArchive` ZIP) without overwriting
+    /// existing albums or tries.
+    func mergeAlbums(_ incoming: [Album]) {
+        guard !incoming.isEmpty else { return }
+        let merged = LibraryTransfer.mergeAlbums(existing: albums, incoming: incoming)
+        guard merged != albums else { return }
+        albums = merged
+        saveAlbums()
     }
 
     func album(_ id: UUID) -> Album? { albums.first { $0.id == id } }
@@ -1346,12 +1535,13 @@ final class ShotStore {
         return nil
     }
 
-    private nonisolated static func writeCachedVersionJPEG(_ image: CIImage, to url: URL, quality: Double) {
+    private nonisolated static func writeCachedVersionJPEG(_ image: CIImage, to url: URL, quality: Double,
+                                                           metadataDir: URL) {
         let fm = FileManager.default
+        // Never resurrect a purged shot directory if a render finished late, while still
+        // allowing fresh-reinstall try previews to cache before main `preview.jpg` exists.
+        guard fm.fileExists(atPath: metadataDir.appendingPathComponent("shot.json").path) else { return }
         var cacheDir = url.deletingLastPathComponent()
-        let shotDir = cacheDir.deletingLastPathComponent()
-        // Never resurrect a purged shot directory if a render finished late.
-        guard fm.fileExists(atPath: shotDir.path) else { return }
         if !fm.fileExists(atPath: cacheDir.path) {
             try? fm.createDirectory(at: cacheDir, withIntermediateDirectories: true)
             var rv = URLResourceValues()
@@ -1391,6 +1581,7 @@ final class ShotStore {
 
         let currentShot = self.shot(shot.id) ?? shot
         let shotDir = dir(currentShot.id)
+        let metaDir = metadataDir(currentShot.id)
         let recipe = normalizedRecipe(version.recipe, for: currentShot.id)
         let versionID = version.id
         let revision = version.revision
@@ -1427,12 +1618,12 @@ final class ShotStore {
                 // Persist to disk so repeat visits, app restarts, and RAM evictions are instant.
                 let exactURL = Self.versionCacheURL(in: shotDir, versionID: versionID, revision: revision, tier: tier)
                 let quality: Double = tier <= 360 ? 0.85 : (tier <= 900 ? 0.88 : 0.90)
-                Self.writeCachedVersionJPEG(ci, to: exactURL, quality: quality)
+                Self.writeCachedVersionJPEG(ci, to: exactURL, quality: quality, metadataDir: metaDir)
                 if tier > 360 {
                     let thumbURL = Self.versionCacheURL(in: shotDir, versionID: versionID, revision: revision, tier: 360)
                     if !FileManager.default.fileExists(atPath: thumbURL.path) {
                         let thumb = ShotRenderer.scaled(ci, maxSide: 360)
-                        Self.writeCachedVersionJPEG(thumb, to: thumbURL, quality: 0.85)
+                        Self.writeCachedVersionJPEG(thumb, to: thumbURL, quality: 0.85, metadataDir: metaDir)
                     }
                 }
                 return ready
@@ -1594,12 +1785,17 @@ final class ShotStore {
         stuckDeveloping.remove(id)
         let gen = (developGeneration[id] ?? 0) &+ 1
         developGeneration[id] = gen
-        armDevelopWatchdog(id, generation: gen)
         let epoch = developEpoch[id] ?? 0
-        let dir = self.dir(id)
+        let cacheDir = self.dir(id)
+        let metaDir = self.metadataDir(id)
         let recipe = recipe(for: id)
         Task {
-            let result = await Self.renderPreviews(shot: shot, dir: dir, recipe: recipe)
+            let result = await Self.renderPreviews(shot: shot, dir: cacheDir, recipe: recipe, onStart: { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self, self.developGeneration[id] == gen, self.developing.contains(id) else { return }
+                    self.armDevelopWatchdog(id, generation: gen)
+                }
+            })
             // Abandoned by a recovery: its preview is still a fresh one, but the spinner and
             // the count belong to whatever ran since.
             guard (self.developEpoch[id] ?? 0) == epoch else {
@@ -1612,8 +1808,11 @@ final class ShotStore {
             // above zero and the photo on "Developing…" for good.
             if let settled = result, settled != recipe, recipes[id] == recipe {
                 recipes[id] = settled
-                let url = dir.appendingPathComponent("recipe.json")
-                do { try JSONEncoder().encode(settled).write(to: url, options: .atomic) } catch {
+                let url = metaDir.appendingPathComponent("recipe.json")
+                do {
+                    try FileManager.default.createDirectory(at: metaDir, withIntermediateDirectories: true)
+                    try JSONEncoder().encode(settled).write(to: url, options: .atomic)
+                } catch {
                     Diag.error(.editor, "couldn't save the settled grade of \(id.uuidString.prefix(8))", error)
                 }
             }
@@ -1666,6 +1865,7 @@ final class ShotStore {
         developing.insert(id)
         armDevelopWatchdog(id, generation: gen, timeoutSeconds: 15)
         let dir = self.dir(id)
+        let metaDir = self.metadataDir(id)
         let recipe = recipe(for: id)
         var safeOpts = MaskEngineOptions()
         safeOpts.selectBackend = .classic
@@ -1687,6 +1887,7 @@ final class ShotStore {
                         return
                     }
                     do {
+                        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
                         try ShotRenderer.writeJPEG(preview, to: dir.appendingPathComponent("preview.jpg"), quality: 0.9)
                         let thumb = ShotRenderer.scaled(preview, maxSide: ShotRenderer.thumbSide)
                         try ShotRenderer.writeJPEG(thumb, to: dir.appendingPathComponent("thumb.jpg"), quality: 0.85)
@@ -1705,7 +1906,8 @@ final class ShotStore {
             if settled != recipe, self.recipes[id] == recipe {
                 self.recipes[id] = settled
                 do {
-                    try JSONEncoder().encode(settled).write(to: dir.appendingPathComponent("recipe.json"), options: .atomic)
+                    try FileManager.default.createDirectory(at: metaDir, withIntermediateDirectories: true)
+                    try JSONEncoder().encode(settled).write(to: metaDir.appendingPathComponent("recipe.json"), options: .atomic)
                 } catch {
                     Diag.error(.editor, "couldn't save the settled grade of \(id.uuidString.prefix(8))", error)
                 }
@@ -1721,9 +1923,11 @@ final class ShotStore {
         }
     }
 
-    private nonisolated static func renderPreviews(shot: Shot, dir: URL, recipe: EditRecipe) async -> EditRecipe? {
+    private nonisolated static func renderPreviews(shot: Shot, dir: URL, recipe: EditRecipe,
+                                                   onStart: (@Sendable () -> Void)? = nil) async -> EditRecipe? {
         let box = RecipeBox()
         await BakeQueue.shared.run {
+            onStart?()
             let start = Date()
             let r = ShotRenderer.prepare(recipe, shot: shot, in: dir)
             // Kept even if the render below fails (backgrounded).
@@ -1733,6 +1937,7 @@ final class ShotStore {
                 return
             }
             do {
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
                 try ShotRenderer.writeJPEG(preview, to: dir.appendingPathComponent("preview.jpg"), quality: 0.9)
                 let thumb = ShotRenderer.scaled(preview, maxSide: ShotRenderer.thumbSide)
                 try ShotRenderer.writeJPEG(thumb, to: dir.appendingPathComponent("thumb.jpg"), quality: 0.85)
@@ -1790,15 +1995,16 @@ final class ShotStore {
     }
 
     private func persist(_ shot: Shot) {
-        let sidecarDir = dir(shot.id)
-        let url = sidecarDir.appendingPathComponent("shot.json")
+        let metaDir = metadataDir(shot.id)
+        let url = metaDir.appendingPathComponent("shot.json")
         ioQueue.sync {
             // Preserve the latest authoritative disk path written by any preceding async bucket
             // move so `bumpRevision` or `markExported` can never clobber a moved/renamed path.
-            let latest = Self.latestDiskPath(for: shot, sidecarDir: sidecarDir)
+            let latest = Self.latestDiskPath(for: shot, sidecarDir: metaDir)
             var s = shot
             s.storedPath = latest.storedPath
             s.original = latest.original
+            try? FileManager.default.createDirectory(at: metaDir, withIntermediateDirectories: true)
             Self.writeShot(s, to: url)
         }
     }
@@ -1857,11 +2063,11 @@ final class ShotStore {
                 if let i = shotIndexByID[id], i < updatedShots.count, updatedShots[i].id == id {
                     updatedShots[i].keep = keep
                     liveChanged.append(updatedShots[i])
-                    mutations.append(BucketMutation(shot: updatedShots[i], sidecarDir: dir(id)))
+                    mutations.append(BucketMutation(shot: updatedShots[i], metadataDir: metadataDir(id), cacheDir: dir(id)))
                 } else if let i = trashIndexByID[id], i < updatedTrash.count, updatedTrash[i].id == id {
                     updatedTrash[i].keep = keep
                     trashChanged = true
-                    mutations.append(BucketMutation(shot: updatedTrash[i], sidecarDir: dir(id)))
+                    mutations.append(BucketMutation(shot: updatedTrash[i], metadataDir: metadataDir(id), cacheDir: dir(id)))
                 }
             }
             if !liveChanged.isEmpty {
@@ -1885,7 +2091,8 @@ final class ShotStore {
 
     private struct BucketMutation: Sendable {
         var shot: Shot
-        var sidecarDir: URL
+        var metadataDir: URL
+        var cacheDir: URL
     }
 
     private nonisolated static func executeBucketMutations(_ mutations: [BucketMutation],
@@ -1893,12 +2100,13 @@ final class ShotStore {
         var synced: [StoragePathSync] = []
         synced.reserveCapacity(mutations.count)
         for item in mutations {
-            let latest = latestDiskPath(for: item.shot, sidecarDir: item.sidecarDir)
+            let latest = latestDiskPath(for: item.shot, sidecarDir: item.metadataDir)
             var s = item.shot
             s.storedPath = latest.storedPath
             s.original = latest.original
-            moveOriginalToTargetBucket(&s, sidecarDir: item.sidecarDir, documentsRoot: documentsRoot)
-            writeShot(s, to: item.sidecarDir.appendingPathComponent("shot.json"))
+            moveOriginalToTargetBucket(&s, sidecarDir: item.cacheDir, documentsRoot: documentsRoot)
+            try? FileManager.default.createDirectory(at: item.metadataDir, withIntermediateDirectories: true)
+            writeShot(s, to: item.metadataDir.appendingPathComponent("shot.json"))
             synced.append(StoragePathSync(id: s.id, storedPath: s.storedPath, original: s.original))
         }
         return synced
@@ -1944,7 +2152,7 @@ final class ShotStore {
         writes.reserveCapacity(moved.count)
         for i in moved.indices {
             moved[i].trashedAt = now
-            writes.append(BucketMutation(shot: moved[i], sidecarDir: dir(moved[i].id)))
+            writes.append(BucketMutation(shot: moved[i], metadataDir: metadataDir(moved[i].id), cacheDir: dir(moved[i].id)))
         }
         trash.insert(contentsOf: moved, at: 0)
         rebuildDerived()
@@ -1992,7 +2200,7 @@ final class ShotStore {
             if !ShotRetention.dueForTrash([back[i]], now: now).isEmpty {
                 back[i].restoredAt = now
             }
-            writes.append(BucketMutation(shot: back[i], sidecarDir: dir(back[i].id)))
+            writes.append(BucketMutation(shot: back[i], metadataDir: metadataDir(back[i].id), cacheDir: dir(back[i].id)))
         }
         shots.append(contentsOf: back)
         shots.sort { $0.captured > $1.captured }
@@ -2001,7 +2209,8 @@ final class ShotStore {
     }
 
     private struct DeleteTarget: Sendable {
-        var sidecarDir: URL
+        var metadataDir: URL
+        var cacheDir: URL
         var shot: Shot?
     }
 
@@ -2011,7 +2220,7 @@ final class ShotStore {
             // Always read the latest on-disk `shot.json` before deleting so a prior async move
             // or collision rename on `ioQueue` is reflected accurately and we never touch any
             // other shot's file or leak a migrated RAW.
-            let recordURL = target.sidecarDir.appendingPathComponent("shot.json")
+            let recordURL = target.metadataDir.appendingPathComponent("shot.json")
             let diskShot = (try? Data(contentsOf: recordURL)).flatMap { try? JSONDecoder().decode(Shot.self, from: $0) }
             // Only the file at the shot's own path: `shot.json` is rewritten after every move,
             // so that's where the app put it. A same-named file somewhere else is one the person
@@ -2026,8 +2235,9 @@ final class ShotStore {
                              + "moved in Files since \(shot.id.uuidString.prefix(8)) was deleted")
                 }
             }
-            // A legacy shot's original is inside its sidecar folder.
-            try? fm.removeItem(at: target.sidecarDir)
+            // Remove both durable metadata folder and private cache folder.
+            try? fm.removeItem(at: target.metadataDir)
+            try? fm.removeItem(at: target.cacheDir)
         }
     }
 
@@ -2070,7 +2280,7 @@ final class ShotStore {
             recipes[id] = nil
             versionsCache[id] = nil
             versionCounts[id] = nil
-            targets.append(DeleteTarget(sidecarDir: dir(id), shot: byID[id]))
+            targets.append(DeleteTarget(metadataDir: metadataDir(id), cacheDir: dir(id), shot: byID[id]))
         }
         rebuildDerived()
         return targets
@@ -2154,8 +2364,10 @@ final class ShotStore {
         if let existing = inFlightImages[key] { return await existing.value }
 
         let dir = self.dir(shot.id)
+        let original = self.originalURL(for: shot)
         let shortID = String(shot.id.uuidString.prefix(8))
         let thumbLimit = Int(ShotRenderer.thumbSide)
+        let previewLimit = Int(ShotRenderer.previewSide)
         let task = Task<UIImage?, Never> { [weak self] in
             let decoded = await Task.detached(priority: .userInitiated) { () -> (image: UIImage, exact: Bool, cost: Int, ms: Double)? in
                 let start = CACurrentMediaTime()
@@ -2178,6 +2390,14 @@ final class ShotStore {
                         let ms = (CACurrentMediaTime() - start) * 1000
                         return (img, isExact, Self.bitmapByteCost(img), ms)
                     }
+                }
+                // Cold-cache fallback (e.g. right after reinstalling and reconnecting an external
+                // library while previews are still regenerating): pull a fast downsampled embedded
+                // thumbnail straight from the original file so grid/viewer never look blank.
+                if let img = Self.decodeDownsampled(url: original,
+                                                    maxPixelSize: kind == .thumb ? thumbLimit : previewLimit) {
+                    let ms = (CACurrentMediaTime() - start) * 1000
+                    return (img, false, Self.bitmapByteCost(img), ms)
                 }
                 return nil
             }.value

@@ -1015,14 +1015,21 @@ struct AlbumView: View {
                 .opacity(((album?.tries.isEmpty ?? true) || working) ? 0.35 : 1)
                 .accessibilityIdentifier("album.compare")
 
-                Button { export(shots) } label: {
+                Menu {
+                    Button { showPhotosAlbumPicker = true } label: {
+                        Label("Save to Photos Album…", systemImage: "photo.on.rectangle.angled")
+                    }
+                    .accessibilityIdentifier("album.export.album")
+                    Button { export(shots) } label: {
+                        Label("Save to Photos", systemImage: "square.and.arrow.down")
+                    }
+                    .accessibilityIdentifier("album.export.photos")
+                    Button { export(shots, format: .jpeg) } label: {
+                        Label("Save as JPEG", systemImage: "doc.richtext")
+                    }
+                    .accessibilityIdentifier("album.export.jpeg")
+                } label: {
                     albumDockLabel("Export", icon: "square.and.arrow.down", tint: .tan)
-                }
-                .buttonStyle(.plain)
-                .contextMenu {
-                    Button { export(shots) } label: { Label("Save to Photos", systemImage: "square.and.arrow.down") }
-                    Button { export(shots, format: .jpeg) } label: { Label("Save as JPEG", systemImage: "doc.richtext") }
-                    Button { showPhotosAlbumPicker = true } label: { Label("Save to Photos Album…", systemImage: "photo.on.rectangle.angled") }
                 }
                 .disabled(disabled)
                 .opacity(disabled ? 0.35 : 1)
@@ -1262,6 +1269,7 @@ struct AlbumCompareView: View {
     @State private var pagerTracker = AlbumPagerTracker()
     @State private var scrubState = FilmstripScrubState()
     @State private var share: ShareItem?
+    @State private var showPhotosAlbumPicker = false
     @State private var working = false
     @State private var progress: BatchProgress?
     @State private var notice: String?
@@ -1386,6 +1394,12 @@ struct AlbumCompareView: View {
                 Color.clear.sheet(item: $share) { item in
                     ActivityView(items: item.urls).presentationDetents([.medium, .large]).ignoresSafeArea()
                 }
+                Color.clear.sheet(isPresented: $showPhotosAlbumPicker) {
+                    AlbumPickerSheet(count: shots.count * 2, defaultFormat: camera.settings.exportFormat) { target, format in
+                        saveBoth(shots, to: target, format: format)
+                    }
+                    .presentationDetents([.medium, .large])
+                }
             }
             .task(id: ComparePrefetchKey(pageID: pageID, first: first, second: second, count: shots.count)) {
                 let attempts: [AlbumTry] = [first, second].compactMap { choice in
@@ -1467,10 +1481,22 @@ struct AlbumCompareView: View {
                 .disabled(disabled)
                 .opacity(disabled ? 0.35 : 1)
                 .accessibilityIdentifier("compare.shareBoth")
-                Button { saveBoth(shots) } label: {
+                Menu {
+                    Button { showPhotosAlbumPicker = true } label: {
+                        Label("Save Both to Photos Album…", systemImage: "photo.on.rectangle.angled")
+                    }
+                    .accessibilityIdentifier("compare.saveBoth.album")
+                    Button { saveBoth(shots) } label: {
+                        Label("Save Both to Photos", systemImage: "square.and.arrow.down")
+                    }
+                    .accessibilityIdentifier("compare.saveBoth.photos")
+                    Button { saveBoth(shots, format: .jpeg) } label: {
+                        Label("Save Both as JPEG", systemImage: "doc.richtext")
+                    }
+                    .accessibilityIdentifier("compare.saveBoth.jpeg")
+                } label: {
                     albumDockLabel("Save Both", icon: "square.and.arrow.down", tint: .tan)
                 }
-                .buttonStyle(.plain)
                 .disabled(disabled)
                 .opacity(disabled ? 0.35 : 1)
                 .accessibilityIdentifier("compare.saveBoth")
@@ -1513,19 +1539,22 @@ struct AlbumCompareView: View {
         }
     }
 
-    private func saveBoth(_ shots: [Shot]) {
+    private func saveBoth(_ shots: [Shot], to photosAlbum: PhotoLibrary.AlbumTarget? = nil, format: ShotExportFormat? = nil) {
         guard !working else { return }
         let items = bothItems(shots)
         guard !items.isEmpty else { return }
+        var options = ShotExporter.Options(camera.settings)
+        if let format { options.format = format }
         working = true
         Task {
             do {
-                let n = try await ShotExporter.exportToPhotos(items, store: store, options: .init(camera.settings),
+                let n = try await ShotExporter.exportToPhotos(items, store: store, options: options, album: photosAlbum,
                                                               markExported: false) { done, total in
                     progress = BatchProgress(verb: "Exporting", done: done, total: total)
                 }
                 Haptics.success()
-                flash("\(n) saved to Photos")
+                let dest = photosAlbum.map { "“\($0.title)”" } ?? "Photos"
+                flash("\(n) saved to \(dest)")
             } catch {
                 flash("Couldn't save: \(error.localizedDescription)")
             }

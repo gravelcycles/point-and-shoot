@@ -7,10 +7,12 @@ import UniformTypeIdentifiers
 struct SettingsView: View {
     let camera: CameraController
     @Environment(\.dismiss) private var dismiss
+    private var libraryLocation: LibraryLocation { LibraryLocation.shared }
     @State private var tab: Tab = .general
     @State private var showLockScreenHelp = false
     @State private var showRAWPicker = false
     @State private var showArchivePicker = false
+    @State private var showLibraryFolder = false
     @State private var importing = false
     /// "Importing 3 of 12" while an import runs.
     @State private var importProgress: BatchProgress?
@@ -60,6 +62,7 @@ struct SettingsView: View {
             }
             .navigationTitle("Preferences")
             .navigationDestination(isPresented: $showDiagnostics) { DiagnosticsView() }
+            .navigationDestination(isPresented: $showLibraryFolder) { LibraryFolderView(camera: camera) }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -163,7 +166,7 @@ struct SettingsView: View {
         } header: {
             Text("RAW File Storage")
         } footer: {
-            Text("RAW originals are saved in Files → On My iPhone → Point & Shoot under Temporary, Permanent (Keep), and Recently Deleted. Unkept photos move to Recently Deleted after 30 days and are deleted after another 30 days. When on, every new photo goes straight to Permanent; photos you already have keep their countdown unless you keep them. Exported photos stay in Photos.")
+            Text("Unkept photos live in Temporary/ and move to Recently Deleted/ after 30 days, then are deleted after another 30 days. Kept photos stay in Permanent/. When on, every new photo goes straight to Permanent/; photos you already have keep their countdown unless you keep them. Exported photos stay in Photos.")
         }
         Section {
             Toggle("Auto Export", isOn: camera.binding(\.autoExport))
@@ -217,6 +220,36 @@ struct SettingsView: View {
             Text("Import Archive")
         } footer: {
             Text("Brings back a zip made with Archive RAW… in the grid, with each photo's grade. Photos already in your library are skipped.")
+        }
+        Section {
+            Button {
+                showLibraryFolder = true
+            } label: {
+                HStack {
+                    Text("Library Folder")
+                    Spacer()
+                    if libraryLocation.unavailableFolderName != nil {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                    }
+                    Text(libraryLocation.isExternal ? libraryLocation.displayName : "App Folder")
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .settingsRow(plain: true)
+            .accessibilityIdentifier("settings.libraryFolder")
+        } header: {
+            Text("Storage Location")
+        } footer: {
+            if libraryLocation.isExternal {
+                Text("Photos, edits, albums, tries, favorites, and settings are stored in “\(libraryLocation.displayName)”, which survives deleting the app.")
+            } else {
+                Text("Choose a folder in Files (On My iPhone or iCloud Drive) so your photos, edits, albums, and settings survive deleting the app.")
+            }
         }
         Section {
             Button("Lock Screen Camera Setup…") { showLockScreenHelp = true }

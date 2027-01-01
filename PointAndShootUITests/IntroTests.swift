@@ -59,6 +59,7 @@ final class IntroTests: XCTestCase {
         XCTAssertTrue(start.waitForExistence(timeout: 3), "the last page has no Start Shooting")
         XCTAssertTrue(app.buttons["intro.allowCamera"].exists, "the last page doesn't explain camera access")
         XCTAssertTrue(app.buttons["intro.allowLocation"].exists, "the last page doesn't explain location access")
+        XCTAssertTrue(app.buttons["intro.libraryFolder"].exists, "the last page doesn't offer Library Folder setup")
         start.tap()
         XCTAssertTrue(app.buttons["strip.ev"].waitForExistence(timeout: 10), "Start Shooting didn't open the camera")
     }

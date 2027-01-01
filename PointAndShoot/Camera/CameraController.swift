@@ -412,6 +412,16 @@ final class CameraController: NSObject {
         apply(old: old, new: s)
     }
 
+    /// Applies settings restored from an external library folder's `Library/settings.json`
+    /// (without overwriting the file that was just loaded).
+    func applyRestoredSettings(_ restored: CameraSettings) {
+        let old = settings
+        settings = restored
+        if old != restored {
+            apply(old: old, new: restored)
+        }
+    }
+
     func binding<T>(_ keyPath: WritableKeyPath<CameraSettings, T>) -> Binding<T> {
         Binding(get: { self.settings[keyPath: keyPath] },
                 set: { value in self.update { $0[keyPath: keyPath] = value } })

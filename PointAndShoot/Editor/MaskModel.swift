@@ -308,6 +308,15 @@ struct MaskEngineOptions: Equatable {
     }
 
     func save(_ defaults: UserDefaults = .standard) {
+        saveToDefaultsOnly(defaults)
+        #if !APP_EXTENSION
+        if defaults === UserDefaults.standard {
+            PersistedSettingsStore.saveCurrent()
+        }
+        #endif
+    }
+
+    func saveToDefaultsOnly(_ defaults: UserDefaults = .standard) {
         defaults.set(selectBackend.rawValue, forKey: Self.backendKey)
         defaults.set(samEnabled, forKey: Self.samEnabledKey)
         defaults.set(depthMLEnabled, forKey: Self.depthMLEnabledKey)

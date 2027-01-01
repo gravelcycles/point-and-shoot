@@ -25,10 +25,12 @@ struct IntroView: View {
     static let showRequest = Notification.Name("IntroView.showRequest")
     static func requestShow() { NotificationCenter.default.post(name: showRequest, object: nil) }
 
+    let camera: CameraController
     let onFinish: () -> Void
 
     @State private var page = 0
     @State private var permissions = IntroPermissions()
+    @State private var folderCoordinator = LibraryFolderCoordinator()
 
     private var isLast: Bool { page == IntroPage.allCases.count - 1 }
 
@@ -43,7 +45,8 @@ struct IntroView: View {
 
             TabView(selection: $page) {
                 ForEach(IntroPage.allCases) { p in
-                    IntroPageView(page: p, current: page == p.rawValue, permissions: permissions)
+                    IntroPageView(page: p, current: page == p.rawValue, permissions: permissions,
+                                  folderCoordinator: folderCoordinator)
                         .tag(p.rawValue)
                 }
             }
@@ -58,6 +61,9 @@ struct IntroView: View {
         .foregroundStyle(.white)
         .preferredColorScheme(.dark)
         .overlay(alignment: .topLeading) { pageProbe }
+        .background {
+            LibraryFolderPresentationAnchors(coordinator: folderCoordinator, camera: camera)
+        }
         .onChange(of: page) { _, _ in Haptics.selectionChanged() }
     }
 
@@ -154,7 +160,7 @@ private enum IntroPage: Int, CaseIterable, Identifiable {
         case .shooting: "Everything is a gesture away. Yellow means you're in control."
         case .looks: "Film stocks and movie grades, developed from the sensor's data."
         case .library: "Your photos stay in the app until you export them."
-        case .ready: "Two permissions, and you're shooting."
+        case .ready: "Permissions and library storage, then you're shooting."
         }
     }
 
@@ -205,6 +211,7 @@ private struct IntroPageView: View {
     let page: IntroPage
     let current: Bool
     let permissions: IntroPermissions
+    let folderCoordinator: LibraryFolderCoordinator
 
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
@@ -226,7 +233,7 @@ private struct IntroPageView: View {
                 .padding(.bottom, 24)
 
                 if page == .ready {
-                    PermissionRows(permissions: permissions)
+                    PermissionRows(permissions: permissions, folderCoordinator: folderCoordinator)
                 } else {
                     VStack(alignment: .leading, spacing: 16) {
                         ForEach(page.points, id: \.self) { point in
@@ -312,6 +319,8 @@ private final class IntroPermissions: NSObject, CLLocationManagerDelegate {
 
 private struct PermissionRows: View {
     let permissions: IntroPermissions
+    let folderCoordinator: LibraryFolderCoordinator
+    private var libraryLocation: LibraryLocation { LibraryLocation.shared }
 
     var body: some View {
         VStack(spacing: 12) {
@@ -323,6 +332,14 @@ private struct PermissionRows: View {
                 why: "To note where each photo was taken. GPS works offline, even in airplane mode. Turn it off any time in Preferences.",
                 state: state(location: permissions.location), id: "intro.allowLocation",
                 action: permissions.requestLocation)
+            row(symbol: "folder.fill", title: "Library Folder",
+                why: libraryLocation.isExternal
+                    ? "Saving to “\(libraryLocation.displayName)”. Survives deleting the app."
+                    : "Optional: pick On My iPhone or iCloud Drive to create “\(LibraryLocation.suggestedFolderName)” so your RAWs, edits, albums, and settings survive deleting the app.",
+                state: libraryLocation.isExternal ? .allowed : .ask,
+                askLabel: folderCoordinator.busy ? "…" : "Choose",
+                id: "intro.libraryFolder",
+                action: { folderCoordinator.beginPick() })
         }
     }
 
@@ -344,7 +361,8 @@ private struct PermissionRows: View {
         }
     }
 
-    private func row(symbol: String, title: String, why: String, state: Access, id: String,
+    private func row(symbol: String, title: String, why: String, state: Access,
+                     askLabel: String = "Allow", id: String,
                      action: @escaping () -> Void) -> some View {
         HStack(alignment: .top, spacing: 14) {
             Image(systemName: symbol)
@@ -369,7 +387,7 @@ private struct PermissionRows: View {
                             .foregroundStyle(Color.tan)
                             .frame(width: 44, height: 34)
                     case .ask:
-                        Text("Allow")
+                        Text(askLabel)
                             .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(.black)
                             .padding(.horizontal, 14)

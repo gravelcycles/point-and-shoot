@@ -59,8 +59,12 @@ final class ShotStoreTests: XCTestCase {
     func testAddWritesFilesAndRendersPreviews() async throws {
         let shot = try await addShot()
         let dir = store.dir(shot.id)
-        for file in ["shot.json", "recipe.json", "preview.jpg", "thumb.jpg"] {
-            XCTAssertTrue(FileManager.default.fileExists(atPath: dir.appendingPathComponent(file).path), "missing \(file)")
+        let metaDir = store.metadataDir(shot.id)
+        for file in ["shot.json", "recipe.json"] {
+            XCTAssertTrue(FileManager.default.fileExists(atPath: metaDir.appendingPathComponent(file).path), "missing durable \(file)")
+        }
+        for file in ["preview.jpg", "thumb.jpg"] {
+            XCTAssertTrue(FileManager.default.fileExists(atPath: dir.appendingPathComponent(file).path), "missing cache \(file)")
         }
         let storedPath = try XCTUnwrap(store.shot(shot.id)?.storedPath)
         XCTAssertTrue(storedPath.hasPrefix("Temporary/PS_"), "expected Temporary/PS_*, got \(storedPath)")
@@ -575,8 +579,8 @@ final class ShotStoreTests: XCTestCase {
         let pro = try await addShot(recipe: old, kind: .proRAW)
         let kept = try await addShot(recipe: matched, kind: .bayerRAW)
         // What the earlier build left on disk: +1.86 on the Bayer shot.
-        try JSONEncoder().encode(old).write(to: store.dir(bayer.id).appendingPathComponent("recipe.json"))
-        try JSONEncoder().encode(old).write(to: store.dir(pro.id).appendingPathComponent("recipe.json"))
+        try JSONEncoder().encode(old).write(to: store.metadataDir(bayer.id).appendingPathComponent("recipe.json"))
+        try JSONEncoder().encode(old).write(to: store.metadataDir(pro.id).appendingPathComponent("recipe.json"))
         let reopened = ShotStore(root: root)
         await reopened.load()
         XCTAssertEqual(reopened.recipe(for: bayer.id).rawFilmExposure, natural(.bayerRAW))
@@ -598,14 +602,14 @@ final class ShotStoreTests: XCTestCase {
         old.contrast = 30
         let shot = try await addShot(recipe: filmGrade, kind: .proRAW)
         // What an earlier build left on disk.
-        let onDisk = store.dir(shot.id).appendingPathComponent("recipe.json")
+        let onDisk = store.metadataDir(shot.id).appendingPathComponent("recipe.json")
         try JSONEncoder().encode(old).write(to: onDisk)
         let reopened = ShotStore(root: root)
         await reopened.load()
         XCTAssertEqual(reopened.recipe(for: shot.id).film?.engine, FilmRecipe.currentEngine)
         XCTAssertEqual(reopened.recipe(for: shot.id).contrast, 15, accuracy: 0.01)
         XCTAssertEqual(reopened.preMigrationBackupCount(), 1)
-        let backup = store.dir(shot.id).appendingPathComponent(FilmMigration.backupName)
+        let backup = store.metadataDir(shot.id).appendingPathComponent(FilmMigration.backupName)
         XCTAssertEqual(EditRecipe.decodeSaved(try Data(contentsOf: backup))?.film?.engine, 4)
 
         XCTAssertEqual(reopened.restorePreMigrationGrades(), 1)

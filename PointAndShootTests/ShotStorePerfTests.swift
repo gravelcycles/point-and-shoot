@@ -54,11 +54,13 @@ final class ShotStorePerfTests: XCTestCase {
             recipe = recipe.withFilmDevelopExposure(for: shot)
             recipe.rawInitialized = true
             let dir = root.appendingPathComponent(shot.id.uuidString, isDirectory: true)
+            let metaDir = store.metadataDir(shot.id)
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: metaDir, withIntermediateDirectories: true)
             try previewData.write(to: dir.appendingPathComponent("preview.jpg"))
             try thumbData.write(to: dir.appendingPathComponent("thumb.jpg"))
-            try encoder.encode(recipe).write(to: dir.appendingPathComponent("recipe.json"))
-            try encoder.encode(shot).write(to: dir.appendingPathComponent("shot.json"))
+            try encoder.encode(recipe).write(to: metaDir.appendingPathComponent("recipe.json"))
+            try encoder.encode(shot).write(to: metaDir.appendingPathComponent("shot.json"))
             seeded.append(shot)
         }
         return seeded
@@ -153,11 +155,13 @@ final class ShotStorePerfTests: XCTestCase {
     func testFallbackThumbnailDownsamplesLargePreview() async throws {
         let shot = Shot(id: UUID(), captured: Date(), kind: .processed, original: "original.jpg")
         let dir = root.appendingPathComponent(shot.id.uuidString, isDirectory: true)
+        let metaDir = store.metadataDir(shot.id)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: metaDir, withIntermediateDirectories: true)
         // Only preview.jpg (2048×1536) exists — no thumb.jpg yet.
         try makeJPEG(width: 2048, height: 1536).write(to: dir.appendingPathComponent("preview.jpg"))
-        try JSONEncoder().encode(EditRecipe()).write(to: dir.appendingPathComponent("recipe.json"))
-        try JSONEncoder().encode(shot).write(to: dir.appendingPathComponent("shot.json"))
+        try JSONEncoder().encode(EditRecipe()).write(to: metaDir.appendingPathComponent("recipe.json"))
+        try JSONEncoder().encode(shot).write(to: metaDir.appendingPathComponent("shot.json"))
 
         await store.load()
         let loaded = try XCTUnwrap(store.shot(shot.id))
