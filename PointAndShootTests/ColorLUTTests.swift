@@ -191,51 +191,67 @@ final class ColorLUTTests: XCTestCase {
     }
 
     /// SnapseedGrain matches Snapseed 4.2.6's measured 4-axis grain laws: linear Grain
-    /// amplitude, exact Size scaling, Texture clumping (higher lag-1 correlation), and
-    /// Grain Blur pre-grain edge softening.
+    /// amplitude, exact band-pass Laplacian-of-Gaussian autocorrelation at Texture 0,
+    /// Gaussian low-pass restoration with Texture, Grain Blur pre-grain edge softening,
+    /// strictly monochrome output, symmetric highlight/shadow envelope, and seamless tiling.
     func testSnapseedGrainMatchesMeasuredLaws() {
         let side = 256
         let rect = CGRect(x: 0, y: 0, width: side, height: side)
         let grey = CIImage(color: CIColor(red: 0.5, green: 0.5, blue: 0.5, alpha: 1, colorSpace: sRGB)!).cropped(to: rect)
         let unit: CGFloat = 2.0
 
-        func measure(grain: Double, sizeSlider: Double, texture: Double, blur: Double) -> (std: Double, lag1: Double) {
+        func measure(grain: Double, sizeSlider: Double, texture: Double, blur: Double,
+                     u: CGFloat = unit) -> (std: Double, lag1: Double, lag3: Double) {
             let out = EditPipeline.addSnapseedGrain(grey, grain: grain, sizeSlider: sizeSlider,
-                                                    texture: texture, blur: blur, unit: unit)
+                                                    texture: texture, blur: blur, unit: u)
             var buf = [Float](repeating: 0, count: side * side * 4)
             EditPipeline.context.render(out, toBitmap: &buf, rowBytes: side * 16, bounds: rect, format: .RGBAf, colorSpace: sRGB)
             let g = (0..<(side * side)).map { Double(buf[$0 * 4 + 1]) }
             let m = g.reduce(0, +) / Double(g.count)
             let v = g.reduce(0) { $0 + ($1 - m) * ($1 - m) } / Double(g.count)
-            var cov = 0.0
-            for y in 0..<side {
-                let row = y * side
-                for x in 0..<(side - 1) { cov += (g[row + x] - m) * (g[row + x + 1] - m) }
+            func lag(_ k: Int) -> Double {
+                var cov = 0.0
+                for y in 0..<side {
+                    let row = y * side
+                    for x in 0..<(side - k) { cov += (g[row + x] - m) * (g[row + x + k] - m) }
+                }
+                cov /= Double(side * (side - k))
+                return v > 1e-10 ? cov / v : 0
             }
-            cov /= Double(side * (side - 1))
-            return (v.squareRoot(), v > 1e-10 ? cov / v : 0)
+            return (v.squareRoot(), lag(1), lag(3))
         }
 
         // 1. Linear amplitude scaling with Grain (25 -> 75 = 3x) at Snapseed Size 25 (slider 94)
         let g25 = measure(grain: 25, sizeSlider: 94, texture: 0, blur: 0)
         let g75 = measure(grain: 75, sizeSlider: 94, texture: 0, blur: 0)
         let exp25 = SnapseedGrain.targetStd(grain: 25, sizeNorm: SnapseedGrain.sizeNorm(grainSizeSlider: 94), texture: 0)
-        XCTAssertEqual(g25.std, exp25, accuracy: exp25 * 0.25, "Grain 25 hits measured Snapseed std")
-        XCTAssertEqual(g75.std / max(g25.std, 1e-6), 3.0, accuracy: 0.35, "Grain scales linearly with slider")
+        XCTAssertEqual(g25.std, exp25, accuracy: exp25 * 0.12, "Grain 25 hits measured Snapseed std")
+        XCTAssertEqual(g75.std / max(g25.std, 1e-6), 3.0, accuracy: 0.15, "Grain scales linearly with slider")
 
-        // 2. Size increases spatial correlation
-        let s0   = measure(grain: 75, sizeSlider: 25,  texture: 0, blur: 0)
-        let s100 = measure(grain: 75, sizeSlider: 300, texture: 0, blur: 0)
-        XCTAssertGreaterThan(s100.lag1, s0.lag1 + 0.15, "Larger Grain Size increases spatial correlation")
+        // 2. Band-pass Laplacian-of-Gaussian autocorrelation signature at Texture = 0
+        //    (Snapseed 4.2.6 probe_2000: Size 0 -> lag1 ≈ -0.25; Size 25 -> lag1 ≈ +0.51, lag3 ≈ -0.15)
+        let s0   = measure(grain: 50, sizeSlider: 25,  texture: 0, blur: 0)
+        let s25  = measure(grain: 50, sizeSlider: 94,  texture: 0, blur: 0)
+        let s100 = measure(grain: 50, sizeSlider: 300, texture: 0, blur: 0)
+        XCTAssertLessThan(s0.lag1, -0.15, "Size 0 / Texture 0 must be crisp zero-DC high-pass (negative lag-1)")
+        XCTAssertEqual(s25.lag1, 0.51, accuracy: 0.08, "Size 25 / Texture 0 matches Snapseed lag-1")
+        XCTAssertLessThan(s25.lag3, -0.08, "Size 25 / Texture 0 preserves Snapseed's negative band-pass ring")
+        XCTAssertGreaterThan(s100.lag1, s0.lag1 + 0.9, "Larger Grain Size increases spatial correlation")
 
-        // 3. Texture increases spatial clumping while tracking targetStd
+        // 3. Resolution upsampling keeps targetStd consistent at 48 MP (unit = 7.0)
+        let hiRes = measure(grain: 50, sizeSlider: 94, texture: 0, blur: 0, u: 7.0)
+        let exp50 = SnapseedGrain.targetStd(grain: 50, sizeNorm: SnapseedGrain.sizeNorm(grainSizeSlider: 94), texture: 0)
+        XCTAssertEqual(hiRes.std, exp50, accuracy: exp50 * 0.15, "Bilinear upsampling preserves targetStd at 48 MP")
+
+        // 4. Texture restores low-frequency Gaussian clumping while tracking targetStd
         let t0   = measure(grain: 75, sizeSlider: 162, texture: 0, blur: 0)
         let t100 = measure(grain: 75, sizeSlider: 162, texture: 1, blur: 0)
-        XCTAssertGreaterThan(t100.lag1, t0.lag1 + 0.03, "Grain Texture increases spatial clumping")
+        XCTAssertGreaterThan(t100.lag1, t0.lag1 + 0.08, "Grain Texture increases spatial clumping")
+        XCTAssertGreaterThan(t100.lag3, t0.lag3 + 0.30, "Grain Texture removes band-pass negative ring")
         let expT100 = SnapseedGrain.targetStd(grain: 75, sizeNorm: SnapseedGrain.sizeNorm(grainSizeSlider: 162), texture: 1)
-        XCTAssertEqual(t100.std, expT100, accuracy: expT100 * 0.25, "Grain Texture matches target std")
+        XCTAssertEqual(t100.std, expT100, accuracy: expT100 * 0.15, "Grain Texture matches target std")
 
-        // 4. Grain Blur softens a sharp step edge before grain
+        // 5. Grain Blur softens a sharp step edge before grain
         let left = CIImage(color: CIColor(red: 0.1, green: 0.1, blue: 0.1, alpha: 1, colorSpace: sRGB)!)
             .cropped(to: CGRect(x: 0, y: 0, width: side / 2, height: side))
         let right = CIImage(color: CIColor(red: 0.8, green: 0.8, blue: 0.8, alpha: 1, colorSpace: sRGB)!)
@@ -254,18 +270,118 @@ final class ColorLUTTests: XCTestCase {
         }
         XCTAssertLessThan(edgeJump(100), edgeJump(0) * 0.65, "Grain Blur softens underlying sharp edges")
 
-        // 5. Color photos get subtle dye chroma scatter; monochrome stays strictly pure grey.
-        func chromaStd(monochrome: Bool) -> Double {
+        // 6. Snapseed 4.2.6 grain is strictly monochrome on both color and B&W photos.
+        for mono in [false, true] {
             let out = EditPipeline.addSnapseedGrain(grey, grain: 75, sizeSlider: 200, texture: 0, blur: 0,
-                                                    monochrome: monochrome, unit: unit)
+                                                    monochrome: mono, unit: unit)
             var buf = [Float](repeating: 0, count: side * side * 4)
             EditPipeline.context.render(out, toBitmap: &buf, rowBytes: side * 16, bounds: rect, format: .RGBAf, colorSpace: sRGB)
-            let diffs = (0..<(side * side)).map { Double(buf[$0 * 4] - buf[$0 * 4 + 1]) }
-            let mean = diffs.reduce(0, +) / Double(diffs.count)
-            return (diffs.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Double(diffs.count)).squareRoot()
+            let maxRG = (0..<(side * side)).map { abs(Double(buf[$0 * 4] - buf[$0 * 4 + 1])) }.max() ?? 0
+            XCTAssertLessThan(maxRG, 1e-4, "Snapseed grain must be strictly monochrome (mono=\(mono))")
         }
-        XCTAssertLessThan(chromaStd(monochrome: true), 1e-4, "Monochrome Snapseed grain must have zero color speckle")
-        XCTAssertGreaterThan(chromaStd(monochrome: false), 0.004, "Color Snapseed grain includes subtle organic dye chroma")
+
+        // 7. World-space tiled renders match full-frame renders bit-for-bit across tile seams.
+        let fullOut = EditPipeline.addSnapseedGrain(grey, grain: 50, sizeSlider: 149, texture: 0.5, blur: 0, unit: 6.0)
+        var fullBuf = [Float](repeating: 0, count: side * side * 4)
+        EditPipeline.context.render(fullOut, toBitmap: &fullBuf, rowBytes: side * 16, bounds: rect, format: .RGBAf, colorSpace: sRGB)
+        let tileRect = CGRect(x: 96, y: 80, width: 128, height: 128)
+        var tileBuf = [Float](repeating: 0, count: 128 * 128 * 4)
+        EditPipeline.context.render(fullOut, toBitmap: &tileBuf, rowBytes: 128 * 16, bounds: tileRect, format: .RGBAf, colorSpace: sRGB)
+        var worstSeam: Float = 0
+        for y in 0..<128 {
+            for x in 0..<128 {
+                let fi = ((y + 80) * side + (x + 96)) * 4 + 1
+                let ti = (y * 128 + x) * 4 + 1
+                worstSeam = max(worstSeam, abs(fullBuf[fi] - tileBuf[ti]))
+            }
+        }
+        XCTAssertLessThan(worstSeam, 1e-4, "Tiled 48 MP renders must match full-frame grain seamlessly")
+
+        // 8. Pre-LUT emulsion grain order: matte LUTs (snap_x04) naturally compress grain
+        //    amplitude relative to punchier LUTs (snap_x01) at identical grain settings.
+        let bright = CIImage(color: CIColor(red: 0.72, green: 0.72, blue: 0.72, alpha: 1, colorSpace: sRGB)!).cropped(to: rect)
+        func recipeStd(_ lookID: String) -> Double {
+            let look = Look.named(lookID)!
+            let out = EditPipeline.apply(look.recipe, to: bright, developedFromRAW: false)
+            var buf = [Float](repeating: 0, count: side * side * 4)
+            EditPipeline.context.render(out, toBitmap: &buf, rowBytes: side * 16, bounds: rect, format: .RGBAf, colorSpace: sRGB)
+            let g = (0..<(side * side)).map { Double(buf[$0 * 4 + 1]) }
+            let m = g.reduce(0, +) / Double(g.count)
+            return (g.reduce(0) { $0 + ($1 - m) * ($1 - m) } / Double(g.count)).squareRoot()
+        }
+        XCTAssertLessThan(recipeStd("snap_x04"), recipeStd("snap_x01") * 0.85,
+                          "Matte snap_x04 LUT naturally softens pre-LUT emulsion grain vs punchier snap_x01")
+    }
+
+    /// Grain Style toggle (Snapseed vs Chromagraph) and Pixel Size Grain work across Original,
+    /// Snapseed LUT, and Film looks, with clean JSON round-trips and expected spatial behavior.
+    func testGrainStyleToggleAndPixelSizeGrainAcrossLooks() throws {
+        let side = 256
+        let rect = CGRect(x: 0, y: 0, width: side, height: side)
+        let grey = CIImage(color: CIColor(red: 0.5, green: 0.5, blue: 0.5, alpha: 1, colorSpace: sRGB)!).cropped(to: rect)
+
+        func measureLag(_ r: EditRecipe) -> (std: Double, lag1: Double, lag3: Double) {
+            let out = EditPipeline.apply(r, to: grey, developedFromRAW: false)
+            var buf = [Float](repeating: 0, count: side * side * 4)
+            EditPipeline.context.render(out, toBitmap: &buf, rowBytes: side * 16, bounds: rect, format: .RGBAf, colorSpace: sRGB)
+            let g = (0..<(side * side)).map { Double(buf[$0 * 4 + 1]) }
+            let m = g.reduce(0, +) / Double(g.count)
+            let v = g.reduce(0) { $0 + ($1 - m) * ($1 - m) } / Double(g.count)
+            func lag(_ k: Int) -> Double {
+                var cov = 0.0
+                for y in 0..<side {
+                    let row = y * side
+                    for x in 0..<(side - k) { cov += (g[row + x] - m) * (g[row + x + k] - m) }
+                }
+                cov /= Double(side * (side - k))
+                return v > 1e-10 ? cov / v : 0
+            }
+            return (v.squareRoot(), lag(1), lag(3))
+        }
+
+        // Defaults: Original & Film default to Chromagraph; Snapseed LUT defaults to Snapseed.
+        var orig = EditRecipe()
+        XCTAssertEqual(orig.effectiveGrainStyle, .chromagraph)
+        var x01 = try XCTUnwrap(Look.named("snap_x01")).recipe
+        XCTAssertEqual(x01.effectiveGrainStyle, .snapseed)
+        let film = try XCTUnwrap(Look.named("phromagraph")).recipe
+        XCTAssertEqual(film.effectiveGrainStyle, .chromagraph)
+
+        // Switching Snapseed X01 to Chromagraph replaces band-pass negative lag3 with positive Gaussian lag.
+        x01.grain = 60
+        let x01Snap = measureLag(x01)
+        x01.effectiveGrainStyle = .chromagraph
+        let x01Chroma = measureLag(x01)
+        XCTAssertLessThan(x01Snap.lag3, -0.05, "Snapseed style has negative band-pass ring")
+        XCTAssertGreaterThan(x01Chroma.lag3, -0.03, "Chromagraph style uses positive Gaussian kernel")
+
+        // Switching Original to Snapseed produces Snapseed's band-pass signature.
+        orig.grain = 60; orig.grainSize = 94; orig.effectiveGrainStyle = .snapseed
+        let origSnap = measureLag(orig)
+        XCTAssertLessThan(origSnap.lag3, -0.05, "Original + Snapseed grain style renders Snapseed band-pass grain")
+
+        // Pixel Size Grain forces 1-pixel uncorrelated grain (lag1 ≈ 0) on Snapseed, Original, and Film.
+        for base in [orig, x01, film] {
+            var r = base
+            r.grain = 60
+            r.grainSize = 250
+            r.pixelGrainValue = true
+            let m = measureLag(r)
+            XCTAssertGreaterThan(m.std, 0.01, "Pixel Size Grain produces visible grain")
+            XCTAssertEqual(m.lag1, 0, accuracy: 0.05, "Pixel Size Grain is 1-pixel uncorrelated regardless of Size")
+        }
+
+        // JSON round-trip and default nil compaction.
+        var encoded = x01
+        encoded.effectiveGrainStyle = .chromagraph
+        encoded.pixelGrainValue = true
+        let decoded = try XCTUnwrap(EditRecipe.decodeSaved(try JSONEncoder().encode(encoded)))
+        XCTAssertEqual(decoded.effectiveGrainStyle, .chromagraph)
+        XCTAssertTrue(decoded.pixelGrainValue)
+        encoded.effectiveGrainStyle = .snapseed
+        encoded.pixelGrainValue = false
+        XCTAssertNil(encoded.grainStyle)
+        XCTAssertNil(encoded.pixelGrain)
     }
 
     /// Snapseed RAW Base is OFF by default (so all Snapseed styles start from clean Apple/iPhone
@@ -338,5 +454,105 @@ final class ColorLUTTests: XCTestCase {
         XCTAssertEqual(decoded.glowSaturationValue, -18)
         rec.glowValue = 0
         XCTAssertNil(rec.glow, "Glow 0 stores as nil for back-compat")
+    }
+
+    /// Every Point & Shoot filter defaults to Chromagraph grain settings (engine, size, texture,
+    /// blur, pixel off, stock grain) and every Snapseed filter defaults to Snapseed grain settings,
+    /// both fresh and when switching from a heavily customized look in the other family.
+    func testFilterSelectionDefaultsToFamilyGrainSettings() throws {
+        for look in Look.all {
+            let r = look.recipe
+            let isSnapseed = look.id.hasPrefix("snap_")
+            if isSnapseed {
+                XCTAssertNotNil(r.lut, "\(look.id) should use ColorLUT")
+                XCTAssertNil(r.film, "\(look.id) should not set FilmRecipe")
+                XCTAssertEqual(r.effectiveGrainStyle, .snapseed, "\(look.id) should default to Snapseed grain")
+                XCTAssertNil(r.grainStyle, "\(look.id) should leave grainStyle nil (implicit default)")
+                XCTAssertFalse(r.pixelGrainValue, "\(look.id) should have Pixel Size off by default")
+                XCTAssertEqual(r.grainBlurValue, 0, "\(look.id) should have Grain Blur 0 by default")
+            } else {
+                XCTAssertNil(r.lut, "\(look.id) should not use ColorLUT")
+                XCTAssertEqual(r.effectiveGrainStyle, .chromagraph, "\(look.id) should default to Chromagraph grain")
+                XCTAssertNil(r.grainStyle, "\(look.id) should leave grainStyle nil (implicit default)")
+                XCTAssertFalse(r.pixelGrainValue, "\(look.id) should have Pixel Size off by default")
+                XCTAssertEqual(r.grainSizeValue, 100, "\(look.id) should default to 1.00x Chromagraph size")
+                XCTAssertEqual(r.grainTextureValue, 0, "\(look.id) should default to 0 grain texture")
+                XCTAssertEqual(r.grainBlurValue, 0, "\(look.id) should default to 0 grain blur")
+                if look.id == "none" || look.id == "phromagraph" {
+                    XCTAssertEqual(r.grain, 0, "\(look.id) starts with grain off")
+                } else {
+                    XCTAssertEqual(r.grain, FilmRecipe.defaultGrain, "\(look.id) starts at P&S default grain")
+                }
+            }
+        }
+
+        // Switching from a customized Snapseed look (with Chromagraph override, Pixel Size ON,
+        // custom sliders) to a P&S look resets completely to P&S grain defaults.
+        let kp1 = try XCTUnwrap(Look.named("snap_kp1"))
+        let portrait = try XCTUnwrap(Look.named("portrait400"))
+        let phroma = try XCTUnwrap(Look.named("phromagraph"))
+        let original = Look.all[0]
+        let pop = try XCTUnwrap(Look.named("snap_look_pop"))
+
+        var customSnap = kp1.recipe
+        customSnap.effectiveGrainStyle = .chromagraph
+        customSnap.pixelGrainValue = true
+        customSnap.grain = 140
+        customSnap.grainSize = 240
+        customSnap.grainTexture = 85
+        customSnap.grainBlur = 60
+
+        let toPortrait = customSnap.withLook(portrait)
+        XCTAssertEqual(toPortrait.effectiveGrainStyle, .chromagraph)
+        XCTAssertNil(toPortrait.grainStyle)
+        XCTAssertFalse(toPortrait.pixelGrainValue)
+        XCTAssertEqual(toPortrait.grain, FilmRecipe.defaultGrain)
+        XCTAssertEqual(toPortrait.grainSizeValue, 100)
+        XCTAssertEqual(toPortrait.grainTextureValue, 0)
+        XCTAssertEqual(toPortrait.grainBlurValue, 0)
+
+        let toOriginal = customSnap.withLook(original)
+        XCTAssertEqual(toOriginal.effectiveGrainStyle, .chromagraph)
+        XCTAssertNil(toOriginal.grainStyle)
+        XCTAssertFalse(toOriginal.pixelGrainValue)
+        XCTAssertEqual(toOriginal.grain, 0)
+
+        // Switching from a customized P&S look (with Snapseed override, Pixel Size ON, custom
+        // sliders) to a Snapseed look resets completely to Snapseed's exact defaults.
+        var customPS = portrait.recipe
+        customPS.effectiveGrainStyle = .snapseed
+        customPS.pixelGrainValue = true
+        customPS.grain = 180
+        customPS.grainSize = 280
+        customPS.grainTexture = 90
+        customPS.grainBlur = 50
+
+        let toKP1 = customPS.withLook(kp1)
+        XCTAssertEqual(toKP1.effectiveGrainStyle, .snapseed)
+        XCTAssertNil(toKP1.grainStyle)
+        XCTAssertFalse(toKP1.pixelGrainValue)
+        XCTAssertEqual(toKP1.grain, 25)
+        XCTAssertEqual(toKP1.grainSizeValue, 149)
+        XCTAssertEqual(toKP1.grainTextureValue, 50)
+        XCTAssertEqual(toKP1.grainBlurValue, 0)
+
+        // Toggling Grain ON for a zero-grain look uses that family's default (P&S = 50, Snapseed = 25 / Size 94).
+        var phromaOn = phroma.recipe
+        XCTAssertEqual(phromaOn.grain, 0)
+        phromaOn.enableDefaultGrain()
+        XCTAssertEqual(phromaOn.grain, FilmRecipe.defaultGrain, "Phromagraph Grain ON should use P&S default (50)")
+        XCTAssertEqual(phromaOn.grainSizeValue, 100)
+
+        var popOn = pop.recipe
+        XCTAssertEqual(popOn.grain, 0)
+        popOn.enableDefaultGrain()
+        XCTAssertEqual(popOn.grain, 25, "Snapseed Look Grain ON should use Snapseed default (25)")
+        XCTAssertEqual(popOn.grainSizeValue, 94, "Snapseed Look Grain ON should default to Snapseed Size 25 (94)")
+
+        // Re-enabling after toggling off on the same look restores the remembered value.
+        var customRestore = portrait.recipe
+        customRestore.grain = 0
+        customRestore.enableDefaultGrain(remembered: 82)
+        XCTAssertEqual(customRestore.grain, 82)
     }
 }

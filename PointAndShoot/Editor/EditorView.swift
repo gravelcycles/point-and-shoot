@@ -90,6 +90,8 @@ enum EditorControl: Identifiable {
     case toneCurve
     /// Focus Blur header: 1-tap Subject auto-focus + amber Focus Map toggle + tap hint.
     case focusHeader
+    /// Grain header: Snapseed vs Chromagraph engine toggle + always-visible Pixel Size Grain button.
+    case grainHeader
 
     var id: String {
         switch self {
@@ -99,6 +101,7 @@ enum EditorControl: Identifiable {
         case .gradeZone: "gradeZone"
         case .toneCurve: "toneCurve"
         case .focusHeader: "focusHeader"
+        case .grainHeader: "grainHeader"
         }
     }
 
@@ -111,6 +114,7 @@ enum EditorControl: Identifiable {
         case .gradeZone: ("gradeZone", "Shadows · Midtones · Highlights")
         case .toneCurve: ("toneCurve", "Tone Curve")
         case .focusHeader: ("focusHeader", "Tap-to-Focus & Auto Focus")
+        case .grainHeader: ("grainHeader", "Grain Style & Pixel Size Grain")
         }
     }
 }
@@ -149,7 +153,9 @@ struct EditorView: View {
     /// The ⓘ card for the current sub-tab.
     @State private var showControlHelp = false
     /// Remembers the last non-zero grain when toggling Grain off/on from the Looks panel.
-    @State private var rememberedGrain: Double = 25
+    /// Remembers the last non-zero grain on the current look so toggling Grain off → on restores it.
+    /// Cleared whenever the active look changes so P&S and Snapseed grain amounts never leak across looks.
+    @State private var rememberedGrain: Double = 0
     /// Mask tool UI state.
     @State private var selectedMaskID: UUID? = nil
     @State private var showingMaskCreator = false
@@ -297,7 +303,7 @@ struct EditorView: View {
         case .film:
             return isFilm && (shows(.silver) || shows(.halation))
         case .texture:
-            return shows(.dehaze) || isFilm
+            return shows(.dehaze)
         case .looks, .tone, .mask, .crop:
             return false
         }
@@ -340,15 +346,13 @@ struct EditorView: View {
             }
             return tabs
         case .texture:
-            var grainControls: [EditorControl] = [
+            let grainControls: [EditorControl] = [
+                .grainHeader,
                 .slider(adj("grain")),
                 .slider(adj("grainSize")),
                 .slider(adj("grainTexture")),
                 .slider(adj("grainBlur")),
             ]
-            if isFilm && showAdv {
-                grainControls.append(.toggle(id: "pixelGrain", name: "Pixel Size Grain", keyPath: \.filmPixelGrain))
-            }
             var tabs = [EditorSubTab(id: "grain", name: "Grain", controls: grainControls)]
             if isFilm {
                 tabs.append(EditorSubTab(id: "halation", name: "Halation", controls: [.slider(adj("halation"))]))
@@ -403,7 +407,7 @@ struct EditorView: View {
         }
         guard tool != .crop else { return 190 }
         let count = currentSubTab?.controls.count ?? 0
-        if count >= 5 { return 326 }
+        if count >= 5 { return 336 }
         if count == 4 { return 288 }
         if count == 3 { return 240 }
         return 190
@@ -492,6 +496,9 @@ struct EditorView: View {
         // The grade's crop changed from outside the crop tool (undo, a reset, a paste).
         .onChange(of: session.recipe.cropState) { _, state in
             if tool == .crop { cropper.sync(state, baseAspect: session.orientedAspect) }
+        }
+        .onChange(of: session.recipe.look) { _, _ in
+            rememberedGrain = 0
         }
         .onChange(of: session.isLoading) { _, loading in
             if !loading && tool == .crop { enterCrop() }
@@ -1236,12 +1243,19 @@ struct EditorView: View {
             }
             }
             if let current {
-                VStack(spacing: compact ? 6 : 10) {
+                let controlsStack = VStack(spacing: compact ? 6 : 10) {
                     ForEach(current.controls) { control in
                         controlView(control)
                     }
                 }
                 .padding(.horizontal, (current.id == "toneCurve" || current.id == "mixer") ? 16 : 20)
+                if current.controls.count >= 5 {
+                    ScrollView(.vertical, showsIndicators: false) {
+                        controlsStack.padding(.bottom, 6)
+                    }
+                } else {
+                    controlsStack
+                }
             }
             Spacer(minLength: 0)
         }
@@ -1253,7 +1267,9 @@ struct EditorView: View {
         switch control {
         case .slider(let a):
             let rawOnly = a.id == "rawNR"
-            let off = rawOnly && !session.developsFromRAW
+            let pixelLocked = session.recipe.pixelGrainValue
+                && (a.id == "grainSize" || a.id == "grainTexture" || a.id == "grainBlur")
+            let off = (rawOnly && !session.developsFromRAW) || pixelLocked
             GradeSlider(adjustment: a,
                         value: Binding(get: { session.recipe[keyPath: a.keyPath] },
                                        set: { v in
@@ -1320,7 +1336,74 @@ struct EditorView: View {
                 onBegin: pushUndo)
         case .focusHeader:
             focusHeaderView
+        case .grainHeader:
+            grainHeaderView
         }
+    }
+
+    /// Compact single-row header for `Texture → Grain`: Snapseed vs Chromagraph engine toggle
+    /// on the left, always-visible Pixel Size Grain button on the right (never hidden in `+ More`).
+    private var grainHeaderView: some View {
+        let style = session.recipe.effectiveGrainStyle
+        let pixelOn = session.recipe.pixelGrainValue
+        return HStack(spacing: 8) {
+            HStack(spacing: 2) {
+                ForEach(GrainStyle.allCases, id: \.self) { option in
+                    let active = style == option
+                    Button {
+                        guard style != option else { return }
+                        Haptics.selectionChanged()
+                        pushUndo()
+                        var r = session.recipe
+                        r.effectiveGrainStyle = option
+                        session.recipe = r
+                    } label: {
+                        Text(option.name)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(active ? .black : .white.opacity(0.8))
+                            .padding(.horizontal, 10)
+                            .frame(height: 30)
+                            .background(active ? Color.tan : Color.clear, in: Capsule())
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("editor.grainStyle.\(option.rawValue)")
+                    .accessibilityAddTraits(active ? .isSelected : [])
+                }
+            }
+            .padding(2)
+            .background(Color.white.opacity(0.1), in: Capsule())
+            .frame(minHeight: 36)
+
+            Spacer(minLength: 4)
+
+            Button {
+                Haptics.selectionChanged()
+                pushUndo()
+                withAnimation(.snappy(duration: 0.18)) {
+                    var r = session.recipe
+                    r.pixelGrainValue.toggle()
+                    session.recipe = r
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: pixelOn ? "square.grid.3x3.fill" : "square.grid.3x3")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text("Pixel Size")
+                        .font(.system(size: 12, weight: .semibold))
+                }
+                .foregroundStyle(pixelOn ? .black : .white.opacity(0.85))
+                .padding(.horizontal, 11)
+                .frame(height: 34)
+                .background(pixelOn ? Color.tan : Color.white.opacity(0.12), in: Capsule())
+                .contentShape(Capsule())
+            }
+            .buttonStyle(PressScaleStyle(scale: 0.95))
+            .accessibilityIdentifier("editor.toggle.pixelGrain")
+            .accessibilityLabel("Pixel Size Grain")
+            .accessibilityAddTraits(pixelOn ? .isSelected : [])
+        }
+        .frame(height: 36)
     }
 
     private var focusHeaderView: some View {
@@ -1527,13 +1610,12 @@ struct EditorView: View {
                             set: { on in
                                 pushUndo()
                                 withAnimation(.snappy) {
-                                    if on {
-                                        let fallback = lookBaseline.grain > 0 ? lookBaseline.grain : (rememberedGrain > 0 ? rememberedGrain : 25)
-                                        session.recipe.grain = rememberedGrain > 0 && lookBaseline.grain == 0 ? rememberedGrain : fallback
-                                    } else {
-                                        if session.recipe.grain > 0 { rememberedGrain = session.recipe.grain }
-                                        session.recipe.grain = 0
-                                    }
+                                if on {
+                                    session.recipe.enableDefaultGrain(remembered: rememberedGrain)
+                                } else {
+                                    if session.recipe.grain > 0 { rememberedGrain = session.recipe.grain }
+                                    session.recipe.grain = 0
+                                }
                                 }
                             }))
                             .labelsHidden()
@@ -1615,6 +1697,7 @@ struct EditorView: View {
                         Button {
                             Haptics.selectionChanged()
                             pushUndo()
+                            rememberedGrain = 0
                             withAnimation(.snappy) { session.apply(look: look) }
                         } label: {
                             VStack(spacing: 6) {
@@ -1665,6 +1748,7 @@ struct EditorView: View {
         .sheet(isPresented: $showFilterGuide) {
             FilterGuide(thumbnails: session.lookThumbnails, selectedID: session.recipe.look, looks: shownLooks) { id in
                 pushUndo()
+                rememberedGrain = 0
                 let look = Look.all.first { $0.id == (id ?? "none") } ?? Look.all[0]
                 withAnimation(.snappy) { session.apply(look: look) }
             }
@@ -2172,6 +2256,7 @@ struct EditorView: View {
         if let look = Look.named(session.recipe.look) { return look.recipe }
         var base = EditRecipe()
         if session.recipe.film != nil { base.grain = FilmRecipe.defaultGrain }
+        if session.recipe.lut != nil { base.lut = session.recipe.lut }
         return base
     }
 
@@ -2187,6 +2272,16 @@ struct EditorView: View {
             return r.gradeShadowAmountValue != 0 || r.gradeMidAmountValue != 0 || r.gradeHighlightAmountValue != 0
         case "focus":
             return r.focusBlurValue > 0
+        case "grain":
+            if r.effectiveGrainStyle != base.effectiveGrainStyle || r.pixelGrainValue != base.pixelGrainValue {
+                return true
+            }
+            for control in tab.controls {
+                if case .slider(let a) = control, abs(r[keyPath: a.keyPath] - defaultValue(a)) > 0.5 {
+                    return true
+                }
+            }
+            return false
         default:
             for control in tab.controls {
                 switch control {
@@ -2233,6 +2328,12 @@ struct EditorView: View {
                 r.focusDepth = nil
                 r.focusRange = nil
                 r.focusPoint = nil
+            case "grain":
+                r.grainStyle = base.grainStyle
+                r.pixelGrainValue = base.pixelGrainValue
+                for control in tab.controls {
+                    if case .slider(let a) = control { r[keyPath: a.keyPath] = defaultValue(a) }
+                }
             default:
                 for control in tab.controls {
                     switch control {
@@ -2269,7 +2370,7 @@ struct EditorView: View {
             return isFilm && (r.filmSilver != 0 || r.filmGrainColor != 0
                               || r.filmHalationSize != 100 || r.filmHalationColor != 0)
         case .texture:
-            return r.dehazeValue != 0 || (isFilm && r.filmPixelGrain)
+            return r.dehazeValue != 0
         default:
             return false
         }

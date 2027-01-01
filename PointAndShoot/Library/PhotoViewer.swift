@@ -722,24 +722,17 @@ struct PhotoViewer: View {
                     infoLine(shot).frame(maxWidth: 440)
                     Spacer(minLength: 0)
                 }
-                circleButton(shot?.favorite == true ? "heart.fill" : "heart", id: "viewer.favorite",
-                             tint: shot?.favorite == true ? .tan : .white) {
-                    guard let shot else { return }
+                LiveFavoriteButton(store: store, scrubState: scrubState, fallbackShot: shot) { target in
                     Haptics.impact(.light)
-                    store.setFavorite(!shot.favorite, for: [shot.id])
-                    show(Banner(text: shot.favorite ? "Removed from Favorites" : "Added to Favorites — and kept"))
+                    store.setFavorite(!target.favorite, for: [target.id])
+                    show(Banner(text: target.favorite ? "Removed from Favorites" : "Added to Favorites — and kept"))
                 }
-                .disabled(shot == nil)
-                .accessibilityLabel(shot?.favorite == true ? "Unfavorite" : "Favorite")
                 moreMenu(shot)
-                circleButton(shot?.keep == true ? "bookmark.fill" : "bookmark", id: "viewer.keep",
-                             tint: shot?.keep == true ? .tan : .white) {
-                    guard let shot else { return }
+                LiveKeepButton(store: store, scrubState: scrubState, fallbackShot: shot) { target in
                     Haptics.impact(.light)
-                    store.setKeep(!shot.keep, for: [shot.id])
-                    show(Banner(text: shot.keep ? "No longer kept" : "Kept — never moved to the Trash"))
+                    store.setKeep(!target.keep, for: [target.id])
+                    show(Banner(text: target.keep ? "No longer kept" : "Kept — never moved to the Trash"))
                 }
-                .disabled(shot == nil)
                 circleButton("trash", id: "viewer.delete") {
                     Haptics.impact(.light)
                     confirmTrash = shot?.id
@@ -826,42 +819,23 @@ struct PhotoViewer: View {
 
     /// 1-tap Versions & Compare right beside Edit; glows tan with the count once a photo has
     /// multiple edits. Hold to branch a new edit straight into the editor.
+    /// Isolated to read `scrubState.shotID` live so version counts update while scrolling the reel.
     private func versionsButton(_ shot: Shot?) -> some View {
-        let extra = shot.flatMap { store.versionCounts[$0.id] } ?? 0
-        return Button {
-            guard let shot else { return }
-            Haptics.selectionChanged()
-            comparingVersions = shot
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "square.on.square")
-                    .font(.system(size: 16, weight: .semibold))
-                if extra > 0 {
-                    Text("\(extra + 1)")
-                        .font(.system(size: 12, weight: .bold).monospacedDigit())
-                }
+        LiveVersionsButton(
+            store: store,
+            scrubState: scrubState,
+            fallbackShot: shot,
+            working: working,
+            editPending: editPending,
+            awaitingFirstSettle: awaitingFirstSettle,
+            onCompare: { target in
+                Haptics.selectionChanged()
+                comparingVersions = target
+            },
+            onNewVersion: { target in
+                editNewVersion(target)
             }
-            .foregroundStyle(extra > 0 ? Color.tan : .white)
-            .padding(.horizontal, extra > 0 ? 11 : 0)
-            .frame(minWidth: 44, minHeight: 44, maxHeight: 44)
-            .background(.ultraThinMaterial, in: Capsule())
-            .contentShape(Capsule())
-        }
-        .buttonStyle(PressScaleStyle(scale: 0.94))
-        .contextMenu {
-            if let shot {
-                Button { comparingVersions = shot } label: {
-                    Label(extra > 0 ? "Compare \(extra + 1) Edits" : "Versions & Compare", systemImage: "square.on.square")
-                }
-                Button { editNewVersion(shot) } label: {
-                    Label("New Edit Version", systemImage: "plus.square.on.square")
-                }
-                .disabled(awaitingFirstSettle(shot) || editPending)
-            }
-        }
-        .disabled(shot == nil || working)
-        .accessibilityIdentifier("viewer.versions")
-        .accessibilityLabel(extra > 0 ? "Compare \(extra + 1) edit versions" : "Edit versions and compare")
+        )
     }
 
     /// 1-tap Save to Album (new or existing Photos album, with HEIF/JPEG toggle).
@@ -1194,9 +1168,112 @@ struct ShareItem: Identifiable {
 
 // MARK: - Filmstrip
 
+/// Isolated top-bar Favorite button that follows live filmstrip scrubbing at 120 fps without
+/// re-evaluating `PhotoViewer.body` or the 200-page pager.
+private struct LiveFavoriteButton: View {
+    let store: ShotStore
+    let scrubState: FilmstripScrubState
+    let fallbackShot: Shot?
+    let action: (Shot) -> Void
+
+    var body: some View {
+        let shot = scrubState.shotID.flatMap { store.shot($0) } ?? fallbackShot
+        let isFav = shot?.favorite == true
+        Button {
+            if let shot { action(shot) }
+        } label: {
+            Image(systemName: isFav ? "heart.fill" : "heart")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(isFav ? Color.tan : .white)
+                .frame(width: 38, height: 38)
+                .background(.ultraThinMaterial, in: Circle())
+                .frame(width: 44, height: 44)
+        }
+        .buttonStyle(PressScaleStyle())
+        .disabled(shot == nil)
+        .accessibilityIdentifier("viewer.favorite")
+        .accessibilityLabel(isFav ? "Unfavorite" : "Favorite")
+    }
+}
+
+/// Isolated top-bar Keep button that follows live filmstrip scrubbing without touching the pager.
+private struct LiveKeepButton: View {
+    let store: ShotStore
+    let scrubState: FilmstripScrubState
+    let fallbackShot: Shot?
+    let action: (Shot) -> Void
+
+    var body: some View {
+        let shot = scrubState.shotID.flatMap { store.shot($0) } ?? fallbackShot
+        let isKept = shot?.keep == true
+        Button {
+            if let shot { action(shot) }
+        } label: {
+            Image(systemName: isKept ? "bookmark.fill" : "bookmark")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(isKept ? Color.tan : .white)
+                .frame(width: 38, height: 38)
+                .background(.ultraThinMaterial, in: Circle())
+                .frame(width: 44, height: 44)
+        }
+        .buttonStyle(PressScaleStyle())
+        .disabled(shot == nil)
+        .accessibilityIdentifier("viewer.keep")
+    }
+}
+
+/// Isolated bottom-bar Versions button that follows live filmstrip scrubbing without touching the pager.
+private struct LiveVersionsButton: View {
+    let store: ShotStore
+    let scrubState: FilmstripScrubState
+    let fallbackShot: Shot?
+    let working: Bool
+    let editPending: Bool
+    let awaitingFirstSettle: (Shot) -> Bool
+    let onCompare: (Shot) -> Void
+    let onNewVersion: (Shot) -> Void
+
+    var body: some View {
+        let shot = scrubState.shotID.flatMap { store.shot($0) } ?? fallbackShot
+        let extra = shot.flatMap { store.versionCounts[$0.id] } ?? 0
+        Button {
+            if let shot { onCompare(shot) }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "square.on.square")
+                    .font(.system(size: 16, weight: .semibold))
+                if extra > 0 {
+                    Text("\(extra + 1)")
+                        .font(.system(size: 12, weight: .bold).monospacedDigit())
+                }
+            }
+            .foregroundStyle(extra > 0 ? Color.tan : .white)
+            .padding(.horizontal, extra > 0 ? 11 : 0)
+            .frame(minWidth: 44, minHeight: 44, maxHeight: 44)
+            .background(.ultraThinMaterial, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(PressScaleStyle(scale: 0.94))
+        .contextMenu {
+            if let shot {
+                Button { onCompare(shot) } label: {
+                    Label(extra > 0 ? "Compare \(extra + 1) Edits" : "Versions & Compare", systemImage: "square.on.square")
+                }
+                Button { onNewVersion(shot) } label: {
+                    Label("New Edit Version", systemImage: "plus.square.on.square")
+                }
+                .disabled(awaitingFirstSettle(shot) || editPending)
+            }
+        }
+        .disabled(shot == nil || working)
+        .accessibilityIdentifier("viewer.versions")
+        .accessibilityLabel(extra > 0 ? "Compare \(extra + 1) edit versions" : "Edit versions and compare")
+    }
+}
+
 /// Isolated viewer info bar that follows live filmstrip scrubbing without re-evaluating
 /// `PhotoViewer.body` or the heavy 200-page pager.
-private struct LiveInfoLine: View {
+struct LiveInfoLine: View {
     let store: ShotStore
     let scrubState: FilmstripScrubState
     let fallbackShot: Shot?
@@ -1245,7 +1322,11 @@ private struct LiveInfoLine: View {
                     }
                 }
                 Spacer()
-                if shot.keep {
+                if shot.favorite {
+                    Label("Favorite", systemImage: "heart.fill")
+                        .font(.system(size: 10, weight: .semibold)).foregroundStyle(Color.tan)
+                        .accessibilityIdentifier("viewer.info.favorite")
+                } else if shot.keep {
                     Label("Kept", systemImage: "bookmark.fill")
                         .font(.system(size: 10, weight: .semibold)).foregroundStyle(Color.tan)
                 } else if let days = ShotRetention.daysLeft(shot, now: Date()) {
@@ -1316,26 +1397,65 @@ private struct ScrubPreviewOverlay: View {
 /// - `scrollViewWillEndDragging` snaps every flick/release to exact `round(x / 46) * 46`.
 /// - `scrollViewDidScroll` emits the exact centered shot at 120 fps via `scrubState` with
 ///   zero SwiftUI view invalidations on the cells or the 200-page pager.
+/// - Reusable across the main camera roll (`PhotoViewer`), albums & tries (`AlbumView`), and
+///   side-by-side compare (`AlbumCompareView`).
 struct Filmstrip: View {
     let store: ShotStore
+    let shots: [Shot]
+    let membershipKey: Int
     @Binding var selectedID: String?
     let scrubState: FilmstripScrubState
+    var attempt: AlbumTry? = nil
+    var tick: Int = 0
+    var showFavoriteBadge: Bool = true
+    var cellAccessibilityID: String = "viewer.filmstrip.cell"
 
     static let cellSide: CGFloat = 42
     static let spacing: CGFloat = 4
     static let pitch: CGFloat = cellSide + spacing
 
+    /// Convenience initializer for the main camera roll (`store.orderedShots`).
+    init(store: ShotStore, selectedID: Binding<String?>, scrubState: FilmstripScrubState) {
+        self.store = store
+        self.shots = store.orderedShots
+        self.membershipKey = store.membershipVersion
+        self._selectedID = selectedID
+        self.scrubState = scrubState
+    }
+
+    /// General initializer for any shot list (e.g. an Album or Album Try).
+    init(store: ShotStore, shots: [Shot], selectedID: Binding<String?>,
+         scrubState: FilmstripScrubState, attempt: AlbumTry? = nil, tick: Int = 0,
+         showFavoriteBadge: Bool = true, cellAccessibilityID: String = "viewer.filmstrip.cell") {
+        self.store = store
+        self.shots = shots
+        var hasher = Hasher()
+        hasher.combine(shots.count)
+        for s in shots { hasher.combine(s.id) }
+        self.membershipKey = hasher.finalize()
+        self._selectedID = selectedID
+        self.scrubState = scrubState
+        self.attempt = attempt
+        self.tick = tick
+        self.showFavoriteBadge = showFavoriteBadge
+        self.cellAccessibilityID = cellAccessibilityID
+    }
+
     var body: some View {
         ZStack {
             FilmstripCollectionRepresentable(
                 store: store,
-                shots: store.orderedShots,
-                membershipVersion: store.membershipVersion,
+                shots: shots,
+                membershipVersion: membershipKey,
                 selectedID: $selectedID,
-                scrubState: scrubState)
+                scrubState: scrubState,
+                attempt: attempt,
+                tick: tick,
+                showFavoriteBadge: showFavoriteBadge,
+                cellAccessibilityID: cellAccessibilityID)
 
             // Stationary centered white selection border — exact 42×42 square frame.
-            if !store.orderedShots.isEmpty {
+            if !shots.isEmpty {
                 RoundedRectangle(cornerRadius: 5, style: .continuous)
                     .stroke(Color.white, lineWidth: 2)
                     .frame(width: Self.cellSide + 2, height: Self.cellSide + 2)
@@ -1352,6 +1472,10 @@ private struct FilmstripCollectionRepresentable: UIViewRepresentable {
     let membershipVersion: Int
     @Binding var selectedID: String?
     let scrubState: FilmstripScrubState
+    let attempt: AlbumTry?
+    let tick: Int
+    let showFavoriteBadge: Bool
+    let cellAccessibilityID: String
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -1390,7 +1514,8 @@ private struct FilmstripCollectionRepresentable: UIViewRepresentable {
         weak var collectionView: FilmstripCollectionView?
 
         private var shots: [Shot] = []
-        private var lastMembershipVersion = -1
+        private var indexByID: [UUID: Int] = [:]
+        private var lastMembershipVersion = Int.min
         private var lastSyncedSelectedID: String?
         private var didInitialPosition = false
         private var isUserScrolling = false
@@ -1399,11 +1524,19 @@ private struct FilmstripCollectionRepresentable: UIViewRepresentable {
         init(parent: FilmstripCollectionRepresentable) {
             self.parent = parent
             self.shots = parent.shots
+            super.init()
+            rebuildIndex()
+        }
+
+        private func rebuildIndex() {
+            var map: [UUID: Int] = Dictionary(minimumCapacity: shots.count)
+            for (i, s) in shots.enumerated() { map[s.id] = i }
+            indexByID = map
         }
 
         private func index(for idString: String?) -> Int? {
             guard let idString, let uuid = UUID(uuidString: idString) else { return nil }
-            return parent.store.orderedIndex(uuid)
+            return indexByID[uuid]
         }
 
         private func indexForOffset(_ x: CGFloat) -> Int {
@@ -1435,13 +1568,17 @@ private struct FilmstripCollectionRepresentable: UIViewRepresentable {
 
             if membershipChanged {
                 lastMembershipVersion = parent.membershipVersion
+                rebuildIndex()
                 cv.reloadData()
                 cv.layoutIfNeeded()
             } else {
-                // Refresh any visible cells whose shot revision changed (e.g. after edit/develop).
+                // Refresh any visible cells whose shot revision, favorite state, or active try changed.
                 for ip in cv.indexPathsForVisibleItems where ip.item < shots.count {
                     if let cell = cv.cellForItem(at: ip) as? FilmstripThumbnailCell {
-                        cell.configure(shot: shots[ip.item], store: parent.store)
+                        cell.configure(shot: shots[ip.item], store: parent.store,
+                                       attempt: parent.attempt, tick: parent.tick,
+                                       showFavoriteBadge: parent.showFavoriteBadge,
+                                       accessibilityID: parent.cellAccessibilityID)
                     }
                 }
             }
@@ -1470,7 +1607,10 @@ private struct FilmstripCollectionRepresentable: UIViewRepresentable {
             let cell = collectionView.dequeueReusableCell(withReuseIdentifier: FilmstripThumbnailCell.reuseID,
                                                           for: indexPath) as! FilmstripThumbnailCell
             if indexPath.item < shots.count {
-                cell.configure(shot: shots[indexPath.item], store: parent.store)
+                cell.configure(shot: shots[indexPath.item], store: parent.store,
+                               attempt: parent.attempt, tick: parent.tick,
+                               showFavoriteBadge: parent.showFavoriteBadge,
+                               accessibilityID: parent.cellAccessibilityID)
             }
             return cell
         }
@@ -1583,11 +1723,20 @@ private final class FilmstripCollectionView: UICollectionView {
 }
 
 /// Reusable 42×42 square thumbnail cell (UIKit-backed for 120 fps zero-diff scrolling).
+/// Supports both Main thumbnails and Album Try thumbnails, plus a subtle favorite heart badge.
 private final class FilmstripThumbnailCell: UICollectionViewCell {
     static let reuseID = "FilmstripThumbnailCell"
 
+    private struct CellKey: Equatable {
+        let shotID: UUID
+        let shotRevision: Int
+        let attemptID: UUID?
+        let tick: Int
+    }
+
     private let imageView = UIImageView()
-    private var currentKey: ShotImageKey?
+    private let heartView = UIImageView()
+    private var currentKey: CellKey?
     private var loadTask: Task<Void, Never>?
 
     override init(frame: CGRect) {
@@ -1602,6 +1751,19 @@ private final class FilmstripThumbnailCell: UICollectionViewCell {
         imageView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         contentView.addSubview(imageView)
 
+        let cfg = UIImage.SymbolConfiguration(pointSize: 8.5, weight: .bold)
+        heartView.image = UIImage(systemName: "heart.fill", withConfiguration: cfg)
+        heartView.tintColor = UIColor(Color.tan)
+        heartView.contentMode = .scaleAspectFit
+        heartView.layer.shadowColor = UIColor.black.cgColor
+        heartView.layer.shadowOpacity = 0.85
+        heartView.layer.shadowRadius = 1.5
+        heartView.layer.shadowOffset = .zero
+        heartView.frame = CGRect(x: frame.width - 13, y: frame.height - 13, width: 10, height: 10)
+        heartView.autoresizingMask = [.flexibleLeftMargin, .flexibleTopMargin]
+        heartView.isHidden = true
+        contentView.addSubview(heartView)
+
         isAccessibilityElement = true
         accessibilityIdentifier = "viewer.filmstrip.cell"
         accessibilityTraits = .button
@@ -1615,15 +1777,40 @@ private final class FilmstripThumbnailCell: UICollectionViewCell {
         loadTask = nil
         currentKey = nil
         imageView.image = nil
+        heartView.isHidden = true
     }
 
     @MainActor
-    func configure(shot: Shot, store: ShotStore) {
-        let key = ShotImageKey(id: shot.id, revision: shot.revision)
+    func configure(shot: Shot, store: ShotStore, attempt: AlbumTry? = nil, tick: Int = 0,
+                   showFavoriteBadge: Bool = true, accessibilityID: String = "viewer.filmstrip.cell") {
+        accessibilityIdentifier = accessibilityID
+        // Always sync the favorite heart badge immediately (hearting doesn't bump shot.revision).
+        heartView.isHidden = !(showFavoriteBadge && shot.favorite)
+
+        let key = CellKey(shotID: shot.id, shotRevision: shot.revision,
+                          attemptID: attempt?.id, tick: attempt == nil ? 0 : tick)
         if key == currentKey, imageView.image != nil { return }
         loadTask?.cancel()
         loadTask = nil
         currentKey = key
+
+        if let attempt {
+            if let v = store.existingTryVersion(attempt.id, for: shot.id),
+               let cached = store.cachedVersionPreview(shotID: shot.id, versionID: v.id,
+                                                       revision: v.revision, maxSide: 360) {
+                imageView.image = cached
+                return
+            }
+            // Show Main thumb immediately while the try thumb renders so scrubbing never flashes black.
+            imageView.image = store.cachedImage(shot, .thumb)
+            loadTask = Task { [weak self] in
+                guard let version = store.tryVersion(attempt, for: shot.id) else { return }
+                let loaded = await store.versionPreview(shot: shot, version: version, maxSide: 360)
+                guard !Task.isCancelled, let self, self.currentKey == key else { return }
+                if let loaded { self.imageView.image = loaded }
+            }
+            return
+        }
 
         if let cached = store.cachedImage(shot, .thumb) {
             imageView.image = cached
